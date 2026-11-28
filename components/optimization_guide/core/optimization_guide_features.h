@@ -1,0 +1,257 @@
+// Copyright 2019 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#ifndef COMPONENTS_OPTIMIZATION_GUIDE_CORE_OPTIMIZATION_GUIDE_FEATURES_H_
+#define COMPONENTS_OPTIMIZATION_GUIDE_CORE_OPTIMIZATION_GUIDE_FEATURES_H_
+
+// Guidelines for adding new features:
+// 1. Don't add new features in this file. Put them somewhere near the thing
+//    they control or the interface they affect the behavior of.
+// 2. Features should be declared with a comment indicating what they are for
+//    and some reference that can be used to decide when they are no longer
+//    needed.
+//     a. Rollout gates should link a tracker bug for the rollout.
+//     b. Killswitches should link a playbook describing their usage scenarios.
+//     c. Speculative parameters and debugging flags should indicate that
+//        status, so they can be removed whenever they are inconvenient to keep.
+// 3. Parameters should not be added to existing features. In general, it's
+//    better to make an independent Feature for each parameter.
+// 4. See //docs/flag_guarding_guidelines.md and //docs/configuration.md for
+//    general best practices and advice for the Chromium repo.
+
+// TODO: crbug.com/514743962 - All of these constants should be moved to more
+// specific files and out of this file.  Do not add anything here.
+
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+
+#include "base/component_export.h"
+#include "base/containers/enum_set.h"
+#include "base/feature_list.h"
+#include "base/metrics/field_trial_params.h"
+#include "base/time/time.h"
+#include "components/optimization_guide/proto/hints.pb.h"
+#include "components/optimization_guide/proto/models.pb.h"
+#include "url/gurl.h"
+
+namespace optimization_guide {
+
+class MqlsFeatureMetadata;
+namespace features {
+
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+BASE_DECLARE_FEATURE(kOptimizationHints);
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+BASE_DECLARE_FEATURE(kOptimizationGuideFetchingForSRP);
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+BASE_DECLARE_FEATURE(kOptimizationTargetPrediction);
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+BASE_DECLARE_FEATURE(kPageTextExtraction);
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+BASE_DECLARE_FEATURE(kPreventLongRunningPredictionModels);
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+BASE_DECLARE_FEATURE(kOverrideNumThreadsForModelExecution);
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+BASE_DECLARE_FEATURE(kBuildTFLiteModelExecutionTaskOnLoadingThread);
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+BASE_DECLARE_FEATURE(kOptimizationGuidePredictionModelKillswitch);
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+BASE_DECLARE_FEATURE(kOptimizationGuideModelExecution);
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+BASE_DECLARE_FEATURE(kModelQualityLogging);
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+BASE_DECLARE_FEATURE(kAiSettingsPageForceAvailable);
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+BASE_DECLARE_FEATURE(kAnnotatedPageContentWithActionableElements);
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+BASE_DECLARE_FEATURE(kAnnotatedPageContentWithMediaData);
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+BASE_DECLARE_FEATURE(kOptimizationGuideProactivePersonalizedHintsFetching);
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+BASE_DECLARE_FEATURE(kOptimizationGuideBypassFormsClassificationAuth);
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+BASE_DECLARE_FEATURE(kOptimizationGuideBypassPasswordChangeAuth);
+
+// Whether model sessions may be brokered to untrusted processes.
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+BASE_DECLARE_FEATURE(kBrokerModelSessionsForUntrustedProcesses);
+
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+BASE_DECLARE_FEATURE(kGetAIPageContentSubframeTimeoutEnabled);
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+extern const base::FeatureParam<base::TimeDelta>
+    kGetAIPageContentSubframeTimeoutParam;
+
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+BASE_DECLARE_FEATURE(kGetAIPageContentMainFrameTimeoutEnabled);
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+extern const base::FeatureParam<base::TimeDelta>
+    kGetAIPageContentMainFrameTimeoutParam;
+
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+BASE_DECLARE_FEATURE(kGetAIPageContentGetImageBytesTimeoutEnabled);
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+extern const base::FeatureParam<base::TimeDelta>
+    kGetAIPageContentGetImageBytesTimeoutParam;
+
+typedef base::EnumSet<proto::RequestContext,
+                      proto::RequestContext_MIN,
+                      proto::RequestContext_MAX>
+    RequestContextSet;
+
+typedef base::EnumSet<proto::OptimizationType,
+                      proto::OptimizationType_MIN,
+                      proto::OptimizationType_MAX>
+    OptimizationTypeSet;
+
+// The grace period duration for how long to give outstanding page text dump
+// requests to respond after DidFinishLoad.
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+base::TimeDelta PageTextExtractionOutstandingRequestsGracePeriod();
+
+// Whether hints fetching for search results is enabled.
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+bool IsSRPFetchingEnabled();
+// The maximum number of search results allowed to be requested by the client to
+// the remote Optimization Guide Service.
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+size_t MaxResultsForSRPFetch();
+
+// The API key for the One Platform Optimization Guide Service.
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+std::string GetOptimizationGuideServiceAPIKey();
+
+// The host for the One Platform Optimization Guide Service for Models and Host
+// Model Features.
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+GURL GetOptimizationGuideServiceGetModelsURL();
+
+// Whether prediction of optimization targets is enabled.
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+bool IsOptimizationTargetPredictionEnabled();
+
+// Whether server optimization hints are enabled.
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+bool IsOptimizationHintsEnabled();
+
+// Returns true if the feature to use push notifications is enabled.
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+bool IsPushNotificationsEnabled();
+
+// Returns whether fetching hints for active tabs should happen on deferred
+// startup. Otherwise active tabs hints will be fetched after a random interval
+// between ActiveTabsHintsFetchRandomMinDelay() and
+// ActiveTabsHintsFetchRandomMaxDelay().
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+bool ShouldDeferStartupActiveTabsHintsFetch();
+
+// The maximum number of hints allowed to be maintained in a least-recently-used
+// cache for hosts.
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+size_t MaxHostKeyedHintCacheSize();
+
+// Returns true if hints should be persisted to disk. If this is false, hints
+// will just be stored in-memory and evicted if not recently used.
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+bool ShouldPersistHintsToDisk();
+
+// Returns requests contexts for which personalized metadata should be enabled.
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+RequestContextSet GetAllowedContextsForPersonalizedMetadata();
+
+// Returns optimization types for which proactive personalization should be
+// enabled.
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+OptimizationTypeSet GetAllowedOptimizationTypesForProactivePersonalization();
+
+// Returns the minimum random delay before starting to fetch for prediction
+// models and host model features.
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+base::TimeDelta PredictionModelFetchRandomMinDelay();
+
+// Returns the maximum random delay before starting to fetch for prediction
+// models and host model features.
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+base::TimeDelta PredictionModelFetchRandomMaxDelay();
+
+// Returns the time to wait before retrying a failed fetch for prediction
+// models.
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+base::TimeDelta PredictionModelFetchRetryDelay();
+
+// Returns the time to wait after browser start before fetching prediciton
+// models.
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+base::TimeDelta PredictionModelFetchStartupDelay();
+
+// Returns the time to wait after a successful fetch of prediction models to
+// refresh models.
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+base::TimeDelta PredictionModelFetchInterval();
+
+// Returns the random delay time to wait for starting a model fetch when a new
+// optimization target observer registration happens, after the initial model
+// fetch is completed.
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+base::TimeDelta PredictionModelNewRegistrationFetchRandomDelay();
+
+// Whether to use the model execution watchdog.
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+bool IsModelExecutionWatchdogEnabled();
+
+// The default timeout for the watchdog to use if none is given by the caller.
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+base::TimeDelta ModelExecutionWatchdogDefaultTimeout();
+
+// Returns the number of threads to use for model inference on the given
+// optimization target.
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+std::optional<int> OverrideNumThreadsForOptTarget(
+    proto::OptimizationTarget opt_target);
+
+// Whether logging of model quality is enabled.
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+bool IsModelQualityLoggingEnabled();
+
+// Whether model quality logging is enabled for a feature.
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+bool IsModelQualityLoggingEnabledForFeature(const MqlsFeatureMetadata*);
+
+// Returns whether the `model_version` for `opt_target` is part of emergency
+// killswitch, and this model should be stopped serving immediately.
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+std::map<proto::OptimizationTarget, std::set<int64_t>>
+GetPredictionModelVersionsInKillSwitch();
+
+// Whether on-device execution is enabled.
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+bool IsOnDeviceExecutionEnabled();
+
+// Returns what the timeout for calls to GetAIPageContent should be for
+// subframes. An empty return value indicates no timeout should be applied.
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+std::optional<base::TimeDelta> GetSubframeGetAIPageContentTimeout();
+
+// Returns what the timeout for calls to GetAIPageContent should be for
+// the main frame. An empty return value indicates no timeout should be
+// applied.
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+std::optional<base::TimeDelta> GetMainFrameGetAIPageContentTimeout();
+
+// Returns what the timeout for calls to GetImageBytes should be.
+// An empty return value indicates no timeout should be applied.
+COMPONENT_EXPORT(OPTIMIZATION_GUIDE_FEATURES)
+std::optional<base::TimeDelta> GetAIPageContentGetImageBytesTimeout();
+
+// Overrides the Optimization Guide Service URL that the PredictionModelFetcher
+// will request remote models and host features from.
+inline constexpr char kOptimizationGuideServiceGetModelsURLSwitch[] =
+    "optimization-guide-service-get-models-url";
+
+}  // namespace features
+}  // namespace optimization_guide
+
+#endif  // COMPONENTS_OPTIMIZATION_GUIDE_CORE_OPTIMIZATION_GUIDE_FEATURES_H_

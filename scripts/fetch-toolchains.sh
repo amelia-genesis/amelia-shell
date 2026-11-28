@@ -10,6 +10,7 @@ NODE_LINUX_URL="https://commondatastorage.googleapis.com/chromium-nodejs/4ed1fee
 NODE_MODULES_URL="https://commondatastorage.googleapis.com/chromium-nodejs/8b170cc9b6a9725b4082b7b2255ca797bc80ea5f"
 TS_VERSION="version:2@7.0.2"
 ESBUILD_VERSION="version:3@0.28.2.chromium.2"
+DAWN_GO_VERSION="version:3@1.26.6"
 
 TOOLCHAIN_LINKS=(
   buildtools/linux64/gn
@@ -22,6 +23,7 @@ TOOLCHAIN_LINKS=(
   third_party/cpython3
   third_party/typescript/linux-amd64
   third_party/devtools-frontend/src/third_party/esbuild
+  third_party/dawn/tools/golang
 )
 
 if [[ "${1:-}" == "--link-local" ]]; then
@@ -91,8 +93,9 @@ fi
 
 if [[ ! -d third_party/node/node_modules/@bufbuild/protobuf ]]; then
   echo "[6/8] Fetching Chromium node_modules bundle..."
-  mkdir -p third_party/node
-  curl -fsSL "$NODE_MODULES_URL" | tar -xz -C third_party/node
+  # The bundle has no top-level node_modules/ dir; extract straight into it.
+  mkdir -p third_party/node/node_modules
+  curl -fsSL "$NODE_MODULES_URL" | tar -xz -C third_party/node/node_modules
 fi
 
 if [[ ! -f third_party/typescript/linux-amd64/src/lib/lib.d.ts ]]; then
@@ -101,9 +104,15 @@ if [[ ! -f third_party/typescript/linux-amd64/src/lib/lib.d.ts ]]; then
 fi
 
 if [[ ! -x third_party/devtools-frontend/src/third_party/esbuild/esbuild ]]; then
-  echo "[8/8] Fetching esbuild (${ESBUILD_VERSION})..."
+  echo "[8/9] Fetching esbuild (${ESBUILD_VERSION})..."
   fetch_cipd_zip "infra/3pp/tools/esbuild/linux-amd64" "$ESBUILD_VERSION" "third_party/devtools-frontend/src/third_party/esbuild"
   chmod +x third_party/devtools-frontend/src/third_party/esbuild/esbuild
+fi
+
+if [[ ! -x third_party/dawn/tools/golang/linux-amd64/bin/go ]]; then
+  echo "[9/9] Fetching Dawn Go toolchain (${DAWN_GO_VERSION})..."
+  fetch_cipd_zip "infra/3pp/tools/go/linux-amd64" "$DAWN_GO_VERSION" "third_party/dawn/tools/golang/linux-amd64"
+  chmod +x third_party/dawn/tools/golang/linux-amd64/bin/go
 fi
 
 if [[ ! -e third_party/jdk/current/bin/java ]]; then

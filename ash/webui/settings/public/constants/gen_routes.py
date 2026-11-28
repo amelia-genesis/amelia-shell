@@ -19,15 +19,10 @@ import sys
 # Path of the <chromium>/src directory.
 CHROMIUM_SRC_PATH = pathlib.Path(__file__).parents[5].resolve(strict=True)
 
-# CoG workspaces have a .citc directory in the parent of the repository root,
-# and the repository root itself is named 'chromium' instead of 'src'.
-is_cog = (CHROMIUM_SRC_PATH.parent / '.citc').is_dir()
-if CHROMIUM_SRC_PATH.name != 'src' and not (
-  is_cog and CHROMIUM_SRC_PATH.name == 'chromium'
-):
+# Verify parents[5] reached the repo root (standalone checkouts aren't named 'src').
+if not (CHROMIUM_SRC_PATH / 'mojo/public/tools/mojom').is_dir():
   raise AssertionError(
-    f'CHROMIUM_SRC_PATH "{CHROMIUM_SRC_PATH}" should end in "src" (or '
-    f'"chromium" in CoG).'
+    f'CHROMIUM_SRC_PATH "{CHROMIUM_SRC_PATH}" does not contain mojo/public/tools/mojom.'
   )
 
 # Insert chromium mojom path to beginning to make sure we prefer this one.
