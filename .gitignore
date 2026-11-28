@@ -1,17 +1,30 @@
 out/
 out_*/
+dist/
 .ninja_*
 *.pyc
 __pycache__/
 clang-crashreports/
 
+# Debian build artifacts
+debian/amelia-shell/
+debian/.debhelper/
+debian/files
+debian/*.substvars
+debian/*.debhelper.log
+../*.deb
+*.deb
+*.buildinfo
+*.changes
+
 # Prebuilt toolchains & heavy binary blobs (populated via scripts/fetch-toolchains.sh)
+buildtools/linux64/gn
 third_party/llvm-build/
 third_party/rust-toolchain/
 third_party/llvm-libclang/
-third_party/node/
+third_party/node/linux/
+third_party/node/node_modules/
 third_party/jdk/
 third_party/cpython3/
 third_party/typescript/linux-amd64/
 third_party/devtools-frontend/src/third_party/esbuild/
-third_party/closure_compiler/compiler/

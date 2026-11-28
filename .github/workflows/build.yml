@@ -1,0 +1,295 @@
+name: Build Amelia Shell (.deb)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      force_fanout:
+        description: Force parallel 4-shard cold build
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: amelia-deb-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+  actions: write
+
+env:
+  CCACHE_DIR: /tmp/ccache
+  CCACHE_MAXSIZE: 4G
+  CCACHE_COMPRESS: "true"
+  CCACHE_COMPRESSLEVEL: "6"
+  CCACHE_NOHASHDIR: "true"
+  CCACHE_BASEDIR: ${{ github.workspace }}
+  CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_ctime,include_file_mtime
+
+jobs:
+  detect-mode:
+    runs-on: ubuntu-24.04
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+    steps:
+      - name: Check existing main ccache
+        id: check
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/ccache
+          key: amelia-ccache-main-${{ github.run_id }}
+          restore-keys: amelia-ccache-main-
+          lookup-only: true
+
+      - name: Select execution mode
+        id: mode
+        run: |
+          if [[ "${{ inputs.force_fanout == true }}" == "true" || -z "${{ steps.check.outputs.cache-matched-key }}" ]]; then
+            echo "mode=fanout" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=fast" >> "$GITHUB_OUTPUT"
+          fi
+          echo "Selected mode: $(tail -n1 "$GITHUB_OUTPUT")"
+
+  build-fast:
+    needs: detect-mode
+    if: needs.detect-mode.outputs.mode == 'fast'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost /usr/local/share/powershell || true
+          df -h /
+
+      - uses: actions/checkout@v4
+
+      - name: Cache toolchains
+        uses: actions/cache@v4
+        with:
+          path: |
+            buildtools/linux64/gn
+            third_party/llvm-build
+            third_party/rust-toolchain
+            third_party/llvm-libclang
+            third_party/node/linux
+            third_party/node/node_modules
+            third_party/typescript/linux-amd64
+            third_party/devtools-frontend/src/third_party/esbuild
+          key: amelia-toolchains-${{ hashFiles('scripts/fetch-toolchains.sh') }}
+
+      - name: Install apt deps & fetch toolchains
+        run: |
+          bash scripts/ci-common.sh install-deps
+          bash scripts/fetch-toolchains.sh
+
+      - name: Restore ccache main
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/ccache
+          key: amelia-ccache-main-${{ github.run_id }}
+          restore-keys: amelia-ccache-main-
+
+      - name: Configure GN & build Amelia Shell
+        run: |
+          bash scripts/ci-common.sh configure-gn
+          bash scripts/ci-common.sh build-final
+
+      - name: Save ccache main
+        if: github.event_name != 'pull_request'
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/ccache
+          key: amelia-ccache-main-${{ github.run_id }}
+
+      - name: Build .deb package
+        run: bash scripts/ci-common.sh package-deb
+
+      - name: Publish rolling .deb release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload nightly dist/*.deb --clobber || \
+            gh release create nightly dist/*.deb --target "${{ github.sha }}" --title "Amelia Shell Nightly (.deb)" --notes "Automated CI build from ${{ github.sha }}" --prerelease
+
+      - name: Upload .deb artifact
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: amelia-shell-deb
+          path: dist/*.deb
+          retention-days: 7
+
+  fanout-shards:
+    needs: detect-mode
+    if: needs.detect-mode.outputs.mode == 'fanout'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 210
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost /usr/local/share/powershell || true
+          df -h /
+
+      - uses: actions/checkout@v4
+
+      - name: Restore toolchains cache
+        id: tc-restore
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            buildtools/linux64/gn
+            third_party/llvm-build
+            third_party/rust-toolchain
+            third_party/llvm-libclang
+            third_party/node/linux
+            third_party/node/node_modules
+            third_party/typescript/linux-amd64
+            third_party/devtools-frontend/src/third_party/esbuild
+          key: amelia-toolchains-${{ hashFiles('scripts/fetch-toolchains.sh') }}
+
+      - name: Install apt deps & ensure toolchains
+        run: |
+          bash scripts/ci-common.sh install-deps
+          bash scripts/fetch-toolchains.sh
+
+      - name: Save toolchains cache
+        if: steps.tc-restore.outputs.cache-hit != 'true' && matrix.shard == 0
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            buildtools/linux64/gn
+            third_party/llvm-build
+            third_party/rust-toolchain
+            third_party/llvm-libclang
+            third_party/node/linux
+            third_party/node/node_modules
+            third_party/typescript/linux-amd64
+            third_party/devtools-frontend/src/third_party/esbuild
+          key: amelia-toolchains-${{ hashFiles('scripts/fetch-toolchains.sh') }}
+
+      - name: Configure & compile object shard ${{ matrix.shard }}/4
+        run: |
+          bash scripts/ci-common.sh configure-gn
+          bash scripts/ci-common.sh build-obj-shard "${{ matrix.shard }}" 4
+
+      - name: Save shard ${{ matrix.shard }} ccache
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/ccache
+          key: amelia-ccache-s${{ matrix.shard }}-${{ github.run_id }}
+
+  fanout-final:
+    needs: fanout-shards
+    runs-on: ubuntu-24.04
+    timeout-minutes: 210
+    steps:
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost /usr/local/share/powershell || true
+          df -h /
+
+      - uses: actions/checkout@v4
+
+      - name: Restore toolchains cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            buildtools/linux64/gn
+            third_party/llvm-build
+            third_party/rust-toolchain
+            third_party/llvm-libclang
+            third_party/node/linux
+            third_party/node/node_modules
+            third_party/typescript/linux-amd64
+            third_party/devtools-frontend/src/third_party/esbuild
+          key: amelia-toolchains-${{ hashFiles('scripts/fetch-toolchains.sh') }}
+
+      - name: Install apt deps & ensure toolchains
+        run: |
+          bash scripts/ci-common.sh install-deps
+          bash scripts/fetch-toolchains.sh
+
+      - name: Restore shard 0 ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/ccache-s0
+          key: amelia-ccache-s0-${{ github.run_id }}
+
+      - name: Restore shard 1 ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/ccache-s1
+          key: amelia-ccache-s1-${{ github.run_id }}
+
+      - name: Restore shard 2 ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/ccache-s2
+          key: amelia-ccache-s2-${{ github.run_id }}
+
+      - name: Restore shard 3 ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/ccache-s3
+          key: amelia-ccache-s3-${{ github.run_id }}
+
+      - name: Merge shard ccaches
+        run: |
+          mkdir -p /tmp/ccache
+          for d in /tmp/ccache-s*; do
+            if [[ -d "$d" ]]; then
+              rsync -a --ignore-existing "$d/" /tmp/ccache/
+              rm -rf "$d"
+            fi
+          done
+          ccache -s || true
+
+      - name: Configure GN & build final Amelia Shell
+        run: |
+          bash scripts/ci-common.sh configure-gn
+          bash scripts/ci-common.sh build-final
+
+      - name: Save unified ccache main
+        if: github.event_name != 'pull_request'
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/ccache
+          key: amelia-ccache-main-${{ github.run_id }}
+
+      - name: Prune temporary shard ccaches
+        if: always() && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for i in 0 1 2 3; do
+            gh cache delete "amelia-ccache-s${i}-${{ github.run_id }}" || true
+          done
+
+      - name: Build .deb package
+        run: bash scripts/ci-common.sh package-deb
+
+      - name: Publish rolling .deb release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload nightly dist/*.deb --clobber || \
+            gh release create nightly dist/*.deb --target "${{ github.sha }}" --title "Amelia Shell Nightly (.deb)" --notes "Automated CI build from ${{ github.sha }}" --prerelease
+
+      - name: Upload .deb artifact
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: amelia-shell-deb
+          path: dist/*.deb
+          retention-days: 7

@@ -2,20 +2,39 @@
 
 export DH_VERBOSE = 1
 JOBS ?= $(shell nproc)
+OUT_DIR ?= out/Amelia
+GN ?= $(CURDIR)/buildtools/linux64/gn
 
 %:
 	dh $@
 
 override_dh_auto_configure:
-	gn gen out/Release --args="$$(cat args.gn.amelia)"
+ifneq ($(SKIP_BUILD),1)
+	$(GN) gen $(OUT_DIR) --args="$$(tr -d '\r' < args.gn.amelia)"
+endif
 
 override_dh_auto_build:
-	ninja -j$(JOBS) -C out/Release //:default
+ifneq ($(SKIP_BUILD),1)
+	ninja -j$(JOBS) -C $(OUT_DIR) default
+endif
 
 override_dh_auto_install:
-	install -d debian/amelia-shell/usr/lib/amelia-shell
-	find out/Release -maxdepth 1 -name '*.so*' ! -name '*.TOC' \
+	install -d debian/amelia-shell/usr/lib/amelia-shell \
+	           debian/amelia-shell/etc/ld.so.conf.d
+	find $(OUT_DIR) -maxdepth 1 \( -name '*.so' -o -name '*.so.*' \) ! -name '*.TOC' ! -name '*.unstripped' \
 	  -exec cp -a --no-preserve=ownership -t debian/amelia-shell/usr/lib/amelia-shell {} +
+	find $(OUT_DIR) -maxdepth 1 \( -name 'icudtl.dat' -o -name '*.pak' -o -name 'vk_swiftshader_icd.json' \) \
+	  -exec cp -a --no-preserve=ownership -t debian/amelia-shell/usr/lib/amelia-shell {} +
+	printf '/usr/lib/amelia-shell\n' > debian/amelia-shell/etc/ld.so.conf.d/amelia-shell.conf
+
+override_dh_shlibdeps:
+	dh_shlibdeps -l$(CURDIR)/debian/amelia-shell/usr/lib/amelia-shell --dpkg-shlibdeps-params=--ignore-missing-info
+
+override_dh_dwz:
+
+override_dh_strip:
 
 override_dh_auto_clean:
-	rm -rf out/Release
+ifneq ($(SKIP_BUILD),1)
+	rm -rf $(OUT_DIR)
+endif
