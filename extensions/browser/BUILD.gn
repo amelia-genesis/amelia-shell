@@ -1,0 +1,4 @@
+# Amelia Shell stub for unreached excluded target
+group("browser") {}
+group("unit_tests") { testonly = true }
+group("test_support") { testonly = true }

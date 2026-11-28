@@ -1,0 +1,17 @@
+Amelia Shell — Attribution & Third-Party Notices
+================================================
+
+1. Chromium & ChromiumOS Ash / Exo (Upstream Base)
+   Version: 160.0.8177.0
+   Copyright The Chromium Authors & The ChromiumOS Authors.
+   Licensed under the BSD 3-Clause License (see LICENSE.chromium).
+
+2. neo-lacros / aur-chromium-ash-de Linux-Adaptation Patches (0001..0012)
+   Author/Maintainer: Shadichy <shadichy@blisslabs.org> and ChromiumOS Arch
+   Decoupling Project contributors.
+   Upstream license file carries the ChromiumOS BSD 3-Clause License.
+
+3. Third-Party Components
+   All subdirectories under third_party/ retain their respective original
+   copyright notices, LICENSE* files, and README.chromium metadata as shipped
+   in upstream Chromium 160.0.8177.0.

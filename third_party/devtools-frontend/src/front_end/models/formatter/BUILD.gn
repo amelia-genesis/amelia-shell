@@ -1,0 +1,70 @@
+# Copyright 2020 The Chromium Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("../../../scripts/build/ninja/devtools_entrypoint.gni")
+import("../../../scripts/build/ninja/devtools_module.gni")
+import("../../../scripts/build/typescript/typescript.gni")
+import("../visibility.gni")
+
+devtools_foundation_module("formatter") {
+  sources = [
+    "FormatterWorkerPool.ts",
+    "ScriptFormatter.ts",
+  ]
+
+  ts_deps = [
+    "../../core/common:bundle",
+    "../../core/platform:bundle",
+    "../../entrypoints/formatter_actions:bundle",
+  ]
+}
+
+devtools_entrypoint("bundle") {
+  entrypoint = "formatter.ts"
+
+  ts_deps = [ ":formatter" ]
+
+  data_deps = [ "../../entrypoints/formatter_worker:worker_entrypoint" ]
+
+  visibility = [
+    ":*",
+    "../../../mcp/*",
+    "../../core/sdk/*",
+    "../../entrypoints/formatter_worker/*",
+    "../../models/ai_assistance/*",
+    "../../models/bindings/*",
+    "../../models/breakpoints/*",
+    "../../models/persistence/*",
+    "../../models/source_map_scopes/*",
+    "../../models/workspace_diff/*",
+    "../../panels/ai_assistance/*",
+    "../../panels/application/*",
+    "../../panels/console/*",
+    "../../panels/coverage/*",
+    "../../panels/sources/*",
+    "../../panels/timeline/utils:*",
+    "../../panels/utils/*",
+    "../../testing/*",
+    "../../ui/components/text_editor/*",
+    "../../ui/legacy/components/object_ui/*",
+    "../../ui/legacy/components/source_frame/*",
+    "../trace_source_maps_resolver/*",
+  ]
+
+  visibility += devtools_models_visibility
+}
+
+devtools_foundation_module("foundation_unittests") {
+  testonly = true
+
+  sources = [
+    "FormatterWorkerPool.test.ts",
+    "ScriptFormatter.test.ts",
+  ]
+
+  ts_deps = [
+    ":bundle",
+    "../../core/common:bundle",
+  ]
+}

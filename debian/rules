@@ -1,0 +1,21 @@
+#!/usr/bin/make -f
+
+export DH_VERBOSE = 1
+JOBS ?= $(shell nproc)
+
+%:
+	dh $@
+
+override_dh_auto_configure:
+	gn gen out/Release --args="$$(cat args.gn.amelia)"
+
+override_dh_auto_build:
+	ninja -j$(JOBS) -C out/Release //:default
+
+override_dh_auto_install:
+	install -d debian/amelia-shell/usr/lib/amelia-shell
+	find out/Release -maxdepth 1 -name '*.so*' ! -name '*.TOC' \
+	  -exec cp -a --no-preserve=ownership -t debian/amelia-shell/usr/lib/amelia-shell {} +
+
+override_dh_auto_clean:
+	rm -rf out/Release

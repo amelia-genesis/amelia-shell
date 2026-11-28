@@ -1,0 +1,63 @@
+# Copyright 2026 The Chromium Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+source_set("internal") {
+  visibility = [
+    ":*",
+    "//chrome/browser/browser_actuator:factory",
+  ]
+
+  sources = [
+    "browser_actuator_service_impl.cc",
+    "browser_actuator_service_impl.h",
+  ]
+
+  public_deps = [ "//components/browser_actuator/public" ]
+
+  deps = [ "//base" ]
+}
+
+source_set("transport_handler") {
+  visibility = [
+    ":*",
+    "//chrome/browser/browser_actuator:*",
+    "//components/browser_actuator/*",
+  ]
+
+  sources = [
+    "task_ingress_transport_handler.cc",
+    "task_ingress_transport_handler.h",
+    "task_ingress_transport_handler_factory.cc",
+    "task_ingress_transport_handler_factory.h",
+  ]
+
+  deps = [
+    "//base",
+    "//components/browser_actuator/internal/proto:task_ingress_proto",
+    "//components/stream_transport/public",
+  ]
+}
+
+source_set("unit_tests") {
+  testonly = true
+
+  sources = [
+    "browser_actuator_service_impl_unittest.cc",
+    "task_ingress_transport_handler_unittest.cc",
+  ]
+
+  deps = [
+    ":internal",
+    ":transport_handler",
+    "//base",
+    "//base/test:test_support",
+    "//components/browser_actuator/internal/proto:task_ingress_proto",
+    "//components/stream_transport/public",
+    "//components/stream_transport/public:payload_type_mapping",
+    "//testing/gmock",
+    "//testing/gtest",
+  ]
+
+  visibility = [ "//components/browser_actuator:unit_tests" ]
+}

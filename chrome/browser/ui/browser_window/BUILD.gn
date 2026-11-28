@@ -1,0 +1,3 @@
+# Amelia Shell stub for unreached excluded target
+group("browser_window") {}
+group("create_browser_window") {}

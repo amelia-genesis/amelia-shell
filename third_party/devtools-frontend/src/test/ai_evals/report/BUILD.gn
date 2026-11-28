@@ -1,0 +1,30 @@
+# Copyright 2026 The Chromium Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("../../../scripts/build/typescript/typescript.gni")
+
+node_ts_library("report") {
+  inputs = typescript_js_rouge_types_inputs
+
+  sources = [
+    "eval-logger.ts",
+    "eval-task-recorder.ts",
+    "evaluators.ts",
+    "gcs-upload.ts",
+    "gemini.ts",
+    "instructions.ts",
+    "report-helpers.ts",
+    "trajectory-builder.ts",
+  ]
+  ts_deps = [ "../../conductor:implementation" ]
+}
+
+node_ts_library("unittests") {
+  sources = [
+    "eval-logger.test.ts",
+    "report-helpers.test.ts",
+    "trajectory-builder.test.ts",
+  ]
+  ts_deps = [ ":report" ]
+}

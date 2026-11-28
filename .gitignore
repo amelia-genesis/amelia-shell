@@ -1,0 +1,17 @@
+out/
+out_*/
+.ninja_*
+*.pyc
+__pycache__/
+clang-crashreports/
+
+# Prebuilt toolchains & heavy binary blobs (populated via scripts/fetch-toolchains.sh)
+third_party/llvm-build/
+third_party/rust-toolchain/
+third_party/llvm-libclang/
+third_party/node/
+third_party/jdk/
+third_party/cpython3/
+third_party/typescript/linux-amd64/
+third_party/devtools-frontend/src/third_party/esbuild/
+third_party/closure_compiler/compiler/

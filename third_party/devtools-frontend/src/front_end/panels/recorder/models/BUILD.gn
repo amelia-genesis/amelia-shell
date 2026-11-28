@@ -1,0 +1,93 @@
+# Copyright 2023 The Chromium Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("../../../../scripts/build/ninja/devtools_entrypoint.gni")
+import("../../../../scripts/build/ninja/devtools_module.gni")
+import("../../../../scripts/build/typescript/typescript.gni")
+
+devtools_ui_module("recorder") {
+  sources = [
+    "ConverterIds.ts",
+    "NavigationGuard.ts",
+    "RecorderSettings.ts",
+    "RecorderShortcutHelper.ts",
+    "RecordingPlayer.ts",
+    "RecordingSession.ts",
+    "RecordingSettings.ts",
+    "RecordingStorage.ts",
+    "SDKUtils.ts",
+    "Schema.ts",
+    "SchemaUtils.ts",
+    "ScreenshotStorage.ts",
+    "ScreenshotUtils.ts",
+    "Section.ts",
+    "Tooltip.ts",
+  ]
+  ts_deps = [
+    "../../../core/common:bundle",
+    "../../../core/i18n:bundle",
+    "../../../core/platform:bundle",
+    "../../../core/sdk:bundle",
+    "../../../generated",
+    "../../../services/puppeteer:bundle",
+    "../../../third_party/puppeteer:bundle",
+    "../../../third_party/puppeteer-replay:bundle",
+    "../../../ui/legacy:bundle",
+    "../injected",
+    "../util:bundle",
+  ]
+
+  public_deps = [ "../injected:bundled_library" ]
+}
+
+devtools_entrypoint("bundle") {
+  entrypoint = "models.ts"
+  ts_deps = [ ":recorder" ]
+
+  visibility = [
+    ":*",
+    "../*",
+    "../../../../test/e2e/recorder/*",
+    "../../../ui/components/docs/*",
+    "../../../ui/components/docs/recorder_injected/*",
+    "../../entrypoints/main/*",
+    "../../panels/sources/*",
+    "../../recorder/*",
+    "../../recorder/controllers/*",
+    "../../recorder/converters/*",
+  ]
+}
+
+devtools_ui_module("unittests") {
+  testonly = true
+
+  sources = [
+    "NavigationGuard.test.ts",
+    "RecorderSettings.test.ts",
+    "RecorderShortcutHelper.test.ts",
+    "RecordingPlayer.test.ts",
+    "SchemaUtils.test.ts",
+    "ScreenshotUtils.test.ts",
+    "Section.test.ts",
+    "recording-storage.test.ts",
+    "screenshot-storage.test.ts",
+  ]
+  ts_deps = [
+    ":bundle",
+    "../../../core/common:bundle",
+    "../../../core/host:bundle",
+    "../../../core/platform:bundle",
+    "../../../testing",
+    "../testing",
+  ]
+}
+
+devtools_api_test_module("api_tests") {
+  sources = [ "NavigationGuard.test.api.ts" ]
+
+  ts_deps = [
+    ":recorder",
+    "../../../../test/api",
+  ]
+}

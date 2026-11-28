@@ -1,0 +1,26 @@
+# Copyright 2025 The Chromium Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("../../../scripts/build/typescript/typescript.gni")
+
+node_ts_library("extensions") {
+  sources = [
+    "can-create-panels.test.ts",
+    "can-open-resources-with-columns.test.ts",
+    "can-reveal-requests.test.ts",
+    "can-search-in-extension-panel.test.ts",
+    "debugger-language-plugins.test.ts",
+    "mock-extension.test.ts",
+  ]
+
+  data = [ "../resources/extensions/dummy_ext/" ]
+
+  ts_deps = [
+    "../../../extension-api",
+    "../../conductor:implementation",
+    "../conductor:implementation",
+    "../helpers",
+    "../shared",
+  ]
+}

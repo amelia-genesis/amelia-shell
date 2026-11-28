@@ -1,0 +1,9 @@
+# Amelia Shell stub for unreached excluded target
+group("chrome_test_utils") { testonly = true }
+group("in_process_browser_test") { testonly = true }
+group("ui_test_utils") { testonly = true }
+group("web_ui_mocha_browser_test") { testonly = true }
+group("cros_web_ui_browser_test") { testonly = true }
+group("js_test_api") { testonly = true }
+group("web_ui_test_support") { testonly = true }
+group("testing_profile_impl") { testonly = true }

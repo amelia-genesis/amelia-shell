@@ -1,0 +1,104 @@
+# Copyright 2020 The Chromium Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("../../scripts/build/ninja/copy.gni")
+import("../../scripts/build/ninja/script_test.gni")
+import("../../scripts/build/ninja/vars.gni")
+import("../../scripts/build/typescript/typescript.gni")
+
+if (build_with_chromium) {
+  import("//build/config/cast.gni")
+  import("//build/config/chromeos/args.gni")
+}
+
+group("e2e") {
+  testonly = true
+  deps = [
+    ":devtools_e2e_tests",
+    ":test_inputs",
+    ":tests",
+    "resources",
+  ]
+}
+
+node_ts_library("tests") {
+  sources = [ "run-mocha.ts" ]
+
+  ts_deps = [
+    "../conductor:implementation",
+    "../shared",
+    "conductor:implementation",
+  ]
+
+  deps = [
+    "ai_assistance",
+    "animations",
+    "application",
+    "assertion",
+    "changes",
+    "console",
+    "coverage",
+    "cross_tool_integration",
+    "css_overview",
+    "elements",
+    "emulation",
+    "extensions",
+    "host",
+    "inline_editor",
+    "inspector",
+    "issues",
+    "layers",
+    "lighthouse",
+    "media",
+    "memory",
+    "network",
+    "panels",
+    "performance",
+    "puppeteer",
+    "quick_open",
+    "recorder",
+    "rendering",
+    "search",
+    "security",
+    "sensors",
+    "settings",
+    "snippets",
+    "sources",
+    "targets",
+    "throttling",
+    "webaudio",
+  ]
+}
+
+generated_file("test_inputs") {
+  testonly = true
+  outputs = [ "$target_gen_dir/tests.txt" ]
+  data = outputs
+  data_keys = [ "tests" ]
+  rebase = target_gen_dir
+
+  deps = [ ":tests" ]
+}
+
+node_script_test("devtools_e2e_tests") {
+  script = "$target_gen_dir/run-mocha.js"
+
+  data_deps = [
+    ":test_inputs",
+    ":tests",
+    "../../:favicon",
+    "../../scripts/hosted_mode",
+    "resources",
+  ]
+
+  if (build_with_chromium) {
+    if (!is_ios && !is_android && !is_castos && !is_fuchsia &&
+        !is_chromeos_device) {
+      data_deps += [ "//chrome" ]
+    }
+  } else {
+    data_deps += [ "../../front_end" ]
+    data = [ devtools_location_prepend + "third_party/chrome/" ]
+  }
+}

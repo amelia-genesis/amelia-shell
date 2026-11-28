@@ -1,0 +1,257 @@
+# Copyright 2020 The Chromium Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("../../../scripts/build/ninja/devtools_entrypoint.gni")
+import("../../../scripts/build/ninja/devtools_module.gni")
+import("../../../scripts/build/ninja/generate_css.gni")
+import("../../../scripts/build/typescript/typescript.gni")
+import("../visibility.gni")
+
+generate_css("css_files") {
+  sources = [
+    "thirdPartyTreeView.css",
+    "timelineDetailsView.css",
+    "timelineFlameChartView.css",
+    "timelineFlamechartPopover.css",
+    "timelineHistoryManager.css",
+    "timelineMiniMap.css",
+    "timelinePaintProfiler.css",
+    "timelinePanel.css",
+    "timelineSelectorStatsView.css",
+    "timelineStatusDialog.css",
+    "timelineTreeView.css",
+  ]
+}
+
+devtools_ui_module("timeline") {
+  sources = [
+    "ActiveFilters.ts",
+    "AnimationsTrackAppender.ts",
+    "AnnotationHelpers.ts",
+    "AppenderUtils.ts",
+    "BenchmarkEvents.ts",
+    "CompatibilityTracksAppender.ts",
+    "CountersGraph.ts",
+    "EntriesFilter.ts",
+    "EventsTimelineTreeView.ts",
+    "ExtensionTrackAppender.ts",
+    "GPUTrackAppender.ts",
+    "Initiators.ts",
+    "InteractionsTrackAppender.ts",
+    "IsolateSelector.ts",
+    "LayoutShiftsTrackAppender.ts",
+    "ModificationsManager.ts",
+    "NetworkTrackAppender.ts",
+    "RecordingMetadata.ts",
+    "SaveFileFormatter.ts",
+    "StatusDialog.ts",
+    "TargetForEvent.ts",
+    "ThirdPartyTreeView.ts",
+    "ThreadAppender.ts",
+    "TimelineCommentContext.ts",
+    "TimelineCommentController.ts",
+    "TimelineController.ts",
+    "TimelineDetailsView.ts",
+    "TimelineEventOverview.ts",
+    "TimelineFilters.ts",
+    "TimelineFlameChartDataProvider.ts",
+    "TimelineFlameChartNetworkDataProvider.ts",
+    "TimelineFlameChartView.ts",
+    "TimelineHistoryManager.ts",
+    "TimelineLayersView.ts",
+    "TimelineLoader.ts",
+    "TimelineMiniMap.ts",
+    "TimelinePaintProfilerView.ts",
+    "TimelinePanel.ts",
+    "TimelineSelection.ts",
+    "TimelineSelectorStatsView.ts",
+    "TimelineTreeView.ts",
+    "TimelineUIUtils.ts",
+    "TimingsTrackAppender.ts",
+    "TracingLayerTree.ts",
+    "TrackConfigBanner.ts",
+    "TrackConfiguration.ts",
+    "UIDevtoolsController.ts",
+    "UIDevtoolsUtils.ts",
+  ]
+
+  ts_deps = [
+    "../../core/common:bundle",
+    "../../core/host:bundle",
+    "../../core/i18n:bundle",
+    "../../core/platform:bundle",
+    "../../core/root:bundle",
+    "../../core/sdk:bundle",
+    "../../core/text_utils:bundle",
+    "../../generated",
+    "../../models/ai_assistance:bundle",
+    "../../models/badges:bundle",
+    "../../models/bindings:bundle",
+    "../../models/comment_manager:bundle",
+    "../../models/crux-manager:bundle",
+    "../../models/emulation:bundle",
+    "../../models/live-metrics:bundle",
+    "../../models/trace:bundle",
+    "../../models/trace_source_maps_resolver:bundle",
+    "../../models/workspace:bundle",
+    "../../panels/common:bundle",
+    "../../panels/layer_viewer:bundle",
+    "../../panels/mobile_throttling:bundle",
+    "../../services/trace_bounds:bundle",
+    "../../services/tracing:bundle",
+    "../../ui/comments:bundle",
+    "../../ui/components/buttons:bundle",
+    "../../ui/components/code_highlighter:bundle",  # trace event highlighting
+    "../../ui/components/dialogs:bundle",
+    "../../ui/components/helpers:bundle",
+    "../../ui/components/linkifier:bundle",
+    "../../ui/geometry:bundle",
+    "../../ui/i18n:bundle",
+    "../../ui/kit:bundle",
+    "../../ui/legacy:bundle",
+    "../../ui/legacy/components/data_grid:bundle",
+    "../../ui/legacy/components/perf_ui:bundle",
+    "../../ui/legacy/components/settings_ui:bundle",
+    "../../ui/legacy/components/utils:bundle",
+    "../../ui/legacy/theme_support:bundle",
+    "../../ui/lit:bundle",
+    "../../ui/settings:bundle",
+    "../../ui/visual_logging:bundle",
+    "../common:bundle",
+    "../layer_viewer:bundle",
+    "./components:bundle",
+    "./extensions:bundle",
+    "./overlays:bundle",
+    "./utils:bundle",
+    "components/insights:bundle",
+    "overlays/components:bundle",
+  ]
+
+  visibility = [ "../../component_docs/*" ]
+  deps = [
+    ":css_files",
+    "../../ui/legacy/components/utils:css_files",
+  ]
+}
+
+devtools_entrypoint("bundle") {
+  entrypoint = "timeline.ts"
+
+  ts_deps = [
+    ":timeline",
+    "utils:bundle",
+  ]
+
+  visibility = [
+    ":*",
+    "../../../test/e2e/*",
+    "../../entrypoints/*",
+    "../../models/trace/extras/*",
+    "../../models/trace/handlers:unittests",
+    "../../panels/ai_assistance/*",
+    "../../services/tracing/*",
+    "../../testing",
+    "../../testing/*",
+    "../../ui/components/docs/performance_panel/*",
+    "../input/*",
+    "../lighthouse/*",
+    "../recorder/*",
+    "./track_appenders/*",
+    "components/*",
+    "overlays/*",
+  ]
+
+  visibility += devtools_panels_visibility
+}
+
+devtools_entrypoint("meta") {
+  entrypoint = "timeline-meta.ts"
+
+  ts_deps = [
+    ":bundle",
+    "../../core/common:bundle",
+    "../../core/i18n:bundle",
+    "../../core/sdk:bundle",
+    "../../models/live-metrics:bundle",
+    "../../ui/legacy:bundle",
+    "../../ui/settings:bundle",
+  ]
+
+  visibility = [ "../../entrypoints/*" ]
+}
+
+devtools_ui_module("unittests") {
+  testonly = true
+
+  sources = [
+    "AnnotationHelpers.test.ts",
+    "Breadcrumbs.test.ts",
+    "CountersGraph.test.ts",
+    "EntriesFilter.test.ts",
+    "EventsTimelineTreeView.test.ts",
+    "Initiators.test.ts",
+    "ModificationsManager.test.ts",
+    "RecordingMetadata.test.ts",
+    "SaveFileFormatter.test.ts",
+    "ThirdPartyTreeView.test.ts",
+    "TimelineCommentContext.test.ts",
+    "TimelineCommentController.test.ts",
+    "TimelineController.test.ts",
+    "TimelineDetailsView.test.ts",
+    "TimelineFilters.test.ts",
+    "TimelineFlameChartDataProvider.test.ts",
+    "TimelineFlameChartNetworkDataProvider.test.ts",
+    "TimelineFlameChartView.test.ts",
+    "TimelineHistoryManager.test.ts",
+    "TimelineInvariants.test.ts",
+    "TimelineInvariants.ts",
+    "TimelineLandingPage.test.ts",
+    "TimelineLoader.test.ts",
+    "TimelineMiniMap.test.ts",
+    "TimelinePaintProfilerView.test.ts",
+    "TimelinePanel.test.ts",
+    "TimelineSelection.test.ts",
+    "TimelineTreeView.test.ts",
+    "TimelineUIUtils.test.ts",
+    "TraceSnapshotHarness.ts",
+    "TraceSnapshotSerializer.test.ts",
+    "TraceSnapshotSerializer.ts",
+    "TrackConfigBanner.test.ts",
+    "TrackConfiguration.test.ts",
+  ]
+
+  ts_deps = [
+    ":bundle",
+    "../../core/common:bundle",
+    "../../core/host:bundle",
+    "../../core/i18n:bundle",
+    "../../core/platform:bundle",
+    "../../core/root:bundle",
+    "../../core/sdk:bundle",
+    "../../core/text_utils:bundle",
+    "../../generated",
+    "../../models/ai_assistance:bundle",
+    "../../models/bindings:bundle",
+    "../../models/comment_manager:bundle",
+    "../../models/live-metrics:bundle",
+    "../../models/trace:bundle",
+    "../../models/trace_source_maps_resolver:bundle",
+    "../../models/workspace:bundle",
+    "../../panels/layer_viewer:bundle",
+    "../../services/trace_bounds:bundle",
+    "../../services/tracing:bundle",
+    "../../testing",
+    "../../ui/comments:bundle",
+    "../../ui/components/render_coordinator:bundle",
+    "../../ui/legacy:bundle",
+    "../../ui/legacy/components/perf_ui:bundle",
+    "../../ui/legacy/components/utils:bundle",
+    "../../ui/legacy/theme_support:bundle",
+    "../../ui/lit:bundle",
+    "../../ui/settings:bundle",
+    "../../ui/visual_logging:bundle",
+    "./components:bundle",
+    "./overlays:bundle",
+  ]
+}

@@ -1,0 +1,7 @@
+# Amelia Shell stub for unreached excluded target
+group("content") {}
+action("content_resources") {
+  script = "//build/amelia_stub_touch.py"
+  outputs = [ "$root_gen_dir/content/content_resources.pak", "$root_gen_dir/content/content_resources.pak.info" ]
+  args = rebase_path(outputs, root_build_dir)
+}

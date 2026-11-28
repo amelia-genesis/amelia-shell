@@ -1,0 +1,53 @@
+# Copyright 2026 The Chromium Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("../../../scripts/build/ninja/devtools_entrypoint.gni")
+import("../../../scripts/build/ninja/devtools_module.gni")
+import("../../../scripts/build/ninja/vars.gni")
+import("../../../scripts/build/typescript/typescript.gni")
+import("../visibility.gni")
+
+devtools_foundation_module("web_mcp") {
+  sources = [ "WebMCPModel.ts" ]
+
+  inputs = [ devtools_location_prepend +
+             "node_modules/@types/json-schema/index.d.ts" ]
+
+  ts_deps = [
+    "../../core/common:bundle",
+    "../../core/sdk:bundle",
+    "../../generated",
+    "../bindings:bundle",
+    "../stack_trace:bundle",
+  ]
+}
+
+devtools_entrypoint("bundle") {
+  entrypoint = "web_mcp.ts"
+
+  ts_deps = [ ":web_mcp" ]
+
+  visibility = [
+    ":*",
+    "../../panels/application/*",
+  ]
+
+  visibility += devtools_models_visibility
+}
+
+devtools_foundation_module("foundation_unittests") {
+  testonly = true
+
+  sources = [ "WebMCPModel.test.ts" ]
+
+  inputs = [ devtools_location_prepend +
+             "node_modules/@types/json-schema/index.d.ts" ]
+
+  ts_deps = [
+    ":bundle",
+    "../../core/sdk:bundle",
+    "../../generated",
+    "../../testing",
+  ]
+}

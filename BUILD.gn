@@ -1,0 +1,9 @@
+# Standalone root build graph for Amelia Shell (ChromiumOS Ash + Exo).
+# Excludes //chrome, //content, //third_party/blink/renderer, and //third_party/pdfium.
+
+group("default") {
+  deps = [
+    "//ash:ash",
+    "//components/exo/wayland:wayland",
+  ]
+}

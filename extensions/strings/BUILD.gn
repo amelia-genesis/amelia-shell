@@ -1,0 +1,6 @@
+# Amelia Shell stub for unreached excluded target
+action("strings") {
+  script = "//build/amelia_stub_touch.py"
+  outputs = [ "$root_gen_dir/extensions/strings/extensions_strings_en-US.pak", "$root_gen_dir/extensions/strings/extensions_strings_en-US.pak.info" ]
+  args = rebase_path(outputs, root_build_dir)
+}

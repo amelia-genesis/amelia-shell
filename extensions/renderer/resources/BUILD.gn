@@ -1,0 +1,11 @@
+# Amelia Shell stub for unreached excluded target
+action("extensions_renderer_generated_resources") {
+  script = "//build/amelia_stub_touch.py"
+  outputs = [ "$root_gen_dir/extensions/extensions_renderer_generated_resources.pak", "$root_gen_dir/extensions/extensions_renderer_generated_resources.pak.info" ]
+  args = rebase_path(outputs, root_build_dir)
+}
+action("extensions_renderer_resources") {
+  script = "//build/amelia_stub_touch.py"
+  outputs = [ "$root_gen_dir/extensions/extensions_renderer_resources.pak", "$root_gen_dir/extensions/extensions_renderer_resources.pak.info" ]
+  args = rebase_path(outputs, root_build_dir)
+}

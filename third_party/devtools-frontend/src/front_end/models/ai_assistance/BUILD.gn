@@ -1,0 +1,272 @@
+# Copyright 2025 The Chromium Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("../../../scripts/build/ninja/devtools_entrypoint.gni")
+import("../../../scripts/build/ninja/devtools_module.gni")
+import("../../../scripts/build/typescript/typescript.gni")
+import("../visibility.gni")
+
+# injected.ts contains page-evaluated functions and scripts that require DOM
+# types. It is isolated in a separate ts_library so DOM types do not leak into
+# the rest of models/ai_assistance.
+ts_library("injected") {
+  sources = [ "injected.ts" ]
+}
+
+# DOMHelpers.ts contains generic browser DOM helpers (e.g. CSSStyleSheet
+# sanitization, CustomEvent dispatching) that require DOM types. It is isolated
+# in a separate ts_library so DOM types do not leak into the rest of
+# models/ai_assistance.
+ts_library("dom_helpers") {
+  sources = [ "DOMHelpers.ts" ]
+
+  ts_deps = [ "../../core/platform:bundle" ]
+}
+
+devtools_foundation_module("ai_assistance") {
+  sources = [
+    "AiAgent2.ts",
+    "AiConversation.ts",
+    "AlwaysAllowedTools.ts",
+    "ChangeManager.ts",
+    "ConversationSummary.ts",
+    "EvaluateAction.ts",
+    "ExtensionScope.ts",
+    "PerformanceAnnotations.ts",
+    "StorageItem.ts",
+    "agents/AccessibilityAgent.ts",
+    "agents/AiAgent.ts",
+    "agents/ContextSelectionAgent.ts",
+    "agents/ExecuteJavascript.ts",
+    "agents/FileAgent.ts",
+    "agents/NetworkAgent.ts",
+    "agents/PerformanceAgent.ts",
+    "agents/StorageAgent.ts",
+    "agents/StylingAgent.ts",
+    "contexts/DOMNodeContext.ts",
+    "contexts/FileContext.ts",
+    "contexts/LighthouseContext.ts",
+    "contexts/PerformanceTraceContext.ts",
+    "contexts/RequestContext.ts",
+    "contexts/StorageContext.ts",
+    "data_formatters/FileFormatter.ts",
+    "data_formatters/LighthouseFormatter.ts",
+    "data_formatters/NetworkRequestFormatter.ts",
+    "data_formatters/PerformanceInsightFormatter.ts",
+    "data_formatters/PerformanceTraceFormatter.ts",
+    "data_formatters/UnitFormatters.ts",
+    "performance/AICallTree.ts",
+    "performance/AIContext.ts",
+    "performance/AIQueries.ts",
+    "skills/Skill.ts",
+    "skills/SkillRegistry.ts",
+    "tools/CookieUtils.ts",
+    "tools/DOMStorageUtils.ts",
+    "tools/ExecuteJavaScript.ts",
+    "tools/GetCookieValues.ts",
+    "tools/GetDetailedCallTree.ts",
+    "tools/GetElementAccessibilityDetails.ts",
+    "tools/GetInsightDetails.ts",
+    "tools/GetLighthouseAudits.ts",
+    "tools/GetNetworkRequestDetails.ts",
+    "tools/GetSourceContent.ts",
+    "tools/GetStorageBreakdown.ts",
+    "tools/GetStorageValues.ts",
+    "tools/GetStyles.ts",
+    "tools/GetTraceEventByKey.ts",
+    "tools/GetTraceFunctionCode.ts",
+    "tools/GetTraceMainThreadSummary.ts",
+    "tools/GetTraceNetworkSummary.ts",
+    "tools/GetTraceResourceContent.ts",
+    "tools/ListCookies.ts",
+    "tools/ListNetworkRequests.ts",
+    "tools/ListPageOrigins.ts",
+    "tools/ListSources.ts",
+    "tools/ListStorageKeys.ts",
+    "tools/RecordPerformanceTrace.ts",
+    "tools/ResolveDevtoolsNodePath.ts",
+    "tools/RunLighthouse.ts",
+    "tools/SelectTraceEventByKey.ts",
+    "tools/SetElementStyles.ts",
+    "tools/Tool.ts",
+    "tools/ToolRegistry.ts",
+  ]
+
+  # Generated skills emit *.skill.js and *.skill.d.ts without a tsconfig.
+  # Using public_deps ensures type-checking (_checked / _node_typecheck) waits
+  # for generation, forwards generated inputs through _sources for bundling,
+  # and propagates grd_files metadata in unbundled (!devtools_bundle) builds.
+  public_deps = [ "skills:generate_skills" ]
+
+  ts_deps = [
+    ":dom_helpers",
+    ":injected",
+    "../../core/common:bundle",
+    "../../core/host:bundle",
+    "../../core/i18n:bundle",
+    "../../core/platform:bundle",
+    "../../core/root:bundle",
+    "../../core/sdk:bundle",
+    "../../core/text_utils:bundle",
+    "../../generated",
+    "../../models/network_time_calculator:bundle",
+    "../../services/tracing:bundle",
+    "../ai-utils:bundle",
+    "../bindings:bundle",
+    "../crux-manager:bundle",
+    "../lighthouse:bundle",
+    "../logs:bundle",
+    "../network_time_calculator:bundle",
+    "../source_map_scopes:bundle",
+    "../trace:bundle",
+    "../trace_source_maps_resolver:bundle",
+    "../workspace:bundle",
+  ]
+}
+
+devtools_entrypoint("bundle") {
+  entrypoint = "ai_assistance.ts"
+
+  ts_deps = [
+    ":ai_assistance",
+    ":dom_helpers",
+    ":injected",
+    "../ai-utils:bundle",
+  ]
+
+  visibility = [
+    ":*",
+    "../../entrypoints/main/*",
+    "../../foundation/*",
+    "../../panels/ai_assistance/*",
+    "../../panels/application/*",
+    "../../panels/common/*",
+    "../../panels/console/*",
+    "../../panels/elements/*",
+    "../../panels/explain/*",
+    "../../panels/network/*",
+    "../../panels/settings/*",
+    "../../panels/sources/*",
+    "../../panels/timeline/*",
+    "../../testing/*",
+    "../../ui/components/text_editor/*",
+    "../ai_code_completion",
+  ]
+
+  visibility += devtools_models_visibility
+}
+
+ts_library("unittests") {
+  testonly = true
+
+  sources = [ "DOMHelpers.test.ts" ]
+
+  ts_deps = [ ":bundle" ]
+}
+
+devtools_foundation_module("foundation_unittests") {
+  testonly = true
+
+  sources = [
+    "AiAgent2.test.ts",
+    "AiConversation.test.ts",
+    "AiHistoryStorage.test.ts",
+    "AlwaysAllowedTools.test.ts",
+    "ChangeManager.test.ts",
+    "ConversationSummary.test.ts",
+    "EvaluateAction.test.ts",
+    "ExtensionScope.test.ts",
+    "PerformanceAnnotations.test.ts",
+    "agents/AccessibilityAgent.test.ts",
+    "agents/AiAgent.test.ts",
+    "agents/ContextSelectionAgent.test.ts",
+    "agents/FileAgent.test.ts",
+    "agents/NetworkAgent.test.ts",
+    "agents/PerformanceAgent.test.ts",
+    "agents/StorageAgent.test.ts",
+    "agents/StylingAgent.test.ts",
+    "contexts/DOMNodeContext.test.ts",
+    "contexts/FileContext.test.ts",
+    "contexts/LighthouseContext.test.ts",
+    "contexts/PerformanceTraceContext.test.ts",
+    "contexts/RequestContext.test.ts",
+    "data_formatters/FileFormatter.test.ts",
+    "data_formatters/LighthouseFormatter.test.ts",
+    "data_formatters/NetworkRequestFormatter.test.ts",
+    "data_formatters/PerformanceInsightFormatter.test.ts",
+    "data_formatters/PerformanceTraceFormatter.test.ts",
+    "data_formatters/UnitFormatters.test.ts",
+    "performance/AICallTree.test.ts",
+    "performance/AIContext.test.ts",
+    "performance/AIQueries.test.ts",
+    "tools/CookieUtils.test.ts",
+    "tools/DOMStorageUtils.test.ts",
+    "tools/ExecuteJavaScript.test.ts",
+    "tools/GetCookieValues.test.ts",
+    "tools/GetDetailedCallTree.test.ts",
+    "tools/GetElementAccessibilityDetails.test.ts",
+    "tools/GetInsightDetails.test.ts",
+    "tools/GetLighthouseAudits.test.ts",
+    "tools/GetNetworkRequestDetails.test.ts",
+    "tools/GetSourceContent.test.ts",
+    "tools/GetStorageBreakdown.test.ts",
+    "tools/GetStorageValues.test.ts",
+    "tools/GetStyles.test.ts",
+    "tools/GetTraceEventByKey.test.ts",
+    "tools/GetTraceFunctionCode.test.ts",
+    "tools/GetTraceMainThreadSummary.test.ts",
+    "tools/GetTraceNetworkSummary.test.ts",
+    "tools/GetTraceResourceContent.test.ts",
+    "tools/ListCookies.test.ts",
+    "tools/ListNetworkRequests.test.ts",
+    "tools/ListPageOrigins.test.ts",
+    "tools/ListSources.test.ts",
+    "tools/ListStorageKeys.test.ts",
+    "tools/RecordPerformanceTrace.test.ts",
+    "tools/ResolveDevtoolsNodePath.test.ts",
+    "tools/RunLighthouse.test.ts",
+    "tools/SelectTraceEventByKey.test.ts",
+    "tools/SetElementStyles.test.ts",
+    "tools/Tool.test.ts",
+    "tools/ToolRegistry.test.ts",
+  ]
+
+  data = [
+    "AiHistoryStorage.snapshot.txt",
+    "agents/ContextSelectionAgent.snapshot.txt",
+    "agents/NetworkAgent.snapshot.txt",
+    "agents/PerformanceAgent.snapshot.txt",
+    "agents/StylingAgent.snapshot.txt",
+    "contexts/DOMNodeContext.snapshot.txt",
+    "contexts/LighthouseContext.snapshot.txt",
+    "contexts/RequestContext.snapshot.txt",
+    "data_formatters/LighthouseFormatter.snapshot.txt",
+    "data_formatters/PerformanceInsightFormatter.snapshot.txt",
+    "data_formatters/PerformanceTraceFormatter.snapshot.txt",
+    "performance/AICallTree.snapshot.txt",
+  ]
+
+  ts_deps = [
+    ":bundle",
+    "../../core/common:bundle",
+    "../../core/host:bundle",
+    "../../core/i18n:bundle",
+    "../../core/platform:bundle",
+    "../../core/root:bundle",
+    "../../core/sdk:bundle",
+    "../../core/text_utils:bundle",
+    "../../generated",
+    "../../services/tracing:bundle",
+    "../../testing",
+    "../bindings:bundle",
+    "../crux-manager:bundle",
+    "../formatter:bundle",
+    "../lighthouse:bundle",
+    "../logs:bundle",
+    "../network_time_calculator:bundle",
+    "../source_map_scopes:bundle",
+    "../trace:bundle",
+    "../workspace:bundle",
+  ]
+}

@@ -1,0 +1,374 @@
+# Copyright 2020 The Chromium Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("../scripts/build/ninja/copy.gni")
+import("../scripts/build/ninja/devtools_entrypoint.gni")
+import("../scripts/build/ninja/node.gni")
+import("../scripts/build/ninja/vars.gni")
+import("../scripts/build/typescript/typescript.gni")
+
+group("front_end") {
+  public_deps = [
+    ":color_tokens",
+    ":devtools_json",
+    ":embedder-scripts",
+    ":html_entrypoints",
+    "Images",
+    "core/i18n/locales",
+    "entrypoints/device_mode_emulation_frame",
+    "entrypoints/devtools_app:entrypoint",
+    "entrypoints/formatter_worker:worker_entrypoint",
+    "entrypoints/heap_snapshot_worker:worker_entrypoint",
+    "entrypoints/inspector:entrypoint",
+    "entrypoints/js_app:entrypoint",
+    "entrypoints/lighthouse_worker:bundle",
+    "entrypoints/ndb_app:entrypoint",
+    "entrypoints/node_app:entrypoint",
+    "entrypoints/shell",
+    "entrypoints/trace_app:entrypoint",
+    "entrypoints/wasmparser_worker:worker_entrypoint",
+    "entrypoints/worker_app:entrypoint",
+    "third_party/vscode.web-custom-data:web_custom_data",
+  ]
+}
+
+copy_to_gen_with_grd("color_tokens") {
+  sources = [
+    "application_tokens.css",
+    "design_system_tokens.css",
+  ]
+}
+
+copy_to_gen("integration_test_runner") {
+  sources = [ "integration_test_runner.html" ]
+}
+
+group("web_test_resources") {
+  public_deps = [
+    ":color_tokens",
+    ":integration_test_runner",
+    "legacy_test_runner",
+  ]
+  data_deps = public_deps
+}
+
+node_action("devtools_json") {
+  inputs = []
+
+  script = "scripts/build/generate_devtools_json.mjs"
+
+  args = [
+    "--output",
+    rebase_path(
+        "$target_gen_dir/.well-known/appspecific/com.chrome.devtools.json",
+        root_build_dir),
+  ]
+
+  outputs =
+      [ "$target_gen_dir/.well-known/appspecific/com.chrome.devtools.json" ]
+}
+
+node_action("html_entrypoints") {
+  inputs = [ "entrypoint_template.html" ]
+
+  script = "scripts/build/generate_html_entrypoint.js"
+
+  _devtools_templates = [
+    "devtools_app",
+    "inspector",
+    "js_app",
+    "ndb_app",
+    "node_app",
+    "trace_app",
+    "worker_app",
+    "device_mode_emulation_frame",
+  ]
+  args = [
+    "--template",
+    rebase_path("entrypoint_template.html", root_build_dir),
+    "--out-directory",
+    rebase_path(target_gen_dir, root_build_dir),
+  ]
+
+  outputs = []
+  foreach(_devtools_template, _devtools_templates) {
+    outputs += [ "$target_gen_dir/$_devtools_template.html" ]
+    args += [
+      "--entrypoints",
+      _devtools_template,
+    ]
+  }
+
+  metadata = {
+    grd_files = outputs
+  }
+}
+
+copy_to_gen_with_grd("embedder-scripts") {
+  sources = [
+    "Tests.js",
+    "devtools_compatibility.js",
+  ]
+}
+
+group("unittests") {
+  testonly = true
+  deps = [
+    ":color_tokens",
+    ":foundation_unittests",
+    "Images:optimize_images",
+    "core/sdk:unittests",
+    "entrypoints/inspector_main:unittests",
+    "entrypoints/main:unittests",
+    "entrypoints/node_app/app:unittests",
+    "entrypoints/wasmparser_worker:unittests",
+    "models/ai-utils:unittests",
+    "models/ai_assistance:unittests",
+    "models/extensions:unittests",
+    "panels/accessibility:unittests",
+    "panels/ai_assistance:unittests",
+    "panels/animation:unittests",
+    "panels/application:unittests",
+    "panels/application/components:unittests",
+    "panels/application/fixtures",
+    "panels/application/preloading/components:unittests",
+    "panels/autofill:unittests",
+    "panels/browser_debugger:unittests",
+    "panels/changes:unittests",
+    "panels/comments:unittests",
+    "panels/common:unittests",
+    "panels/console:unittests",
+    "panels/console_counters:unittests",
+    "panels/coverage:unittests",
+    "panels/css_overview:unittests",
+    "panels/developer_resources:unittests",
+    "panels/elements:unittests",
+    "panels/elements/components:unittests",
+    "panels/emulation:unittests",
+    "panels/event_listeners:unittests",
+    "panels/explain/components:unittests",
+    "panels/issues:unittests",
+    "panels/layer_viewer:unittests",
+    "panels/layers:unittests",
+    "panels/lighthouse:unittests",
+    "panels/linear_memory_inspector:unittests",
+    "panels/linear_memory_inspector/components:unittests",
+    "panels/media:unittests",
+    "panels/mobile_throttling:unittests",
+    "panels/network:unittests",
+    "panels/network/components:unittests",
+    "panels/performance_monitor:unittests",
+    "panels/profiler:unittests",
+    "panels/protocol_monitor:unittests",
+    "panels/recorder:unittests",
+    "panels/recorder/converters:unittests",
+    "panels/recorder/injected/selectors:unittests",
+    "panels/recorder/models:unittests",
+    "panels/recorder/testing",
+    "panels/recorder/util:unittests",
+    "panels/screencast:unittests",
+    "panels/search:unittests",
+    "panels/security:unittests",
+    "panels/sensors:unittests",
+    "panels/settings:unittests",
+    "panels/settings/components:unittests",
+    "panels/settings/emulation:unittests",
+    "panels/settings/emulation/components:unittests",
+    "panels/settings/emulation/utils:unittests",
+    "panels/snippets:unittests",
+    "panels/sources:unittests",
+    "panels/sources/components:unittests",
+    "panels/timeline:unittests",
+    "panels/timeline/components:unittests",
+    "panels/timeline/components/insights:unittests",
+    "panels/timeline/fixtures/traces",
+    "panels/timeline/overlays:unittests",
+    "panels/timeline/overlays/components:unittests",
+    "panels/timeline/track_appenders:unittests",
+    "panels/timeline/utils:unittests",
+    "panels/utils:unittests",
+    "panels/web_audio:unittests",
+    "panels/webauthn:unittests",
+    "panels/whats_new:unittests",
+    "services/puppeteer:unittests",
+    "services/trace_bounds:unittests",
+    "services/tracing:unittests",
+    "testing:unittests",
+    "third_party/chromium/client-variations:unittests",
+    "third_party/diff:unittests",
+    "third_party/i18n:unittests",
+    "ui/comments:unittests",
+    "ui/components/adorners:unittests",
+    "ui/components/buttons:unittests",
+    "ui/components/code_highlighter:unittests",
+    "ui/components/dialogs:unittests",
+    "ui/components/diff_view:unittests",
+    "ui/components/expandable_list:unittests",
+    "ui/components/helpers:unittests",
+    "ui/components/highlighting:unittests",
+    "ui/components/icon_button:unittests",
+    "ui/components/issue_counter:unittests",
+    "ui/components/linkifier:unittests",
+    "ui/components/lists:unittests",
+    "ui/components/markdown_view:unittests",
+    "ui/components/menus:unittests",
+    "ui/components/node_text:unittests",
+    "ui/components/panel_feedback:unittests",
+    "ui/components/render_coordinator:unittests",
+    "ui/components/report_view:unittests",
+    "ui/components/request_link_icon:unittests",
+    "ui/components/settings:unittests",
+    "ui/components/snackbars:unittests",
+    "ui/components/survey_link:unittests",
+    "ui/components/switch:unittests",
+    "ui/components/text_editor:unittests",
+    "ui/components/text_prompt:unittests",
+    "ui/components/tooltips:unittests",
+    "ui/components/tree_outline:unittests",
+    "ui/dom_extension:unittests",
+    "ui/geometry:unittests",
+    "ui/helpers:unittests",
+    "ui/i18n:unittests",
+    "ui/kit:unittests",
+    "ui/legacy:copy_stylesheets_for_server",
+    "ui/legacy:unittests",
+    "ui/legacy/components/color_picker:unittests",
+    "ui/legacy/components/cookie_table:unittests",
+    "ui/legacy/components/data_grid:unittests",
+    "ui/legacy/components/inline_editor:unittests",
+    "ui/legacy/components/object_ui:unittests",
+    "ui/legacy/components/perf_ui:unittests",
+    "ui/legacy/components/quick_open:unittests",
+    "ui/legacy/components/settings_ui:unittests",
+    "ui/legacy/components/source_frame:unittests",
+    "ui/legacy/components/utils:unittests",
+    "ui/legacy/theme_support:unittests",
+    "ui/lit:unittests",
+    "ui/settings:unittests",
+    "ui/visual_logging:unittests",
+  ]
+}
+
+group("foundation_unittests") {
+  testonly = true
+  deps = [
+    "core/common:foundation_unittests",
+    "core/host:foundation_unittests",
+    "core/i18n:foundation_unittests",
+    "core/platform:foundation_unittests",
+    "core/protocol_client:foundation_unittests",
+    "core/root:foundation_unittests",
+    "core/sdk:foundation_unittests",
+    "core/text_utils:foundation_unittests",
+    "entrypoints/formatter_worker:unittests",
+    "entrypoints/heap_snapshot_worker:unittests",
+    "foundation:unittests",
+    "models/ai-utils:foundation_unittests",
+    "models/ai_assistance:foundation_unittests",
+    "models/ai_code_completion:foundation_unittests",
+    "models/ai_code_generation:foundation_unittests",
+    "models/autofill_manager:foundation_unittests",
+    "models/badges:foundation_unittests",
+    "models/bindings:foundation_unittests",
+    "models/breakpoints:foundation_unittests",
+    "models/change_tracker:foundation_unittests",
+    "models/comment_manager:foundation_unittests",
+    "models/computed_style:foundation_unittests",
+    "models/cpu_profile:foundation_unittests",
+    "models/crux-manager:foundation_unittests",
+    "models/devtools_state:foundation_unittests",
+    "models/elements:foundation_unittests",
+    "models/emulation:foundation_unittests",
+    "models/extensions:foundation_unittests",
+    "models/formatter:foundation_unittests",
+    "models/har:foundation_unittests",
+    "models/heap_snapshot:foundation_unittests",
+    "models/issues_manager:foundation_unittests",
+    "models/javascript_metadata:foundation_unittests",
+    "models/live-metrics:foundation_unittests",
+    "models/logs:foundation_unittests",
+    "models/persistence:foundation_unittests",
+    "models/project_settings:foundation_unittests",
+    "models/source_map_scopes:foundation_unittests",
+    "models/stack_trace:foundation_unittests",
+    "models/trace:foundation_unittests",
+    "models/trace/extras:foundation_unittests",
+    "models/trace/handlers:foundation_unittests",
+    "models/trace/helpers:foundation_unittests",
+    "models/trace/insights:foundation_unittests",
+    "models/trace/lantern/core:foundation_unittests",
+    "models/trace/lantern/graph:foundation_unittests",
+    "models/trace/lantern/metrics:foundation_unittests",
+    "models/trace/lantern/simulation:foundation_unittests",
+    "models/trace/types:foundation_unittests",
+    "models/trace_source_maps_resolver:foundation_unittests",
+    "models/web_mcp:foundation_unittests",
+    "models/workspace:foundation_unittests",
+    "models/workspace_diff:foundation_unittests",
+    "testing:foundation_unittests",
+  ]
+}
+
+group("api_tests") {
+  testonly = true
+  deps = [
+    "core/sdk:api_tests",
+    "entrypoints/heap_snapshot_worker:api_tests",
+    "foundation:api_tests",
+    "models/persistence:api_tests",
+    "models/source_map_scopes:api_tests",
+    "models/workspace:api_tests",
+    "panels/recorder/models:api_tests",
+  ]
+}
+
+generated_file("api_test_inputs") {
+  testonly = true
+  outputs = [ "$target_gen_dir/api_tests.txt" ]
+  data = outputs
+  data_keys = [ "tests" ]
+  rebase = target_gen_dir
+
+  deps = [ ":api_tests" ]
+}
+
+generated_file("foundation_test_inputs") {
+  testonly = true
+  outputs = [ "$target_gen_dir/foundation_tests.txt" ]
+  data = outputs
+  data_keys = [ "tests" ]
+  rebase = target_gen_dir
+
+  deps = [ ":foundation_unittests" ]
+}
+
+generated_file("test_inputs") {
+  testonly = true
+  outputs = [ "$target_gen_dir/tests.txt" ]
+  data = outputs
+  data_keys = [ "tests" ]
+  rebase = target_gen_dir
+
+  deps = [ ":unittests" ]
+}
+
+group("docs") {
+  deps = [
+    ":color_tokens",
+    "ui/components/buttons:copy_stylesheets_for_server",
+    "ui/components/buttons:docs",
+    "ui/components/markdown_view:docs",
+    "ui/components/report_view:docs",
+    "ui/components/snackbars:docs",
+    "ui/components/spinners:docs",
+    "ui/components/survey_link:docs",
+    "ui/components/switch:docs",
+    "ui/components/tooltips:docs",
+    "ui/kit:docs",
+    "ui/legacy:copy_stylesheets_for_server",
+    "ui/legacy:docs",
+    "ui/legacy/components/inline_editor:docs",
+    "ui/legacy/theme_support:docs",
+  ]
+}

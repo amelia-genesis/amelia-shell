@@ -1,0 +1,43 @@
+Source: amelia-shell
+Section: x11
+Priority: optional
+Maintainer: Limorina <limorina@users.noreply.github.com>
+Standards-Version: 4.7.0
+Build-Depends:
+ debhelper-compat (= 13),
+ ninja-build,
+ pkgconf,
+ python3,
+ python3-jinja2,
+ nodejs,
+ default-jre-headless,
+ libseat-dev,
+ libffi-dev,
+ libdrm-dev,
+ libevdev-dev,
+ libinput-dev,
+ libgbm-dev,
+ libgl-dev,
+ libvulkan-dev,
+ libwayland-dev,
+ wayland-protocols,
+ libxkbcommon-dev,
+ libsystemd-dev,
+ libudev-dev,
+ libnss3-dev,
+ libnspr4-dev,
+ libdbus-1-dev,
+ libglib2.0-dev,
+ libcairo2-dev,
+ libpango1.0-dev,
+ libfreetype-dev,
+ libfontconfig1-dev,
+ libexpat1-dev,
+ zlib1g-dev
+
+Package: amelia-shell
+Architecture: amd64
+Depends: ${shlibs:Depends}, ${misc:Depends}, libseat1, libffi8, seatd | systemd
+Description: Standalone ChromiumOS Ash + Exo Wayland shell for Amelia Linux
+ Extracted and decoupled from ChromiumOS Ash and Exo without the Chromium
+ browser UI, Content layer, or Blink HTML/DOM renderer.

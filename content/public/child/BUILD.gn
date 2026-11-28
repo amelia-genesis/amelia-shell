@@ -1,0 +1,2 @@
+# Amelia Shell stub for unreached excluded target
+group("child") {}

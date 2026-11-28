@@ -1,0 +1,7 @@
+# Amelia Shell stub for unreached excluded target
+action("build_ts") {
+  testonly = true
+  script = "//build/amelia_stub_touch.py"
+  outputs = [ "$root_gen_dir/chrome/test/data/webui/chromeos/tsconfig_build_ts.json" ]
+  args = rebase_path(outputs, root_build_dir)
+}

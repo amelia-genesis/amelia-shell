@@ -1,0 +1,55 @@
+# Copyright 2025 The Chromium Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("../../../../scripts/build/ninja/component_doc.gni")
+import("../../../../scripts/build/ninja/devtools_entrypoint.gni")
+import("../../../../scripts/build/ninja/devtools_module.gni")
+import("../../../../scripts/build/ninja/generate_css.gni")
+import("../../../../scripts/build/typescript/typescript.gni")
+import("../visibility.gni")
+
+generate_css("css_files") {
+  sources = [ "tooltip.css" ]
+}
+
+devtools_ui_module("tooltip") {
+  sources = [ "Tooltip.ts" ]
+
+  ts_deps = [
+    "../../../core/platform:bundle",
+    "../../legacy:bundle",
+    "../../lit:bundle",
+    "../../visual_logging:bundle",
+  ]
+  deps = [ ":css_files" ]
+}
+
+devtools_entrypoint("bundle") {
+  entrypoint = "tooltips.ts"
+
+  ts_deps = [ ":tooltip" ]
+
+  visibility = default_components_visibility
+}
+
+devtools_ui_module("unittests") {
+  testonly = true
+
+  sources = [ "Tooltip.test.ts" ]
+
+  ts_deps = [
+    ":bundle",
+    "../../../testing",
+    "../../legacy:bundle",
+    "../../lit:bundle",
+  ]
+}
+
+component_doc("docs") {
+  sources = [ "Tooltip.docs.ts" ]
+  ts_deps = [
+    ":bundle",
+    "../../lit:bundle",
+  ]
+}

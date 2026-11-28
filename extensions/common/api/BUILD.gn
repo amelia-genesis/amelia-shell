@@ -1,0 +1,16 @@
+# Amelia Shell stub for unreached excluded target
+group("api") {}
+group("extensions_features") {}
+group("mojom") {}
+group("mojom__is_mojom") {}
+group("mojom__parser") {}
+group("mojom_headers") {}
+group("mojom_js") {}
+group("mojom_js_data_deps") {}
+group("mojom_js_library_for_compile") {}
+group("mojom_shared") {}
+action("mojom__type_mappings") {
+  script = "//build/amelia_stub_touch.py"
+  outputs = [ "$root_gen_dir/extensions/common/api/mojom__type_mappings" ]
+  args = rebase_path(outputs, root_build_dir)
+}

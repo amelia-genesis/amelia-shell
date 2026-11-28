@@ -1,0 +1,5 @@
+amelia-shell (0.1.0-1) testing; urgency=medium
+
+  * Initial standalone extraction of ChromiumOS Ash 160.0.8177.0 + Exo.
+
+ -- Limorina <limorina@users.noreply.github.com>  Sat, 28 Nov 2026 13:45:00 +0700

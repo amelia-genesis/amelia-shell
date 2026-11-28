@@ -1,0 +1,29 @@
+# Amelia Shell stub for unreached excluded target
+group("common") {}
+group("buildflags") {}
+group("content_descriptors") {}
+group("renderer_type") {}
+group("renderer_type__is_mojom") {}
+group("renderer_type__parser") {}
+group("renderer_type_headers") {}
+group("renderer_type_js") {}
+group("renderer_type_js_data_deps") {}
+group("renderer_type_js_library_for_compile") {}
+group("renderer_type_shared") {}
+group("interfaces__is_mojom") {}
+group("interfaces__parser") {}
+group("interfaces_headers") {}
+group("interfaces_js") {}
+group("interfaces_js_data_deps") {}
+group("interfaces_js_library_for_compile") {}
+group("interfaces_shared") {}
+action("renderer_type__type_mappings") {
+  script = "//build/amelia_stub_touch.py"
+  outputs = [ "$root_gen_dir/content/public/common/renderer_type__type_mappings" ]
+  args = rebase_path(outputs, root_build_dir)
+}
+action("interfaces__type_mappings") {
+  script = "//build/amelia_stub_touch.py"
+  outputs = [ "$root_gen_dir/content/public/common/interfaces__type_mappings" ]
+  args = rebase_path(outputs, root_build_dir)
+}

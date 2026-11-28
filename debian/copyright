@@ -1,0 +1,10 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: amelia-shell
+Source: https://github.com/justlimorina/amelia-shell
+
+Files: *
+Copyright: 2015-2026 The Chromium Authors & The ChromiumOS Authors
+           2026 Limorina & Amelia Linux Contributors
+License: BSD-3-Clause
+ On Debian systems, see /usr/share/common-licenses/BSD, or LICENSE and
+ LICENSE.chromium at the root of this repository.
