@@ -12,6 +12,7 @@
 #include "base/metrics/user_metrics.h"
 #include "base/strings/stringprintf.h"
 #include "base/system/sys_info.h"
+#include "chromeos/dbus/power/fake_power_manager_client.h"
 #include "chromeos/dbus/power/power_manager_client.h"
 #include "third_party/cros_system_api/dbus/service_constants.h"
 
@@ -38,8 +39,10 @@ void ShutdownControllerImpl::SetRebootOnShutdown(bool reboot_on_shutdown) {
 }
 
 void ShutdownControllerImpl::ShutDownOrReboot(ShutdownReason reason) {
-  // For developers on Linux desktop just exit the app.
-  if (!base::SysInfo::IsRunningOnChromeOS()) {
+  // Without real powerd D-Bus, exit cleanly via SessionController instead of
+  // issuing an unbacked PowerManagerClient call.
+  auto* power_client = chromeos::PowerManagerClient::Get();
+  if (!power_client || power_client == chromeos::FakePowerManagerClient::Get()) {
     Shell::Get()->session_controller()->RequestSignOut();
     return;
   }

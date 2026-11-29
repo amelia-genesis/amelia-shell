@@ -13,6 +13,9 @@
 #include "base/files/scoped_file.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#if defined(USE_LIBSEAT)
+#include "base/message_loop/message_pump_for_ui.h"
+#endif
 #include "ui/display/types/native_display_delegate.h"
 #include "ui/events/ozone/device/device_event.h"
 #include "ui/events/ozone/device/device_event_observer.h"
@@ -39,7 +42,13 @@ class GpuThreadAdapter;
 // The portion of the DrmDisplayHostManager implementation that is agnostic
 // in how its communication with GPU-specific functionality is implemented.
 // This is used from both the IPC and the in-process versions in  MUS.
-class DrmDisplayHostManager : public DeviceEventObserver, GpuThreadObserver {
+class DrmDisplayHostManager : public DeviceEventObserver,
+                              public GpuThreadObserver
+#if defined(USE_LIBSEAT)
+    ,
+                              public base::MessagePumpForUI::FdWatcher
+#endif
+{
  public:
   DrmDisplayHostManager(
       GpuThreadAdapter* proxy,
@@ -86,11 +95,22 @@ class DrmDisplayHostManager : public DeviceEventObserver, GpuThreadObserver {
   void GpuRelinquishedDisplayControl(bool status);
   void GpuShouldDisplayEventTriggerConfiguration(bool should_trigger);
 
+#if defined(USE_LIBSEAT)
+  void HandleLibseatEnableSeat();
+  void HandleLibseatDisableSeat();
+#endif
+
  private:
   // Opens a libseat seat when USE_LIBSEAT is defined so DrmDisplayHostManager
-  // and input openers can use unprivileged KMS and VT switching on Arch Linux
-  // without frecon. Not owned by the manager.
+  // and input openers can use unprivileged KMS and VT switching without frecon.
   void InitLibseatSeat();
+#if defined(USE_LIBSEAT)
+  void StartLibseatWatcher();
+
+  // base::MessagePumpForUI::FdWatcher:
+  void OnFileCanReadWithoutBlocking(int fd) override;
+  void OnFileCanWriteWithoutBlocking(int fd) override;
+#endif
 
  private:
   struct DisplayEvent {
@@ -168,6 +188,8 @@ class DrmDisplayHostManager : public DeviceEventObserver, GpuThreadObserver {
 #if defined(USE_LIBSEAT)
   // The libseat seat, if one was opened for VT switching.
   struct libseat* libseat_seat_ = nullptr;
+  base::MessagePumpForUI::FdWatchController libseat_fd_watcher_{FROM_HERE};
+  bool libseat_watching_ = false;
 #endif
 
   base::WeakPtrFactory<DrmDisplayHostManager> weak_ptr_factory_{this};

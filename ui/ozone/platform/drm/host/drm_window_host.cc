@@ -5,6 +5,7 @@
 #include "ui/ozone/platform/drm/host/drm_window_host.h"
 
 #include "base/functional/bind.h"
+#include "base/logging.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/notimplemented.h"
 #include "ui/base/cursor/platform_cursor.h"
@@ -80,6 +81,11 @@ void DrmWindowHost::PrepareForShutdown() {}
 
 void DrmWindowHost::SetBoundsInPixels(const gfx::Rect& bounds) {
   bool origin_changed = bounds_.origin() != bounds.origin();
+  bool size_changed = bounds_.size() != bounds.size();
+  VLOG(1) << __func__ << ": widget=" << widget_
+          << " old_bounds=" << bounds_.ToString()
+          << " new_bounds=" << bounds.ToString()
+          << " size_changed=" << size_changed;
   bounds_ = bounds;
   delegate_->OnBoundsChanged({origin_changed});
   SendBoundsChange();

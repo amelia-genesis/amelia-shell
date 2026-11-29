@@ -7,6 +7,7 @@
 
 #include <memory>
 
+#include "base/component_export.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/time/time.h"
@@ -27,7 +28,7 @@ class LocationFetcher;
 // request.
 // * CachedLocationProvider: Serves cached location data when validity criteria
 // are met, to prevent excessive Geolocation API usage.
-class LocationProvider {
+class COMPONENT_EXPORT(CHROMEOS_ASH_COMPONENTS_GEOLOCATION) LocationProvider {
  public:
   // Called when a new geolocation information is available.
   // The second argument indicates whether there was a server error or not.

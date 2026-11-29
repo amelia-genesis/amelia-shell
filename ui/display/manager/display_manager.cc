@@ -468,7 +468,6 @@ bool DisplayManager::PendingDisplayChanges::IsEmpty() const {
 DisplayManager::DisplayManager(std::unique_ptr<Screen> screen)
     : screen_(std::move(screen)), layout_store_(new DisplayLayoutStore) {
   SetConfigureDisplays(
-      base::SysInfo::IsRunningOnChromeOS() ||
       base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
           "ozone-platform") == "drm");
   change_display_upon_host_resize_ = !configure_displays_;

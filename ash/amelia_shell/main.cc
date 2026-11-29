@@ -1,0 +1,968 @@
+// Copyright 2026 The Amelia Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#include <cstdlib>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "ash/amelia_shell/amelia_context_factory.h"
+#include "ash/amelia_shell/amelia_shell_delegate.h"
+#include "ash/constants/ash_paths.h"
+#include "ash/host/ash_window_tree_host.h"
+#include "ash/keyboard/ui/keyboard_ui.h"
+#include "ash/keyboard/ui/keyboard_ui_factory.h"
+#include "ash/public/cpp/ambient/ambient_client.h"
+#include "ash/public/cpp/ash_prefs.h"
+#include "ash/public/cpp/new_window_delegate.h"
+#include "ash/public/cpp/session/session_controller.h"
+#include "ash/public/cpp/session/session_controller_client.h"
+#include "ash/public/cpp/session/session_types.h"
+#include "ash/public/cpp/system_tray_client.h"
+#include "ash/public/cpp/wallpaper/wallpaper_controller.h"
+#include "ash/public/cpp/wallpaper/wallpaper_controller_client.h"
+#include "ash/session/session_controller_impl.h"
+#include "ash/shell.h"
+#include "ash/shell_init_params.h"
+#include "ash/system/model/system_tray_model.h"
+#include "ash/wallpaper/wallpaper_controller_impl.h"
+#include "base/at_exit.h"
+#include "base/base_paths.h"
+#include "base/command_line.h"
+#include "base/debug/stack_trace.h"
+#include "base/feature_list.h"
+#include "base/files/file_descriptor_watcher_posix.h"
+#include "base/files/file_path.h"
+#include "base/files/file_util.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
+#include "base/i18n/icu_util.h"
+#include "base/logging.h"
+#include "base/logging/logging_settings.h"
+#include "base/memory/raw_ptr.h"
+#include "base/memory/scoped_refptr.h"
+#include "base/message_loop/message_pump_type.h"
+#include "base/observer_list.h"
+#include "base/path_service.h"
+#include "base/process/launch.h"
+#include "base/run_loop.h"
+#include "base/system/system_monitor.h"
+#include "base/task/single_thread_task_executor.h"
+#include "base/task/thread_pool/thread_pool_instance.h"
+#include "base/threading/thread.h"
+#include "chromeos/ash/components/audio/audio_devices_pref_handler_stub.h"
+#include "chromeos/ash/components/audio/cras_audio_handler.h"
+#include "chromeos/ash/components/dbus/audio/cras_audio_client.h"
+#include "chromeos/ash/components/dbus/dlcservice/fake_dlcservice_client.h"
+#include "chromeos/ash/components/dbus/rgbkbd/rgbkbd_client.h"
+#include "chromeos/ash/components/dbus/typecd/typecd_client.h"
+#include "chromeos/ash/components/geolocation/location_fetcher.h"
+#include "chromeos/ash/components/geolocation/location_provider.h"
+#include "chromeos/ash/components/geolocation/system_location_provider.h"
+#include "chromeos/ash/components/login/login_state/login_state.h"
+#include "chromeos/ash/components/sync/sync_service_provider.h"
+#include "chromeos/ash/components/system/fake_statistics_provider.h"
+#include "chromeos/dbus/constants/dbus_paths.h"
+#include "chromeos/dbus/power/power_manager_client.h"
+#include "chromeos/dbus/power/power_policy_controller.h"
+#include "components/account_id/account_id.h"
+#include "components/exo/display.h"
+#include "components/exo/security_delegate.h"
+#include "components/exo/wayland/server.h"
+#include "components/exo/wm_helper.h"
+#include "components/prefs/in_memory_pref_store.h"
+#include "components/prefs/pref_registry_simple.h"
+#include "components/prefs/pref_service.h"
+#include "components/prefs/pref_service_factory.h"
+#include "components/session_manager/core/session_manager.h"
+#include "components/session_manager/core/session_manager_delegate.h"
+#include "components/user_manager/user_manager_impl.h"
+#include "device/bluetooth/dbus/bluez_dbus_manager.h"
+#include "device/bluetooth/floss/floss_dbus_manager.h"
+#include "device/bluetooth/floss/floss_features.h"
+#include "mojo/core/embedder/embedder.h"
+#include "mojo/core/embedder/scoped_ipc_support.h"
+#include "services/audio/public/cpp/sounds/global_sounds_manager.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
+#include "third_party/skia/include/core/SkBitmap.h"
+#include "third_party/skia/include/core/SkCanvas.h"
+#include "third_party/skia/include/core/SkColor.h"
+#include "ui/accessibility/platform/ax_platform.h"
+#include "ui/aura/env.h"
+#include "ui/aura/window.h"
+#include "ui/aura/window_delegate.h"
+#include "ui/aura/window_tree_host.h"
+#include "ui/base/cursor/cursor.h"
+#include "ui/base/hit_test.h"
+#include "ui/base/ime/ash/component_extension_ime_manager.h"
+#include "ui/base/ime/ash/fake_input_method_delegate.h"
+#include "ui/base/ime/ash/ime_keyboard_impl.h"
+#include "ui/base/ime/ash/input_method_descriptor.h"
+#include "ui/base/ime/ash/input_method_manager.h"
+#include "ui/base/ime/ash/input_method_util.h"
+#include "ui/base/resource/resource_bundle.h"
+#include "ui/base/ui_base_paths.h"
+#include "ui/display/display.h"
+#include "ui/display/screen.h"
+#include "ui/events/event.h"
+#include "ui/gfx/image/image_skia.h"
+#include "ui/ozone/public/ozone_platform.h"
+#include "ui/views/layout/layout_provider.h"
+#include "ui/views/views_delegate.h"
+#include "ui/wm/core/wm_state.h"
+#include "url/gurl.h"
+
+namespace {
+
+constexpr char kDefaultUserEmail[] = "amelia@localhost";
+constexpr char kDefaultUserHash[] = "amelia-user-hash";
+
+std::unique_ptr<PrefService> CreateInMemoryPrefService(
+    scoped_refptr<PrefRegistrySimple> registry) {
+  PrefServiceFactory factory;
+  factory.set_user_prefs(base::MakeRefCounted<InMemoryPrefStore>());
+  return factory.Create(std::move(registry));
+}
+
+void LaunchExternalUriOrCommand(const std::string& target) {
+  if (target.empty()) {
+    return;
+  }
+  base::LaunchOptions opts;
+  opts.allow_new_privs = true;
+  base::LaunchProcess(std::vector<std::string>{"xdg-open", target}, opts);
+}
+
+class AmeliaViewsDelegate final : public views::ViewsDelegate {
+ public:
+  AmeliaViewsDelegate() = default;
+  ~AmeliaViewsDelegate() override = default;
+};
+
+class AmeliaAXPlatformDelegate final : public ui::AXPlatform::Delegate {
+ public:
+  ui::AXMode GetAccessibilityMode() override { return ui::AXMode(); }
+};
+
+class AmeliaLocationProvider final : public ash::LocationProvider {
+ public:
+  AmeliaLocationProvider() : ash::LocationProvider(nullptr) {}
+  ~AmeliaLocationProvider() override = default;
+  void RequestLocation(base::TimeDelta timeout,
+                       bool use_wifi,
+                       bool use_cell_towers,
+                       ResponseCallback callback) override {
+    std::move(callback).Run(ash::Geoposition(), /*server_error=*/false,
+                            base::TimeDelta());
+  }
+};
+
+class AmeliaSessionManagerDelegate final
+    : public session_manager::SessionManagerDelegate {
+ public:
+  explicit AmeliaSessionManagerDelegate(base::OnceClosure quit_closure)
+      : quit_closure_(std::move(quit_closure)) {}
+  ~AmeliaSessionManagerDelegate() override = default;
+
+  void RequestSignOut() override {
+    if (quit_closure_) {
+      std::move(quit_closure_).Run();
+    }
+  }
+  void RequestRestart() override { RequestSignOut(); }
+
+ private:
+  base::OnceClosure quit_closure_;
+};
+
+class AmeliaUserManagerDelegate final : public user_manager::UserManagerImpl::Delegate {
+ public:
+  const std::string& GetApplicationLocale() override { return locale_; }
+  void OverrideDirHome(const user_manager::User& primary_user) override {}
+  void CheckProfileOnLogin(const user_manager::User& user) override {}
+  void RemoveProfileByAccountId(const AccountId& account_id) override {}
+  void RemoveCryptohomeAsync(const AccountId& account_id) override {}
+
+ private:
+  std::string locale_ = "en-US";
+};
+
+class AmeliaInputMethodState final
+    : public ash::input_method::InputMethodManager::State {
+ public:
+  AmeliaInputMethodState() {
+    default_descriptor_ = ash::input_method::InputMethodDescriptor(
+        "xkb:us::eng", "US", "US", "us", {"en-US"}, /*is_login_keyboard=*/true,
+        GURL(), GURL(), std::nullopt);
+    enabled_ids_.push_back(default_descriptor_.id());
+  }
+
+  scoped_refptr<State> Clone() const override {
+    return base::MakeRefCounted<AmeliaInputMethodState>();
+  }
+  void AddInputMethodExtension(
+      const std::string& extension_id,
+      const ash::input_method::InputMethodDescriptors& descriptors,
+      ash::TextInputMethod* instance) override {}
+  void RemoveInputMethodExtension(const std::string& extension_id) override {}
+  void ChangeInputMethod(const std::string& input_method_id,
+                         bool show_message) override {}
+  void ChangeInputMethodToJpKeyboard() override {}
+  void ChangeInputMethodToJpIme() override {}
+  void ToggleInputMethodForJpIme() override {}
+  bool EnableInputMethod(
+      const std::string& new_enabled_input_method_id) override {
+    return true;
+  }
+  void EnableLoginLayouts(
+      const base::i18n::LanguageTag& language_code,
+      const std::vector<std::string>& initial_layouts) override {}
+  void EnableOobeInputMethods(
+      const base::i18n::LanguageTag& language_code,
+      const std::vector<std::string>& initial_input_methods) override {}
+  void DisableNonLockScreenLayouts() override {}
+  void GetInputMethodExtensions(
+      ash::input_method::InputMethodDescriptors* result) override {}
+  ash::input_method::InputMethodDescriptors
+  GetEnabledInputMethodsSortedByLocalizedDisplayNames() const override {
+    return {default_descriptor_};
+  }
+  ash::input_method::InputMethodDescriptors GetEnabledInputMethods()
+      const override {
+    return {default_descriptor_};
+  }
+  const std::vector<std::string>& GetEnabledInputMethodIds() const override {
+    return enabled_ids_;
+  }
+  size_t GetNumEnabledInputMethods() const override {
+    return enabled_ids_.size();
+  }
+  const ash::input_method::InputMethodDescriptor* GetInputMethodFromId(
+      const std::string& input_method_id) const override {
+    return input_method_id == default_descriptor_.id() ? &default_descriptor_
+                                                       : nullptr;
+  }
+  void SetEnabledExtensionImes(base::span<const std::string> ids) override {}
+  void SetInputMethodLoginDefault(bool is_in_oobe_context) override {}
+  void SetInputMethodLoginDefaultFromVPD(
+      const std::string& locale,
+      const std::string& layout) override {}
+  void SwitchToNextInputMethod() override {}
+  void SwitchToLastUsedInputMethod() override {}
+  ash::input_method::InputMethodDescriptor GetCurrentInputMethod()
+      const override {
+    return default_descriptor_;
+  }
+  bool ReplaceEnabledInputMethods(
+      const std::vector<std::string>& new_enabled_input_method_ids) override {
+    return true;
+  }
+  bool SetAllowedInputMethods(
+      const std::vector<std::string>& allowed_input_method_ids) override {
+    return true;
+  }
+  const std::vector<std::string>& GetAllowedInputMethodIds() const override {
+    return allowed_ids_;
+  }
+  std::string GetAllowedFallBackKeyboardLayout() const override { return "us"; }
+  void EnableInputView() override {}
+  void DisableInputView() override {}
+  const GURL& GetInputViewUrl() const override { return GURL::EmptyGURL(); }
+  ash::input_method::InputMethodManager::UIStyle GetUIStyle() const override {
+    return ui_style_;
+  }
+  void SetUIStyle(
+      ash::input_method::InputMethodManager::UIStyle ui_style) override {
+    ui_style_ = ui_style;
+  }
+
+ protected:
+  ~AmeliaInputMethodState() override = default;
+
+ private:
+  ash::input_method::InputMethodDescriptor default_descriptor_;
+  std::vector<std::string> enabled_ids_;
+  std::vector<std::string> allowed_ids_;
+  ash::input_method::InputMethodManager::UIStyle ui_style_ =
+      ash::input_method::InputMethodManager::UIStyle::kNormal;
+};
+
+class AmeliaInputMethodManager final
+    : public ash::input_method::InputMethodManager {
+ public:
+  explicit AmeliaInputMethodManager(ui::InputController* input_controller)
+      : ime_keyboard_(
+            std::make_unique<ash::input_method::ImeKeyboardImpl>(
+                input_controller)),
+        util_(&delegate_),
+        state_(base::MakeRefCounted<AmeliaInputMethodState>()) {}
+  ~AmeliaInputMethodManager() override = default;
+
+  void AddObserver(Observer* observer) override {
+    observers_.AddObserver(observer);
+  }
+  void AddCandidateWindowObserver(CandidateWindowObserver* observer) override {}
+  void AddImeMenuObserver(ImeMenuObserver* observer) override {}
+  void RemoveObserver(Observer* observer) override {
+    observers_.RemoveObserver(observer);
+  }
+  void RemoveCandidateWindowObserver(
+      CandidateWindowObserver* observer) override {}
+  void RemoveImeMenuObserver(ImeMenuObserver* observer) override {}
+  void ActivateInputMethodMenuItem(const std::string& key) override {}
+  void ConnectInputEngineManager(
+      mojo::PendingReceiver<ash::ime::mojom::InputEngineManager> receiver)
+      override {}
+  void BindInputMethodUserDataService(
+      mojo::PendingReceiver<ash::ime::mojom::InputMethodUserDataService>
+          receiver) override {}
+  bool IsISOLevel5ShiftUsedByCurrentInputMethod() const override {
+    return false;
+  }
+  bool IsAltGrUsedByCurrentInputMethod() const override { return false; }
+  bool ArePositionalShortcutsUsedByCurrentInputMethod() const override {
+    return true;
+  }
+  ash::input_method::ImeKeyboard* GetImeKeyboard() override {
+    return ime_keyboard_.get();
+  }
+  ash::input_method::InputMethodUtil* GetInputMethodUtil() override {
+    return &util_;
+  }
+  ash::ComponentExtensionIMEManager* GetComponentExtensionIMEManager()
+      override {
+    return nullptr;
+  }
+  bool IsLoginKeyboard(const std::string& layout) const override {
+    return true;
+  }
+  std::string GetMigratedInputMethodID(
+      const std::string& input_method_id) override {
+    return input_method_id;
+  }
+  bool GetMigratedInputMethodIDs(
+      std::vector<std::string>* input_method_ids) override {
+    return false;
+  }
+  scoped_refptr<State> CreateNewState(Profile* profile) override {
+    return base::MakeRefCounted<AmeliaInputMethodState>();
+  }
+  scoped_refptr<State> GetActiveIMEState() override { return state_; }
+  void SetState(scoped_refptr<State> state) override {
+    if (state) {
+      state_ = std::move(state);
+    }
+  }
+  void ImeMenuActivationChanged(bool is_active) override {}
+  void NotifyImeMenuItemsChanged(
+      const std::string& engine_id,
+      const std::vector<MenuItem>& items) override {}
+  void MaybeNotifyImeMenuActivationChanged() override {}
+  void OverrideKeyboardKeyset(ash::input_method::ImeKeyset keyset) override {}
+  void SetImeMenuFeatureEnabled(ImeMenuFeature feature, bool enabled) override {
+  }
+  bool GetImeMenuFeatureEnabled(ImeMenuFeature feature) const override {
+    return false;
+  }
+  void NotifyObserversImeExtraInputStateChange() override {}
+  void NotifyInputMethodExtensionAdded(
+      const std::string& extension_id) override {}
+  void NotifyInputMethodExtensionRemoved(
+      const std::string& extension_id) override {}
+
+ private:
+  std::unique_ptr<ash::input_method::ImeKeyboardImpl> ime_keyboard_;
+  ash::input_method::FakeInputMethodDelegate delegate_;
+  ash::input_method::InputMethodUtil util_;
+  scoped_refptr<State> state_;
+  base::ObserverList<Observer>::Unchecked observers_;
+};
+
+class AmeliaKeyboardWindowDelegate final : public aura::WindowDelegate {
+ public:
+  gfx::Size GetMinimumSize() const override { return gfx::Size(); }
+  std::optional<gfx::Size> GetMaximumSize() const override {
+    return std::nullopt;
+  }
+  void OnBoundsChanged(const gfx::Rect& old_bounds,
+                       const gfx::Rect& new_bounds) override {}
+  gfx::NativeCursor GetCursor(const gfx::Point& point) override {
+    return gfx::NativeCursor();
+  }
+  int GetNonClientComponent(const gfx::Point& point) const override {
+    return HTCAPTION;
+  }
+  bool ShouldDescendIntoChildForEventHandling(
+      aura::Window* child,
+      const gfx::Point& location) override {
+    return true;
+  }
+  bool CanFocus() override { return false; }
+  void OnCaptureLost() override {}
+  void OnPaint(const ui::PaintContext& context) override {}
+  void OnDeviceScaleFactorChanged(float old_device_scale_factor,
+                                  float new_device_scale_factor) override {}
+  void OnWindowDestroying(aura::Window* window) override {}
+  void OnWindowDestroyed(aura::Window* window) override {}
+  void OnWindowTargetVisibilityChanged(bool visible) override {}
+  bool HasHitTestMask() const override { return false; }
+  void GetHitTestMask(SkPath* mask) const override {}
+};
+
+class AmeliaKeyboardUI final : public keyboard::KeyboardUI {
+ public:
+  AmeliaKeyboardUI() = default;
+  ~AmeliaKeyboardUI() override = default;
+
+  aura::Window* LoadKeyboardWindow(LoadCallback callback) override {
+    if (!keyboard_window_) {
+      keyboard_window_ = std::make_unique<aura::Window>(&window_delegate_);
+      keyboard_window_->Init(ui::LAYER_NOT_DRAWN);
+    }
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, std::move(callback));
+    return keyboard_window_.get();
+  }
+  aura::Window* GetKeyboardWindow() const override {
+    return keyboard_window_.get();
+  }
+  ui::GestureConsumer* GetGestureConsumer() const override {
+    return GetKeyboardWindow();
+  }
+  ui::InputMethod* GetInputMethod() override {
+    aura::Window* root = ash::Shell::GetPrimaryRootWindow();
+    return root ? root->GetHost()->GetInputMethod() : nullptr;
+  }
+  void ReloadKeyboardIfNeeded() override {}
+
+ private:
+  AmeliaKeyboardWindowDelegate window_delegate_;
+  std::unique_ptr<aura::Window> keyboard_window_;
+};
+
+class AmeliaKeyboardUIFactory final : public keyboard::KeyboardUIFactory {
+ public:
+  std::unique_ptr<keyboard::KeyboardUI> CreateKeyboardUI() override {
+    return std::make_unique<AmeliaKeyboardUI>();
+  }
+};
+
+class AmeliaNewWindowDelegate final : public ash::NewWindowDelegate {
+ public:
+  void NewTab() override {}
+  void NewWindow(bool incognito, bool should_trigger_session_restore) override {}
+  void NewWindowForDetachingTab(
+      aura::Window* source_window,
+      const ui::OSExchangeData& drop_data,
+      NewWindowForDetachingTabCallback closure) override {
+    std::move(closure).Run(nullptr);
+  }
+  void OpenUrl(const GURL& url,
+               OpenUrlFrom from,
+               Disposition disposition) override {
+    LaunchExternalUriOrCommand(url.spec());
+  }
+  void OpenCalculator() override {}
+  void OpenFileManager() override { LaunchExternalUriOrCommand("."); }
+  void OpenDownloadsFolder(const AccountId& account_id) override {
+    base::FilePath home;
+    if (base::PathService::Get(base::DIR_HOME, &home)) {
+      LaunchExternalUriOrCommand(home.Append("Downloads").value());
+    }
+  }
+  void OpenCrosh() override {}
+  void OpenDiagnostics() override {}
+  void OpenGetHelp() override {}
+  void RestoreTab(const AccountId& account_id) override {}
+  void ShowShortcutCustomizationApp() override {}
+  void ShowTaskManager(bool from_context_menu) override {}
+  void OpenFeedbackPage(FeedbackSource source,
+                        const std::string& description_template) override {}
+  void OpenPersonalizationHub() override {}
+  void OpenCaptivePortalSignin(const GURL& url) override {}
+  void OpenFile(const base::FilePath& file_path) override {
+    LaunchExternalUriOrCommand(file_path.value());
+  }
+  void ToggleGeminiApp() override {}
+};
+
+class AmeliaWallpaperControllerClient final
+    : public ash::WallpaperControllerClient {
+ public:
+  void OpenWallpaperPicker() override {}
+  void FetchDailyRefreshWallpaper(
+      const std::string& collection_id,
+      DailyWallpaperUrlFetchedCallback callback) override {
+    std::move(callback).Run(/*success=*/false, backdrop::Image());
+  }
+  void GetFilesId(
+      const AccountId& account_id,
+      base::OnceCallback<void(const std::string&)> files_id_callback)
+      const override {
+    std::move(files_id_callback).Run("amelia-files");
+  }
+  void FetchImagesForCollection(
+      const std::string& collection_id,
+      FetchImagesForCollectionCallback callback) override {
+    std::move(callback).Run(/*success=*/false, {});
+  }
+  void FetchGooglePhotosPhoto(const AccountId& account_id,
+                              const std::string& id,
+                              FetchGooglePhotosPhotoCallback callback) override {
+    std::move(callback).Run(nullptr, /*success=*/false);
+  }
+  void FetchDailyGooglePhotosPhoto(
+      const AccountId& account_id,
+      const std::string& album_id,
+      FetchGooglePhotosPhotoCallback callback) override {
+    std::move(callback).Run(nullptr, /*success=*/false);
+  }
+  void FetchGooglePhotosAccessToken(
+      const AccountId& account_id,
+      FetchGooglePhotosAccessTokenCallback callback) override {
+    std::move(callback).Run(std::nullopt);
+  }
+};
+
+class AmeliaSystemTrayClient final : public ash::SystemTrayClient {
+ public:
+  void ShowSettings(int64_t display_id) override {}
+  void ShowAccountSettings() override {}
+  void ShowBluetoothSettings() override {}
+  void ShowBluetoothSettings(const std::string& device_id) override {}
+  void ShowBluetoothPairingDialog(
+      std::optional<std::string_view> device_address) override {}
+  void ShowDateSettings() override {}
+  void ShowSetTimeDialog() override {}
+  void ShowDisplaySettings() override {}
+  void ShowDarkModeSettings() override {}
+  void ShowStorageSettings() override {}
+  void ShowPowerSettings() override {}
+  void ShowPrivacyAndSecuritySettings() override {}
+  void ShowPrivacyHubSettings() override {}
+  void ShowSpeakOnMuteDetectionSettings() override {}
+  void ShowSmartPrivacySettings() override {}
+  void ShowChromeSlow() override {}
+  void ShowIMESettings() override {}
+  void ShowConnectedDevicesSettings() override {}
+  void ShowTetherNetworkSettings() override {}
+  void ShowWifiSyncSettings() override {}
+  void ShowAboutChromeOS() override {}
+  void ShowAboutChromeOSDetails() override {}
+  void ShowAccessibilityHelp() override {}
+  void ShowAccessibilitySettings() override {}
+  void ShowColorCorrectionSettings() override {}
+  void ShowGestureEducationHelp() override {}
+  void ShowPaletteHelp() override {}
+  void ShowPaletteSettings() override {}
+  void ShowEnterpriseInfo() override {}
+  void ShowNetworkConfigure(const std::string& network_id) override {}
+  void ShowNetworkCreate(const std::string& type) override {}
+  void ShowSettingsCellularSetup(bool show_psim_flow) override {}
+  void ShowMobileDataSubpage() override {}
+  void ShowSettingsSimUnlock() override {}
+  void ShowApnSubpage(const std::string& network_id) override {}
+  void ShowThirdPartyVpnCreate(const std::string& extension_id) override {}
+  void ShowArcVpnCreate(const std::string& app_id) override {}
+  void ShowNetworkSettings(const std::string& network_id) override {}
+  void ShowHotspotSubpage() override {}
+  void ShowMultiDeviceSetup() override {}
+  void ShowFirmwareUpdate() override {}
+  void SetLocaleAndExit(const std::string& locale_iso_code) override {}
+  void ShowAccessCodeCastingDialog(
+      AccessCodeCastDialogOpenLocation open_location) override {}
+  void ShowCalendarEvent(const std::optional<GURL>& event_url,
+                         const base::Time& date,
+                         bool& opened_pwa,
+                         GURL& finalized_event_url) override {
+    opened_pwa = false;
+  }
+  void ShowVideoConference(const GURL& video_conference_url) override {}
+  void ShowChannelInfoAdditionalDetails() override {}
+  void ShowChannelInfoGiveFeedback() override {}
+  void ShowAudioSettings() override {}
+  void ShowEolInfoPage() override {}
+  bool IsUserFeedbackEnabled() override { return false; }
+  void ShowGraphicsTabletSettings() override {}
+  void ShowMouseSettings() override {}
+  void ShowTouchpadSettings() override {}
+  void ShowRemapKeysSubpage(int device_id) override {}
+  void ShowYouTubeMusicPremiumPage() override {}
+  void ShowChromebookPerksYouTubePage() override {}
+  void ShowKeyboardSettings() override {}
+  void ShowPointingStickSettings() override {}
+  void ShowNearbyShareSettings() override {}
+};
+
+class AmeliaSessionControllerClient final
+    : public ash::SessionControllerClient {
+ public:
+  AmeliaSessionControllerClient(ash::SessionControllerImpl* controller,
+                                PrefService* signin_prefs,
+                                PrefService* user_prefs,
+                                base::OnceClosure quit_closure)
+      : controller_(controller),
+        signin_prefs_(signin_prefs),
+        user_prefs_(user_prefs),
+        quit_closure_(std::move(quit_closure)) {}
+  ~AmeliaSessionControllerClient() override {
+    if (controller_) {
+      controller_->SetClient(nullptr);
+    }
+  }
+
+  void RequestLockScreen() override {}
+  void RequestSignOut() override {
+    if (quit_closure_) {
+      std::move(quit_closure_).Run();
+    }
+  }
+  void RequestRestartForUpdate() override { RequestSignOut(); }
+  void AttemptRestartChrome() override { RequestSignOut(); }
+  void SwitchActiveUser(const AccountId& account_id) override {}
+  void CycleActiveUser(ash::CycleUserDirection direction) override {}
+  void ShowMultiProfileLogin() override {}
+  PrefService* GetSigninScreenPrefService() override { return signin_prefs_; }
+  PrefService* GetUserPrefService(const AccountId& account_id) override {
+    return user_prefs_;
+  }
+  base::FilePath GetProfilePath(const AccountId& account_id) override {
+    base::FilePath home;
+    if (base::PathService::Get(base::DIR_HOME, &home)) {
+      return home.Append(".config/amelia-shell");
+    }
+    return base::FilePath("/tmp/amelia-shell");
+  }
+  std::tuple<bool, bool> IsEligibleForSeaPen(
+      const AccountId& account_id) override {
+    return {false, false};
+  }
+  std::optional<int> GetExistingUsersCount() const override { return 1; }
+
+ private:
+  raw_ptr<ash::SessionControllerImpl> controller_;
+  raw_ptr<PrefService> signin_prefs_;
+  raw_ptr<PrefService> user_prefs_;
+  base::OnceClosure quit_closure_;
+};
+
+class AmeliaSecurityDelegate final : public exo::SecurityDelegate {
+ public:
+  bool CanSelfActivate(aura::Window* window) const override { return true; }
+  bool CanLockPointer(aura::Window* window) const override { return true; }
+  SetBoundsPolicy CanSetBounds(aura::Window* window) const override {
+    return SetBoundsPolicy::ADJUST_IF_DECORATED;
+  }
+  bool CanAccessRemoteShell() const override { return false; }
+  bool CanSetRestoreInfo() const override { return true; }
+  bool CanSetSystemModal() const override { return true; }
+  std::vector<ui::FileInfo> GetFilenames(
+      ui::EndpointType source,
+      const std::vector<uint8_t>& data) const override {
+    return {};
+  }
+  void SendFileInfo(ui::EndpointType target,
+                    const std::vector<ui::FileInfo>& files,
+                    SendDataCallback callback) const override {
+    std::move(callback).Run(nullptr);
+  }
+  void SendPickle(ui::EndpointType target,
+                  const base::Pickle& pickle,
+                  SendDataCallback callback) override {
+    std::move(callback).Run(nullptr);
+  }
+};
+
+class AmeliaAmbientClient final : public ash::AmbientClient {
+ public:
+  bool IsAmbientModeAllowed() override { return false; }
+  void SetAmbientModeAllowedForTesting(bool allowed) override {}
+  void RequestAccessToken(GetAccessTokenCallback callback) override {}
+  void DownloadImage(
+      const std::string& url,
+      ash::ImageDownloader::DownloadCallback callback) override {
+    std::move(callback).Run(gfx::ImageSkia());
+  }
+  scoped_refptr<network::SharedURLLoaderFactory> GetURLLoaderFactory()
+      override {
+    return nullptr;
+  }
+  scoped_refptr<network::SharedURLLoaderFactory> GetSigninURLLoaderFactory()
+      override {
+    return nullptr;
+  }
+  void RequestWakeLockProvider(
+      mojo::PendingReceiver<device::mojom::WakeLockProvider> receiver)
+      override {}
+  bool ShouldUseProdServer() override { return false; }
+};
+
+class AmeliaSyncServiceProvider final : public ash::SyncServiceProvider {
+ public:
+  syncer::SyncService* Find(const AccountId& account_id) override {
+    return nullptr;
+  }
+};
+
+gfx::ImageSkia CreateFallbackWallpaperImage() {
+  SkBitmap bmp;
+  bmp.allocN32Pixels(1280, 720);
+  SkCanvas canvas(bmp);
+  canvas.clear(SkColorSetARGB(255, 24, 42, 68));
+  return gfx::ImageSkia::CreateFrom1xBitmap(bmp);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  base::AtExitManager exit_manager;
+  base::CommandLine::Init(argc, argv);
+  base::CommandLine* cmd = base::CommandLine::ForCurrentProcess();
+
+  logging::LoggingSettings log_settings;
+  log_settings.logging_dest =
+      logging::LOG_TO_SYSTEM_DEBUG_LOG | logging::LOG_TO_STDERR;
+  logging::InitLogging(log_settings);
+  base::debug::EnableInProcessStackDumping();
+
+  base::FeatureList::InitInstance(
+      cmd->GetSwitchValueASCII("enable-features"),
+      cmd->GetSwitchValueASCII("disable-features"));
+
+  mojo::core::InitFeatures();
+  mojo::core::Init();
+
+  base::SingleThreadTaskExecutor main_task_executor(base::MessagePumpType::UI);
+  base::Thread io_thread("AmeliaIOThread");
+  CHECK(io_thread.StartWithOptions(
+      base::Thread::Options(base::MessagePumpType::IO, 0)));
+  base::FileDescriptorWatcher file_descriptor_watcher(io_thread.task_runner());
+  mojo::core::ScopedIPCSupport ipc_support(
+      main_task_executor.task_runner(),
+      mojo::core::ScopedIPCSupport::ShutdownPolicy::CLEAN);
+  base::ThreadPoolInstance::CreateAndStartWithDefaultParams("amelia-shell");
+
+  CHECK(base::i18n::InitializeICU());
+  ash::RegisterPathProvider();
+  chromeos::dbus_paths::RegisterPathProvider();
+  ui::RegisterPathProvider();
+
+  base::FilePath user_data_dir;
+  if (base::PathService::Get(base::DIR_HOME, &user_data_dir)) {
+    user_data_dir = user_data_dir.Append(".config/amelia-shell");
+  } else {
+    user_data_dir = base::FilePath("/tmp/amelia-shell");
+  }
+  base::CreateDirectory(user_data_dir);
+  base::PathService::Override(ash::DIR_USER_DATA, user_data_dir);
+
+  base::FilePath exe_dir;
+  CHECK(base::PathService::Get(base::DIR_EXE, &exe_dir));
+  base::FilePath pak_path = exe_dir.Append("amelia_shell_100_percent.pak");
+  ui::ResourceBundle::InitSharedInstanceWithPakPath(pak_path);
+
+  if (!cmd->HasSwitch("ozone-platform")) {
+    const char* wayland_env = std::getenv("WAYLAND_DISPLAY");
+    const char* x11_env = std::getenv("DISPLAY");
+    if (x11_env && *x11_env) {
+      cmd->AppendSwitchASCII("ozone-platform", "x11");
+    } else if (!wayland_env) {
+      cmd->AppendSwitchASCII("ozone-platform", "drm");
+    }
+  }
+  if (cmd->GetSwitchValueASCII("ozone-platform") == "x11" &&
+      !cmd->HasSwitch("ash-host-window-bounds")) {
+    cmd->AppendSwitchASCII("ash-host-window-bounds", "1280x720");
+  }
+
+  ui::OzonePlatform::InitParams ozone_params;
+  ozone_params.single_process = true;
+  ui::OzonePlatform::InitializeForUI(ozone_params);
+
+  auto env = aura::Env::CreateInstance();
+  auto context_factory = std::make_unique<ash::amelia::AmeliaContextFactory>();
+  context_factory->Initialize();
+  env->set_context_factory(context_factory.get());
+
+  // Initialize standalone ChromeOS/Ash DBus fakes and service singletons.
+  auto local_registry = base::MakeRefCounted<PrefRegistrySimple>();
+  ash::RegisterLocalStatePrefs(local_registry.get(), /*for_test=*/true);
+  auto local_state = CreateInMemoryPrefService(std::move(local_registry));
+
+  auto signin_registry = base::MakeRefCounted<PrefRegistrySimple>();
+  ash::RegisterSigninProfilePrefs(signin_registry.get(), "US",
+                                  /*for_test=*/true);
+  auto signin_prefs = CreateInMemoryPrefService(std::move(signin_registry));
+
+  auto user_registry = base::MakeRefCounted<PrefRegistrySimple>();
+  ash::RegisterUserProfilePrefs(user_registry.get(), "US", /*for_test=*/true);
+  auto user_prefs = CreateInMemoryPrefService(std::move(user_registry));
+
+  base::RunLoop run_loop;
+
+  auto session_manager = std::make_unique<session_manager::SessionManager>(
+      std::make_unique<AmeliaSessionManagerDelegate>(run_loop.QuitClosure()));
+  auto user_manager = std::make_unique<user_manager::UserManagerImpl>(
+      std::make_unique<AmeliaUserManagerDelegate>(), local_state.get());
+  user_manager->Initialize();
+  session_manager->OnUserManagerCreated(user_manager.get());
+
+  ash::SystemLocationProvider::Initialize(
+      std::make_unique<AmeliaLocationProvider>());
+  ash::CrasAudioClient::InitializeFake();
+  ash::CrasAudioHandler::Initialize(
+      mojo::NullRemote(), base::MakeRefCounted<ash::AudioDevicesPrefHandlerStub>());
+  ash::input_method::InputMethodManager::Initialize(
+      new AmeliaInputMethodManager(
+          ui::OzonePlatform::GetInstance()->GetInputController()));
+
+  if (floss::features::IsFlossEnabled()) {
+    floss::FlossDBusManager::InitializeFake();
+  } else {
+    bluez::BluezDBusManager::InitializeFake();
+  }
+  ash::RgbkbdClient::InitializeFake();
+  chromeos::PowerManagerClient::InitializeFake();
+  chromeos::PowerPolicyController::Initialize(
+      chromeos::PowerManagerClient::Get());
+  ash::TypecdClient::InitializeFake();
+  auto dlc_client = std::make_unique<ash::FakeDlcserviceClient>();
+  auto ambient_client = std::make_unique<AmeliaAmbientClient>();
+  auto sync_service_provider = std::make_unique<AmeliaSyncServiceProvider>();
+  auto new_window_delegate = std::make_unique<AmeliaNewWindowDelegate>();
+  auto views_delegate = std::make_unique<AmeliaViewsDelegate>();
+  auto layout_provider = std::make_unique<views::LayoutProvider>();
+  AmeliaAXPlatformDelegate ax_platform_delegate;
+  auto ax_platform = std::make_unique<ui::AXPlatform>(ax_platform_delegate);
+  auto wm_state = std::make_unique<wm::WMState>();
+  auto system_monitor = std::make_unique<base::SystemMonitor>();
+  auto statistics_provider =
+      std::make_unique<ash::system::ScopedFakeStatisticsProvider>();
+  statistics_provider->SetLoadingState(
+      ash::system::StatisticsProvider::LoadingState::kFinished);
+  audio::GlobalSoundsManager::Create(base::DoNothing());
+  ash::LoginState::Initialize();
+
+  ash::ShellInitParams init_params;
+  init_params.delegate = std::make_unique<ash::amelia::AmeliaShellDelegate>();
+  init_params.context_factory = context_factory.get();
+  init_params.local_state = local_state.get();
+  init_params.keyboard_ui_factory = std::make_unique<AmeliaKeyboardUIFactory>();
+  ash::Shell::CreateInstance(std::move(init_params));
+
+  ash::Shell* shell = ash::Shell::Get();
+  auto wallpaper_client = std::make_unique<AmeliaWallpaperControllerClient>();
+  shell->wallpaper_controller()->SetClient(wallpaper_client.get());
+  auto tray_client = std::make_unique<AmeliaSystemTrayClient>();
+  shell->system_tray_model()->SetClient(tray_client.get());
+
+  auto session_client = std::make_unique<AmeliaSessionControllerClient>(
+      shell->session_controller(), signin_prefs.get(), user_prefs.get(),
+      run_loop.QuitClosure());
+  shell->session_controller()->SetClient(session_client.get());
+
+  const AccountId account_id = AccountId::FromUserEmail(kDefaultUserEmail);
+  user_manager->EnsureUser(account_id, user_manager::UserType::kRegular,
+                           /*is_ephemeral=*/true);
+  session_manager->CreateSession(account_id, kDefaultUserHash,
+                                 /*new_user=*/false,
+                                 /*has_active_session=*/false);
+
+  ash::UserSession user_session;
+  user_session.session_id = 1;
+  user_session.user_info.type = user_manager::UserType::kRegular;
+  user_session.user_info.account_id = account_id;
+  user_session.user_info.display_name = "Amelia";
+  user_session.user_info.display_email = kDefaultUserEmail;
+  shell->session_controller()->UpdateUserSession(std::move(user_session));
+  shell->session_controller()->SetUserSessionOrder({1});
+
+  ash::SessionInfo session_info;
+  session_info.can_lock_screen = false;
+  session_info.state = session_manager::SessionState::ACTIVE;
+  shell->session_controller()->SetSessionInfo(session_info);
+  session_manager->SetSessionState(session_manager::SessionState::ACTIVE);
+  shell->session_controller()->NotifyFirstSessionReady();
+
+  shell->wallpaper_controller()->ShowOneShotWallpaper(
+      CreateFallbackWallpaperImage());
+
+  if (aura::Window* root = ash::Shell::GetPrimaryRootWindow()) {
+    root->Show();
+    if (aura::WindowTreeHost* host = root->GetHost()) {
+      host->Show();
+    }
+  }
+
+  // Pick a non-conflicting Wayland socket when running nested under another
+  // Wayland compositor (such as WSLg or labwc).
+  if (!cmd->HasSwitch("wayland-server-socket")) {
+    const char* xdg_dir = std::getenv("XDG_RUNTIME_DIR");
+    if (xdg_dir &&
+        base::PathExists(base::FilePath(xdg_dir).Append("wayland-0"))) {
+      cmd->AppendSwitchASCII("wayland-server-socket", "amelia-0");
+    }
+  }
+
+  auto wm_helper = std::make_unique<exo::WMHelper>();
+  auto exo_display = std::make_unique<exo::Display>();
+  auto wayland_server = exo::wayland::Server::Create(
+      exo_display.get(), std::make_unique<AmeliaSecurityDelegate>());
+  if (wayland_server) {
+    wayland_server->StartWithDefaultPath(base::BindOnce([](bool success) {
+      if (success) {
+        LOG(INFO) << "Exo Wayland server listening.";
+      } else {
+        LOG(WARNING) << "Exo Wayland server failed to start.";
+      }
+    }));
+  }
+
+  run_loop.Run();
+
+  // Ordered teardown matching Ash ownership constraints.
+  wayland_server.reset();
+  exo_display.reset();
+  wm_helper.reset();
+  shell->wallpaper_controller()->SetClient(nullptr);
+  shell->system_tray_model()->SetClient(nullptr);
+  session_client.reset();
+  tray_client.reset();
+  wallpaper_client.reset();
+  shell->ShutdownEventDispatch();
+  ash::Shell::DeleteInstance();
+  base::RunLoop().RunUntilIdle();
+
+  dlc_client.reset();
+  layout_provider.reset();
+  views_delegate.reset();
+  new_window_delegate.reset();
+  sync_service_provider.reset();
+  ambient_client.reset();
+  ash::LoginState::Shutdown();
+  ash::TypecdClient::Shutdown();
+  chromeos::PowerPolicyController::Shutdown();
+  chromeos::PowerManagerClient::Shutdown();
+  ash::RgbkbdClient::Shutdown();
+  if (floss::features::IsFlossEnabled()) {
+    floss::FlossDBusManager::Shutdown();
+  } else {
+    bluez::BluezDBusManager::Shutdown();
+  }
+  ash::input_method::InputMethodManager::Shutdown();
+  audio::GlobalSoundsManager::Shutdown();
+  ash::CrasAudioHandler::Shutdown();
+  ash::CrasAudioClient::Shutdown();
+  statistics_provider.reset();
+  system_monitor.reset();
+  wm_state.reset();
+  ax_platform.reset();
+  session_manager.reset();
+  user_manager->Destroy();
+  user_manager.reset();
+
+  return 0;
+}

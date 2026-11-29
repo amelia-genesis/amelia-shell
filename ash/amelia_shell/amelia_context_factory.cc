@@ -1,0 +1,971 @@
+// Copyright 2026 The Amelia Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#include "ash/amelia_shell/amelia_context_factory.h"
+
+#include <GLES2/gl2.h>
+
+#include <algorithm>
+#include <utility>
+#include <vector>
+
+#include "base/command_line.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
+#include "base/location.h"
+#include "base/logging.h"
+#include "base/notimplemented.h"
+#include "base/observer_list.h"
+#include "base/synchronization/lock.h"
+#include "base/task/single_thread_task_runner.h"
+#include "base/threading/simple_thread.h"
+#include "base/token.h"
+#include "cc/trees/layer_tree_frame_sink.h"
+#include "cc/trees/layer_tree_frame_sink_client.h"
+#include "components/viz/common/frame_sinks/begin_frame_args.h"
+#include "components/viz/common/frame_sinks/begin_frame_source.h"
+#include "components/viz/common/frame_sinks/delay_based_time_source.h"
+#include "components/viz/common/frame_timing_details.h"
+#include "components/viz/common/gpu/context_cache_controller.h"
+#include "components/viz/common/gpu/context_lost_observer.h"
+#include "components/viz/common/gpu/raster_context_provider.h"
+#include "components/viz/common/quads/compositor_render_pass.h"
+#include "components/viz/common/quads/compositor_render_pass_draw_quad.h"
+#include "components/viz/common/quads/draw_quad.h"
+#include "components/viz/common/quads/solid_color_draw_quad.h"
+#include "components/viz/common/quads/surface_draw_quad.h"
+#include "components/viz/common/quads/texture_draw_quad.h"
+#include "components/viz/common/quads/tile_draw_quad.h"
+#include "components/viz/common/resources/returned_resource.h"
+#include "components/viz/common/resources/transferable_resource.h"
+#include "gpu/command_buffer/client/client_shared_image.h"
+#include "gpu/command_buffer/client/gpu_control.h"
+#include "gpu/command_buffer/client/raster_cmd_helper.h"
+#include "gpu/command_buffer/client/raster_implementation.h"
+#include "gpu/command_buffer/client/shared_memory_limits.h"
+#include "gpu/command_buffer/client/transfer_buffer.h"
+#include "gpu/command_buffer/common/capabilities.h"
+#include "gpu/command_buffer/common/context_result.h"
+#include "gpu/command_buffer/common/shared_image_usage.h"
+#include "gpu/command_buffer/service/command_buffer_direct.h"
+#include "gpu/command_buffer/service/display_compositor_memory_and_task_controller_on_gpu.h"
+#include "gpu/command_buffer/service/raster_decoder.h"
+#include "gpu/command_buffer/service/scheduler_sequence.h"
+#include "gpu/command_buffer/service/shared_context_state.h"
+#include "gpu/command_buffer/service/shared_image_interface_in_process.h"
+#include "gpu/command_buffer/service/shared_image/shared_image_representation.h"
+#include "gpu/config/gpu_driver_bug_workarounds.h"
+#include "gpu/config/gpu_feature_info.h"
+#include "gpu/config/gpu_preferences.h"
+#include "gpu/ipc/service/gpu_init.h"
+#include "mojo/public/cpp/bindings/pending_remote.h"
+#include "mojo/public/cpp/bindings/remote.h"
+#include "services/viz/privileged/mojom/compositing/display_private.mojom.h"
+#include "services/viz/public/mojom/compositing/compositor_frame_sink.mojom.h"
+#include "third_party/skia/include/core/SkBitmap.h"
+#include "third_party/skia/include/core/SkCanvas.h"
+#include "third_party/skia/include/core/SkColor.h"
+#include "third_party/skia/include/core/SkImage.h"
+#include "third_party/skia/include/core/SkImageInfo.h"
+#include "third_party/skia/include/core/SkPaint.h"
+#include "third_party/skia/include/core/SkPixmap.h"
+#include "third_party/skia/include/core/SkRect.h"
+#include "third_party/skia/include/core/SkSurface.h"
+#include "ui/compositor/compositor.h"
+#include "ui/gfx/buffer_types.h"
+#include "ui/gfx/frame_data.h"
+#include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/rect_f.h"
+#include "ui/gfx/geometry/size.h"
+#include "ui/gfx/geometry/skia_conversions.h"
+#include "ui/gfx/gpu_fence.h"
+#include "ui/gfx/overlay_plane_data.h"
+#include "ui/gfx/overlay_priority_hint.h"
+#include "ui/gfx/overlay_transform.h"
+#include "ui/gfx/presentation_feedback.h"
+#include "ui/gfx/swap_result.h"
+#include "ui/gl/gl_context.h"
+#include "ui/gl/gl_display.h"
+#include "ui/gl/gl_share_group.h"
+#include "ui/gl/gl_surface.h"
+#include "ui/gl/gl_surface_egl.h"
+#include "ui/gl/init/gl_factory.h"
+#include "ui/gl/presenter.h"
+#include "ui/ozone/public/ozone_platform.h"
+#include "ui/ozone/public/surface_factory_ozone.h"
+#include "ui/ozone/public/surface_ozone_canvas.h"
+
+#if defined(AMELIA_OZONE_X11)
+#include "ui/base/x/x11_software_bitmap_presenter.h"
+#include "ui/gfx/vsync_provider.h"
+#include "ui/gfx/x/connection.h"
+#endif
+
+namespace ash::amelia {
+namespace {
+
+constexpr uint32_t kClientId = 1;
+constexpr int kMaxSurfaceRecursionDepth = 8;
+
+}  // namespace
+
+class AmeliaContextFactory::GpuControlImpl final : public gpu::GpuControl {
+ public:
+  GpuControlImpl(gpu::CommandBufferDirect* cmd_buf,
+                 gpu::raster::RasterDecoder* decoder,
+                 gpu::CommandBufferId command_buffer_id)
+      : cmd_buf_(cmd_buf),
+        command_buffer_id_(command_buffer_id),
+        capabilities_(decoder ? decoder->GetCapabilities()
+                              : gpu::Capabilities()),
+        gl_capabilities_(decoder ? decoder->GetGLCapabilities()
+                                 : gpu::GLCapabilities()) {}
+  ~GpuControlImpl() override = default;
+
+  void SetGpuControlClient(gpu::GpuControlClient* client) override {
+    client_ = client;
+  }
+  const gpu::Capabilities& GetCapabilities() const override {
+    return capabilities_;
+  }
+  const gpu::GLCapabilities& GetGLCapabilities() const override {
+    return gl_capabilities_;
+  }
+  void SignalQuery(uint32_t query, base::OnceClosure callback) override {
+    // CommandBufferDirect executes commands synchronously on Flush().
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, std::move(callback));
+  }
+  void CancelAllQueries() override {}
+  void CreateGpuFence(uint32_t gpu_fence_id, ClientGpuFence source) override {}
+  void GetGpuFence(
+      uint32_t gpu_fence_id,
+      base::OnceCallback<void(std::unique_ptr<gfx::GpuFence>)> callback)
+      override {
+    std::move(callback).Run(nullptr);
+  }
+  void SetLock(base::Lock* lock) override {}
+  void EnsureWorkVisible() override {}
+  gpu::CommandBufferNamespace GetNamespaceID() const override {
+    return gpu::CommandBufferNamespace::IN_PROCESS;
+  }
+  gpu::CommandBufferId GetCommandBufferID() const override {
+    return command_buffer_id_;
+  }
+  void FlushPendingWork() override {}
+  uint64_t GenerateFenceSyncRelease() override { return ++next_fence_sync_; }
+  bool IsFenceSyncReleased(uint64_t release) override {
+    return release <= next_fence_sync_;
+  }
+  void SignalSyncToken(const gpu::SyncToken& sync_token,
+                       base::OnceClosure callback) override {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, std::move(callback));
+  }
+  void WaitSyncToken(const gpu::SyncToken& sync_token) override {}
+  bool CanWaitUnverifiedSyncToken(const gpu::SyncToken& sync_token) override {
+    return true;
+  }
+
+ private:
+  raw_ptr<gpu::CommandBufferDirect> cmd_buf_;
+  raw_ptr<gpu::GpuControlClient> client_ = nullptr;
+  gpu::CommandBufferId command_buffer_id_;
+  gpu::Capabilities capabilities_;
+  gpu::GLCapabilities gl_capabilities_;
+  uint64_t next_fence_sync_ = 0;
+};
+
+class AmeliaContextFactory::RasterContextProviderImpl final
+    : public base::RefCountedThreadSafe<RasterContextProviderImpl>,
+      public viz::RasterContextProvider {
+ public:
+  RasterContextProviderImpl(
+      scoped_refptr<gpu::SharedImageInterfaceInProcess> sii,
+      gpu::raster::RasterInterface* raster_interface,
+      gpu::ContextSupport* context_support,
+      const gpu::GpuFeatureInfo& gpu_feature_info,
+      const gpu::Capabilities& capabilities)
+      : sii_(std::move(sii)),
+        raster_interface_(raster_interface),
+        context_support_(context_support),
+        gpu_feature_info_(gpu_feature_info),
+        capabilities_(capabilities),
+        cache_controller_(context_support_,
+                          base::SingleThreadTaskRunner::GetCurrentDefault()) {}
+
+  void AddRef() const override {
+    base::RefCountedThreadSafe<RasterContextProviderImpl>::AddRef();
+  }
+  void Release() const override {
+    base::RefCountedThreadSafe<RasterContextProviderImpl>::Release();
+  }
+  gpu::ContextResult BindToCurrentSequence() override {
+    return gpu::ContextResult::kSuccess;
+  }
+  void AddObserver(viz::ContextLostObserver* obs) override {
+    observers_.AddObserver(obs);
+  }
+  void RemoveObserver(viz::ContextLostObserver* obs) override {
+    observers_.RemoveObserver(obs);
+  }
+  bool IsLost() override { return false; }
+  base::Lock* GetLock() override { return nullptr; }
+  viz::ContextCacheController* CacheController() override {
+    return &cache_controller_;
+  }
+  gpu::ContextSupport* ContextSupport() override { return context_support_; }
+  gpu::SharedImageInterface* SharedImageInterface() override {
+    return sii_.get();
+  }
+  const gpu::Capabilities& ContextCapabilities() const override {
+    return capabilities_;
+  }
+  const gpu::GpuFeatureInfo& GetGpuFeatureInfo() const override {
+    return gpu_feature_info_;
+  }
+  gpu::raster::RasterInterface* RasterInterface() override {
+    return raster_interface_;
+  }
+
+ private:
+  friend class base::RefCountedThreadSafe<RasterContextProviderImpl>;
+  ~RasterContextProviderImpl() override = default;
+
+  scoped_refptr<gpu::SharedImageInterfaceInProcess> sii_;
+  raw_ptr<gpu::raster::RasterInterface> raster_interface_;
+  raw_ptr<gpu::ContextSupport> context_support_;
+  gpu::GpuFeatureInfo gpu_feature_info_;
+  gpu::Capabilities capabilities_;
+  viz::ContextCacheController cache_controller_;
+  base::ObserverList<viz::ContextLostObserver>::Unchecked observers_;
+};
+
+class AmeliaContextFactory::ChildFrameSink final
+    : public viz::mojom::CompositorFrameSink,
+      public viz::BeginFrameObserverBase {
+ public:
+  ChildFrameSink(
+      AmeliaContextFactory* owner,
+      const viz::FrameSinkId& frame_sink_id,
+      mojo::PendingReceiver<viz::mojom::CompositorFrameSink> receiver,
+      mojo::PendingRemote<viz::mojom::CompositorFrameSinkClient> client)
+      : owner_(owner),
+        frame_sink_id_(frame_sink_id),
+        receiver_(this, std::move(receiver)),
+        client_(std::move(client)) {
+    receiver_.set_disconnect_handler(
+        base::BindOnce(&AmeliaContextFactory::RemoveChildSink,
+                       base::Unretained(owner_), frame_sink_id_));
+  }
+
+  ~ChildFrameSink() override { SetNeedsBeginFrame(false); }
+
+  void SetParams(viz::mojom::CompositorFrameSinkParamsPtr params) override {
+    if (params) {
+      wants_animate_only_ = params->wants_animate_only_begin_frames;
+    }
+  }
+
+  void SetNeedsBeginFrame(bool needs_begin_frame) override {
+    if (observing_begin_frame_ == needs_begin_frame) {
+      return;
+    }
+    observing_begin_frame_ = needs_begin_frame;
+    if (!owner_->begin_frame_source()) {
+      return;
+    }
+    if (needs_begin_frame) {
+      owner_->begin_frame_source()->AddObserver(this);
+    } else {
+      owner_->begin_frame_source()->RemoveObserver(this);
+    }
+  }
+
+  void SubmitCompositorFrame(
+      const viz::LocalSurfaceId& local_surface_id,
+      viz::CompositorFrame frame,
+      std::optional<viz::HitTestRegionList> hit_test_region_list,
+      uint64_t submit_time) override {
+    auto returned =
+        viz::TransferableResource::ReturnResources(frame.resource_list);
+    owner_->StoreChildSurfaceFrame(
+        viz::SurfaceId(frame_sink_id_, local_surface_id), std::move(frame));
+    if (client_.is_bound()) {
+      client_->DidReceiveCompositorFrameAck(std::move(returned));
+    }
+  }
+
+  void DidNotProduceFrame(const viz::BeginFrameAck& ack) override {}
+  void NotifyNewLocalSurfaceIdExpectedWhilePaused() override {}
+  void BindLayerContext(viz::mojom::PendingLayerContextPtr context,
+                        viz::mojom::LayerContextSettingsPtr settings) override {
+  }
+
+  // viz::BeginFrameObserverBase:
+  bool OnBeginFrameDerivedImpl(const viz::BeginFrameArgs& args) override {
+    if (client_.is_bound()) {
+      client_->OnBeginFrame(args, {}, {});
+    }
+    return true;
+  }
+  void OnBeginFrameSourcePausedChanged(bool paused) override {}
+  bool WantsAnimateOnlyBeginFrames() const override {
+    return wants_animate_only_;
+  }
+
+ private:
+  raw_ptr<AmeliaContextFactory> owner_;
+  viz::FrameSinkId frame_sink_id_;
+  mojo::Receiver<viz::mojom::CompositorFrameSink> receiver_;
+  mojo::Remote<viz::mojom::CompositorFrameSinkClient> client_;
+  bool observing_begin_frame_ = false;
+  bool wants_animate_only_ = false;
+};
+
+#if defined(AMELIA_OZONE_X11)
+class AmeliaX11CanvasSurface final : public ui::SurfaceOzoneCanvas {
+ public:
+  explicit AmeliaX11CanvasSurface(gfx::AcceleratedWidget widget)
+      : presenter_(*x11::Connection::Get(), widget, true) {}
+
+  SkCanvas* GetCanvas() override { return presenter_.GetSkCanvas(); }
+  void ResizeCanvas(const gfx::Size& viewport_size, float scale) override {
+    presenter_.Resize(viewport_size);
+  }
+  void PresentCanvas(const gfx::Rect& damage) override {
+    presenter_.EndPaint(damage);
+  }
+  std::unique_ptr<gfx::VSyncProvider> CreateVSyncProvider() override {
+    return nullptr;
+  }
+
+ private:
+  ui::X11SoftwareBitmapPresenter presenter_;
+};
+#endif
+
+class AmeliaContextFactory::RootFrameSink final
+    : public cc::LayerTreeFrameSink {
+ public:
+  RootFrameSink(AmeliaContextFactory* owner,
+                ui::Compositor* compositor,
+                scoped_refptr<base::SingleThreadTaskRunner> task_runner,
+                scoped_refptr<gpu::SharedImageInterface> sii)
+      : cc::LayerTreeFrameSink(nullptr,
+                               nullptr,
+                               std::move(task_runner),
+                               nullptr),
+        owner_(owner),
+        compositor_(compositor),
+        widget_(compositor->widget()),
+        pending_sii_(std::move(sii)) {
+#if defined(AMELIA_OZONE_X11)
+    if (base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
+            "ozone-platform") == "x11") {
+      // Reuse the UI thread's x11::Connection; X11SurfaceFactory assumes
+      // CreateCanvasForWidget runs on a dedicated Viz/GPU thread.
+      surface_canvas_ = std::make_unique<AmeliaX11CanvasSurface>(widget_);
+      return;
+    }
+#endif
+    auto* factory = ui::OzonePlatform::GetInstance()->GetSurfaceFactoryOzone();
+    if (factory) {
+      surface_canvas_ = factory->CreateCanvasForWidget(widget_);
+      if (!surface_canvas_) {
+        presenter_ = gl::init::CreateSurfacelessViewGLSurface(
+            gl::GLSurfaceEGL::GetGLDisplayEGL(), widget_);
+      }
+    }
+  }
+
+  ~RootFrameSink() override = default;
+
+  bool BindToClient(cc::LayerTreeFrameSinkClient* client) override {
+    if (!cc::LayerTreeFrameSink::BindToClient(client)) {
+      return false;
+    }
+    // SharedImageInterfaceInProcess::AddGpuChannelLostObserver is test-only;
+    // attach shared_image_interface_ after BindToClient skips that observer.
+    shared_image_interface_ = std::move(pending_sii_);
+    if (owner_->begin_frame_source()) {
+      client_->SetBeginFrameSource(owner_->begin_frame_source());
+    }
+    return true;
+  }
+
+  void DetachFromClient() override {
+    if (client_) {
+      client_->SetBeginFrameSource(nullptr);
+    }
+    cc::LayerTreeFrameSink::DetachFromClient();
+  }
+
+  void SubmitCompositorFrame(viz::CompositorFrame frame,
+                             bool hit_test_data_changed) override {
+    gfx::Size pixel_size = frame.size_in_pixels();
+    float scale = frame.device_scale_factor();
+
+    if (surface_canvas_ && !pixel_size.IsEmpty()) {
+      if (pixel_size != last_size_ || scale != last_scale_) {
+        surface_canvas_->ResizeCanvas(pixel_size, scale);
+        last_size_ = pixel_size;
+        last_scale_ = scale;
+      }
+      if (SkCanvas* canvas = surface_canvas_->GetCanvas()) {
+        owner_->RenderFrameToCanvas(frame, canvas);
+        surface_canvas_->PresentCanvas(gfx::Rect(pixel_size));
+      }
+    } else if (presenter_ && !pixel_size.IsEmpty() &&
+               owner_->shared_image_interface()) {
+      PresentViaNativePixmap(frame, pixel_size, scale);
+    }
+
+    auto returned =
+        viz::TransferableResource::ReturnResources(frame.resource_list);
+    uint32_t token = frame.metadata.frame_token;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(&RootFrameSink::CompleteFrame,
+                       weak_factory_.GetWeakPtr(), std::move(returned), token));
+  }
+
+  void DidNotProduceFrame(const viz::BeginFrameAck& ack,
+                          cc::FrameSkippedReason reason) override {}
+  void NotifyNewLocalSurfaceIdExpectedWhilePaused() override {}
+
+  void ScheduleRedraw() {
+    if (compositor_) {
+      compositor_->ScheduleRedrawRect(gfx::Rect(compositor_->size()));
+    }
+  }
+
+ private:
+  void PresentViaNativePixmap(const viz::CompositorFrame& frame,
+                              const gfx::Size& pixel_size,
+                              float scale) {
+    if (pixel_size != last_size_ || !scanout_si_) {
+      presenter_->Resize(pixel_size, scale, gfx::ColorSpace::CreateSRGB(),
+                         /*has_alpha=*/true);
+      gpu::SharedImageUsageSet usage = gpu::SHARED_IMAGE_USAGE_SCANOUT |
+                                      gpu::SHARED_IMAGE_USAGE_CPU_WRITE_ONLY |
+                                      gpu::SHARED_IMAGE_USAGE_DISPLAY_READ;
+      scanout_si_ = owner_->shared_image_interface()->CreateSharedImage(
+          {viz::SinglePlaneFormat::kBGRA_8888, pixel_size,
+           gfx::ColorSpace::CreateSRGB(), usage, "AmeliaDrmScanout"},
+          widget_, gfx::BufferUsage::SCANOUT_CPU_READ_WRITE, std::nullopt);
+      last_size_ = pixel_size;
+      last_scale_ = scale;
+    }
+    if (!scanout_si_) {
+      return;
+    }
+    if (auto mapping = scanout_si_->Map()) {
+      SkPixmap pm = mapping->GetSkPixmapForPlane(0);
+      if (sk_sp<SkSurface> surface = SkSurfaces::WrapPixels(pm)) {
+        owner_->RenderFrameToCanvas(frame, surface->getCanvas());
+      }
+    }
+    if (auto pixmap = owner_->shared_image_manager()->GetNativePixmap(
+            scanout_si_->mailbox())) {
+      gfx::OverlayPlaneData plane(
+          /*z_order=*/0, gfx::OVERLAY_TRANSFORM_NONE,
+          gfx::RectF(gfx::SizeF(pixel_size)), gfx::RectF(1.f, 1.f),
+          /*enable_blend=*/false, gfx::Rect(pixel_size), 1.0f,
+          gfx::OverlayPriorityHint::kNone, gfx::RRectF(),
+          gfx::ColorSpace::CreateSRGB(), std::nullopt);
+      presenter_->ScheduleOverlayPlane(std::move(pixmap),
+                                       gfx::GpuFenceHandle(), plane);
+      presenter_->Present(base::DoNothing(), base::DoNothing(),
+                          gfx::FrameData());
+    }
+  }
+
+  void CompleteFrame(std::vector<viz::ReturnedResource> returned,
+                     uint32_t frame_token) {
+    if (!client_) {
+      return;
+    }
+    if (!returned.empty()) {
+      client_->ReclaimResources(std::move(returned));
+    }
+    viz::FrameTimingDetails details;
+    details.presentation_feedback = gfx::PresentationFeedback(
+        base::TimeTicks::Now(), viz::BeginFrameArgs::DefaultInterval(), 0);
+    client_->DidPresentCompositorFrame(frame_token, details);
+    client_->DidReceiveCompositorFrameAck();
+  }
+
+  raw_ptr<AmeliaContextFactory> owner_;
+  raw_ptr<ui::Compositor> compositor_;
+  gfx::AcceleratedWidget widget_;
+  scoped_refptr<gpu::SharedImageInterface> pending_sii_;
+  std::unique_ptr<ui::SurfaceOzoneCanvas> surface_canvas_;
+  scoped_refptr<gl::Presenter> presenter_;
+  scoped_refptr<gpu::ClientSharedImage> scanout_si_;
+  gfx::Size last_size_;
+  float last_scale_ = 1.0f;
+  base::WeakPtrFactory<RootFrameSink> weak_factory_{this};
+};
+
+AmeliaContextFactory::AmeliaContextFactory() = default;
+
+AmeliaContextFactory::~AmeliaContextFactory() {
+  if (scheduler_) {
+    task_graph_runner_.Shutdown();
+  }
+  host_frame_sink_manager_.SetConnectionLostCallback(base::DoNothing());
+  manager_receiver_.reset();
+  child_sinks_.clear();
+  if (raster_decoder_) {
+    raster_decoder_->Destroy(/*have_context=*/true);
+  }
+}
+
+void AmeliaContextFactory::Initialize() {
+  task_graph_runner_.Start("AmeliaTileWorker", base::SimpleThread::Options());
+  scheduler_ = std::make_unique<gpu::Scheduler>(&sync_point_manager_);
+  auto task_runner = base::SingleThreadTaskRunner::GetCurrentDefault();
+  begin_frame_source_ = std::make_unique<viz::DelayBasedBeginFrameSource>(
+      std::make_unique<viz::DelayBasedTimeSource>(task_runner.get()),
+      viz::BeginFrameSource::kNotRestartableId);
+
+  InitSharedMainThreadRasterContext();
+
+  mojo::PendingRemote<viz::mojom::FrameSinkManagerClient> client_remote;
+  auto client_receiver = client_remote.InitWithNewPipeAndPassReceiver();
+  host_frame_sink_manager_.BindAndSetManager(
+      std::move(client_receiver), task_runner,
+      manager_receiver_.BindNewPipeAndPassRemote());
+  host_frame_sink_manager_.SetLocalManager(this);
+}
+
+void AmeliaContextFactory::InitSharedMainThreadRasterContext() {
+  gpu::GpuPreferences gpu_prefs;
+  base::CommandLine* cmd = base::CommandLine::ForCurrentProcess();
+
+  gpu_init_ = gpu::GpuInit::Create();
+  gpu_init_->InitializeInProcess(cmd, gpu_prefs);
+
+  auto task_runner = base::SingleThreadTaskRunner::GetCurrentDefault();
+  auto gl_surface = gpu_init_->TakeDefaultOffscreenSurface();
+  scoped_refptr<gl::GLContext> gl_context;
+  if (gl_surface) {
+    gl::GLContextAttribs attribs;
+    gl_context = gl::init::CreateGLContext(nullptr, gl_surface.get(), attribs);
+    if (gl_context && gl_context->MakeCurrent(gl_surface.get())) {
+      shared_context_state_ = base::MakeRefCounted<gpu::SharedContextState>(
+          base::MakeRefCounted<gl::GLShareGroup>(), gl_surface, gl_context,
+          /*use_virtualized_gl_contexts=*/false, base::DoNothing(),
+          gpu_init_->gpu_preferences().gr_context_type);
+      if (!shared_context_state_->InitializeGL(
+              gpu_init_->gpu_preferences(),
+              gpu::GpuDriverBugWorkarounds(
+                  gpu_init_->gpu_feature_info().enabled_gpu_driver_bug_workarounds),
+              gpu_init_->gpu_feature_info()) ||
+          !shared_context_state_->InitializeSkia(
+              gpu_init_->gpu_preferences(),
+              gpu::GpuDriverBugWorkarounds(
+                  gpu_init_->gpu_feature_info().enabled_gpu_driver_bug_workarounds))) {
+        shared_context_state_.reset();
+      }
+    }
+  }
+
+  auto sequence = std::make_unique<gpu::SchedulerSequence>(
+      scheduler_.get(), task_runner, /*target_thread_is_always_available=*/true);
+  shared_image_interface_ = gpu::SharedImageInterfaceInProcess::Create(
+      std::move(sequence), gpu_init_->gpu_preferences(),
+      gpu::GpuDriverBugWorkarounds(
+          gpu_init_->gpu_feature_info().enabled_gpu_driver_bug_workarounds),
+      gpu_init_->gpu_feature_info(), shared_context_state_.get(),
+      &shared_image_manager_, /*is_for_display_compositor=*/true, task_runner);
+
+  if (shared_context_state_ && shared_context_state_->MakeCurrent(nullptr, false)) {
+    command_buffer_ = std::make_unique<gpu::CommandBufferDirect>();
+    auto mem_tracker = base::MakeRefCounted<gpu::MemoryTracker>();
+    raster_decoder_ = gpu::raster::RasterDecoder::Create(
+        command_buffer_.get(), command_buffer_->service(), /*outputter=*/nullptr,
+        gpu_init_->gpu_feature_info(), gpu_init_->gpu_preferences(), mem_tracker,
+        &shared_image_manager_, shared_context_state_, /*is_privileged=*/true);
+    if (raster_decoder_->Initialize() == gpu::ContextResult::kSuccess) {
+      command_buffer_->set_handler(raster_decoder_.get());
+      command_buffer_->service()->SetScheduled(true);
+      auto cmd_id = gpu::DisplayCompositorMemoryAndTaskControllerOnGpu::
+          NextCommandBufferId();
+      gpu_control_ = std::make_unique<GpuControlImpl>(
+          command_buffer_.get(), raster_decoder_.get(), cmd_id);
+      raster_helper_ =
+          std::make_unique<gpu::raster::RasterCmdHelper>(command_buffer_.get());
+      gpu::SharedMemoryLimits limits;
+      if (raster_helper_->Initialize(limits.command_buffer_size) ==
+          gpu::ContextResult::kSuccess) {
+        transfer_buffer_ =
+            std::make_unique<gpu::TransferBuffer>(raster_helper_.get());
+        raster_implementation_ =
+            std::make_unique<gpu::raster::RasterImplementation>(
+                raster_helper_.get(), transfer_buffer_.get(),
+                /*lose_context_when_out_of_memory=*/false, gpu_control_.get());
+        if (raster_implementation_->Initialize(limits) ==
+            gpu::ContextResult::kSuccess) {
+          raster_context_provider_ = base::MakeRefCounted<
+              RasterContextProviderImpl>(
+              shared_image_interface_, raster_implementation_.get(),
+              raster_implementation_.get(), gpu_init_->gpu_feature_info(),
+              raster_decoder_->GetCapabilities());
+          return;
+        }
+      }
+    }
+    LOG(WARNING) << "Full GL RasterDecoder unavailable; using software fallback";
+    raster_implementation_.reset();
+    transfer_buffer_.reset();
+    raster_helper_.reset();
+    raster_decoder_.reset();
+    command_buffer_.reset();
+  }
+
+  // Software-only fallback when headless/X11 lacks EGL.
+  raster_context_provider_ = base::MakeRefCounted<RasterContextProviderImpl>(
+      shared_image_interface_, /*raster_interface=*/nullptr,
+      /*context_support=*/nullptr, gpu_init_->gpu_feature_info(),
+      gpu::Capabilities());
+}
+
+void AmeliaContextFactory::CreateLayerTreeFrameSink(
+    base::WeakPtr<ui::Compositor> compositor) {
+  if (!compositor) {
+    return;
+  }
+  auto sink = std::make_unique<RootFrameSink>(
+      this, compositor.get(), compositor->task_runner(),
+      shared_image_interface_);
+  root_sinks_[compositor.get()] = sink.get();
+  compositor->SetLayerTreeFrameSink(std::move(sink), {});
+}
+
+scoped_refptr<viz::RasterContextProvider>
+AmeliaContextFactory::SharedMainThreadRasterContextProvider() {
+  return raster_context_provider_;
+}
+
+void AmeliaContextFactory::RemoveCompositor(ui::Compositor* compositor) {
+  root_sinks_.erase(compositor);
+}
+
+cc::TaskGraphRunner* AmeliaContextFactory::GetTaskGraphRunner() {
+  return &task_graph_runner_;
+}
+
+viz::FrameSinkId AmeliaContextFactory::AllocateFrameSinkId() {
+  return viz::FrameSinkId(kClientId, next_sink_id_++);
+}
+
+viz::SubtreeCaptureId AmeliaContextFactory::AllocateSubtreeCaptureId() {
+  return viz::SubtreeCaptureId(base::Token::CreateRandom());
+}
+
+viz::HostFrameSinkManager* AmeliaContextFactory::GetHostFrameSinkManager() {
+  return &host_frame_sink_manager_;
+}
+
+void AmeliaContextFactory::StoreChildSurfaceFrame(
+    const viz::SurfaceId& surface_id,
+    viz::CompositorFrame frame) {
+  ChildSurfaceState& state = child_surfaces_[surface_id.frame_sink_id()];
+  state.latest_local_id = surface_id.local_surface_id();
+  state.frame = std::move(frame);
+  ScheduleRootRedraws();
+}
+
+void AmeliaContextFactory::RemoveChildSink(
+    const viz::FrameSinkId& frame_sink_id) {
+  child_sinks_.erase(frame_sink_id);
+  child_surfaces_.erase(frame_sink_id);
+  ScheduleRootRedraws();
+}
+
+void AmeliaContextFactory::ScheduleRootRedraws() {
+  for (auto& [compositor, sink] : root_sinks_) {
+    if (sink) {
+      sink->ScheduleRedraw();
+    }
+  }
+}
+
+sk_sp<SkImage> AmeliaContextFactory::ResolveResourceImage(
+    const viz::TransferableResource& resource) {
+  if (resource.is_empty()) {
+    return nullptr;
+  }
+  const gpu::Mailbox& mailbox = resource.mailbox();
+  if (auto rep = shared_image_manager_.ProduceMemory(mailbox, &memory_tracker_)) {
+    if (auto access = rep->BeginScopedReadAccess()) {
+      return SkImages::RasterFromPixmapCopy(access->pixmap());
+    }
+  }
+  if (raster_implementation_) {
+    gfx::Size sz = resource.GetSize();
+    if (!sz.IsEmpty()) {
+      SkBitmap bmp;
+      bmp.allocN32Pixels(sz.width(), sz.height());
+      if (raster_implementation_->ReadbackImagePixels(
+              mailbox, sz, 0, 0, 0, bmp.pixmap())) {
+        return bmp.asImage();
+      }
+    }
+  }
+  return nullptr;
+}
+
+void AmeliaContextFactory::RenderFrameToCanvas(const viz::CompositorFrame& frame,
+                                                 SkCanvas* canvas) {
+  if (!canvas || frame.render_pass_list.empty()) {
+    return;
+  }
+  std::unordered_map<uint64_t, const viz::CompositorRenderPass*> passes_by_id;
+  for (const auto& pass : frame.render_pass_list) {
+    passes_by_id[pass->id.value()] = pass.get();
+  }
+  std::unordered_map<viz::ResourceId, const viz::TransferableResource*>
+      resources;
+  for (const auto& res : frame.resource_list) {
+    resources[res.id] = &res;
+  }
+  canvas->clear(SK_ColorBLACK);
+  RenderPassToCanvas(frame, *frame.render_pass_list.back(), passes_by_id,
+                     resources, canvas, /*depth=*/0);
+}
+
+void AmeliaContextFactory::RenderPassToCanvas(
+    const viz::CompositorFrame& frame,
+    const viz::CompositorRenderPass& pass,
+    const std::unordered_map<uint64_t, const viz::CompositorRenderPass*>&
+        passes_by_id,
+    const std::unordered_map<viz::ResourceId,
+                             const viz::TransferableResource*>& resources,
+    SkCanvas* canvas,
+    int depth) {
+  if (depth > kMaxSurfaceRecursionDepth) {
+    return;
+  }
+  // Viz quad_list is ordered front-to-back; painter's algorithm iterates reverse.
+  std::vector<const viz::DrawQuad*> quads;
+  quads.reserve(pass.quad_list.size());
+  for (const viz::DrawQuad* quad : pass.quad_list) {
+    quads.push_back(quad);
+  }
+  for (auto it = quads.rbegin(); it != quads.rend(); ++it) {
+    const viz::DrawQuad* quad = *it;
+    const viz::SharedQuadState* sqs = quad->shared_quad_state;
+    canvas->save();
+    if (sqs) {
+      if (sqs->clip_rect) {
+        canvas->clipRect(gfx::RectToSkRect(*sqs->clip_rect));
+      }
+      canvas->concat(
+          gfx::TransformToFlattenedSkMatrix(sqs->quad_to_target_transform));
+    }
+    SkPaint paint;
+    paint.setAlpha(sqs ? static_cast<U8CPU>(std::clamp(sqs->opacity, 0.f, 1.f) *
+                                            255.f)
+                       : 255);
+    SkRect dst = gfx::RectToSkRect(quad->rect);
+
+    switch (quad->material) {
+      case viz::DrawQuad::Material::kSolidColor: {
+        const auto* solid = viz::SolidColorDrawQuad::MaterialCast(quad);
+        paint.setColor4f(solid->color);
+        canvas->drawRect(dst, paint);
+        break;
+      }
+      case viz::DrawQuad::Material::kTiledContent: {
+        const auto* tile = viz::TileDrawQuad::MaterialCast(quad);
+        auto res_it = resources.find(tile->resource_id);
+        if (res_it != resources.end()) {
+          if (sk_sp<SkImage> img = ResolveResourceImage(*res_it->second)) {
+            canvas->drawImageRect(
+                img, gfx::RectFToSkRect(tile->tex_coord_rect), dst,
+                SkSamplingOptions(), &paint,
+                SkCanvas::kFast_SrcRectConstraint);
+          }
+        }
+        break;
+      }
+      case viz::DrawQuad::Material::kTextureContent: {
+        const auto* tex = viz::TextureDrawQuad::MaterialCast(quad);
+        auto res_it = resources.find(tex->resource_id);
+        if (res_it != resources.end()) {
+          if (sk_sp<SkImage> img = ResolveResourceImage(*res_it->second)) {
+            gfx::RectF src =
+                tex->GetUnnormalizedTexCoords(res_it->second->GetSize());
+            canvas->drawImageRect(img, gfx::RectFToSkRect(src), dst,
+                                  SkSamplingOptions(), &paint,
+                                  SkCanvas::kFast_SrcRectConstraint);
+          }
+        }
+        break;
+      }
+      case viz::DrawQuad::Material::kCompositorRenderPass: {
+        const auto* rp_quad =
+            viz::CompositorRenderPassDrawQuad::MaterialCast(quad);
+        auto rp_it = passes_by_id.find(rp_quad->render_pass_id.value());
+        if (rp_it != passes_by_id.end()) {
+          const viz::CompositorRenderPass* sub_pass = rp_it->second;
+          SkImageInfo info = SkImageInfo::MakeN32Premul(
+              sub_pass->output_rect.width(), sub_pass->output_rect.height());
+          if (sk_sp<SkSurface> offscreen = SkSurfaces::Raster(info)) {
+            SkCanvas* sub_canvas = offscreen->getCanvas();
+            sub_canvas->translate(-sub_pass->output_rect.x(),
+                                  -sub_pass->output_rect.y());
+            RenderPassToCanvas(frame, *sub_pass, passes_by_id, resources,
+                               sub_canvas, depth + 1);
+            canvas->drawImageRect(offscreen->makeImageSnapshot(), dst,
+                                  SkSamplingOptions(), &paint);
+          }
+        }
+        break;
+      }
+      case viz::DrawQuad::Material::kSurfaceContent: {
+        const auto* surf_quad = viz::SurfaceDrawQuad::MaterialCast(quad);
+        auto child_it =
+            child_surfaces_.find(surf_quad->surface_range.end().frame_sink_id());
+        if (child_it != child_surfaces_.end() &&
+            !child_it->second.frame.render_pass_list.empty()) {
+          const viz::CompositorFrame& child_frame = child_it->second.frame;
+          std::unordered_map<uint64_t, const viz::CompositorRenderPass*>
+              child_passes;
+          for (const auto& cp : child_frame.render_pass_list) {
+            child_passes[cp->id.value()] = cp.get();
+          }
+          std::unordered_map<viz::ResourceId, const viz::TransferableResource*>
+              child_res;
+          for (const auto& cr : child_frame.resource_list) {
+            child_res[cr.id] = &cr;
+          }
+          canvas->translate(quad->rect.x(), quad->rect.y());
+          RenderPassToCanvas(child_frame,
+                             *child_frame.render_pass_list.back(),
+                             child_passes, child_res, canvas, depth + 1);
+        } else {
+          paint.setColor4f(surf_quad->default_background_color);
+          canvas->drawRect(dst, paint);
+        }
+        break;
+      }
+      default:
+        break;
+    }
+    canvas->restore();
+  }
+}
+
+void AmeliaContextFactory::RegisterFrameSinkId(
+    const viz::FrameSinkId& frame_sink_id,
+    bool report_activation) {}
+
+void AmeliaContextFactory::InvalidateFrameSinkId(
+    const viz::FrameSinkId& frame_sink_id,
+    InvalidateFrameSinkIdCallback callback) {
+  RemoveChildSink(frame_sink_id);
+  if (callback) {
+    std::move(callback).Run();
+  }
+}
+
+void AmeliaContextFactory::RequestNonEmptyFrameNotification(
+    const viz::FrameSinkId& frame_sink_id) {}
+
+void AmeliaContextFactory::CancelNonEmptyFrameNotification(
+    const viz::FrameSinkId& frame_sink_id) {}
+
+void AmeliaContextFactory::SetFrameSinkDebugLabel(
+    const viz::FrameSinkId& frame_sink_id,
+    const std::string& debug_label) {}
+
+void AmeliaContextFactory::CreateRootCompositorFrameSink(
+    viz::mojom::RootCompositorFrameSinkParamsPtr params) {}
+
+void AmeliaContextFactory::CreateFrameSinkBundle(
+    const viz::FrameSinkBundleId& bundle_id,
+    mojo::PendingReceiver<viz::mojom::FrameSinkBundle> receiver,
+    mojo::PendingRemote<viz::mojom::FrameSinkBundleClient> client) {}
+
+void AmeliaContextFactory::CreateCompositorFrameSink(
+    const viz::FrameSinkId& frame_sink_id,
+    const std::optional<viz::FrameSinkBundleId>& bundle_id,
+    mojo::PendingReceiver<viz::mojom::CompositorFrameSink> compositor_frame_sink,
+    mojo::PendingRemote<viz::mojom::CompositorFrameSinkClient>
+        compositor_frame_sink_client,
+    input::mojom::RenderInputRouterConfigPtr config) {
+  child_sinks_[frame_sink_id] = std::make_unique<ChildFrameSink>(
+      this, frame_sink_id, std::move(compositor_frame_sink),
+      std::move(compositor_frame_sink_client));
+}
+
+void AmeliaContextFactory::DestroyCompositorFrameSink(
+    const viz::FrameSinkId& frame_sink_id,
+    DestroyCompositorFrameSinkCallback callback) {
+  child_sinks_.erase(frame_sink_id);
+  if (callback) {
+    std::move(callback).Run();
+  }
+}
+
+void AmeliaContextFactory::RegisterFrameSinkHierarchy(
+    const viz::FrameSinkId& parent_frame_sink_id,
+    const viz::FrameSinkId& child_frame_sink_id) {}
+
+void AmeliaContextFactory::UnregisterFrameSinkHierarchy(
+    const viz::FrameSinkId& parent_frame_sink_id,
+    const viz::FrameSinkId& child_frame_sink_id) {}
+
+void AmeliaContextFactory::AddVideoDetectorObserver(
+    mojo::PendingRemote<viz::mojom::VideoDetectorObserver> observer) {}
+
+void AmeliaContextFactory::CreateVideoCapturer(
+    mojo::PendingReceiver<viz::mojom::FrameSinkVideoCapturer> receiver,
+    uint32_t capture_version_source) {}
+
+void AmeliaContextFactory::EvictSurfaces(
+    const std::vector<viz::SurfaceId>& surface_ids) {}
+
+void AmeliaContextFactory::Throttle(
+    const std::vector<viz::FrameSinkId>& frame_sink_ids,
+    base::TimeDelta interval) {}
+
+void AmeliaContextFactory::StartThrottlingAllFrameSinks(
+    base::TimeDelta interval) {}
+
+void AmeliaContextFactory::StopThrottlingAllFrameSinks() {}
+
+void AmeliaContextFactory::RequestCopyOfOutput(
+    const viz::SurfaceId& surface_id,
+    std::unique_ptr<viz::CopyOutputRequest> request,
+    bool capture_exact_surface_id,
+    base::TimeDelta timeout) {}
+
+void AmeliaContextFactory::UpdateDebugRendererSettings(
+    const viz::DebugRendererSettings& debug_settings) {}
+
+void AmeliaContextFactory::ClearUnclaimedViewTransitionResources(
+    const blink::ViewTransitionToken& transition_token) {}
+
+void AmeliaContextFactory::CreateMetricsRecorderForTest(
+    mojo::PendingReceiver<viz::mojom::FrameSinksMetricsRecorder> receiver) {}
+
+void AmeliaContextFactory::EnableFrameSinkManagerTestApi(
+    mojo::PendingReceiver<viz::mojom::FrameSinkManagerTestApi> receiver) {}
+
+void AmeliaContextFactory::SetupRendererInputRouterDelegateRegistry(
+    mojo::PendingReceiver<viz::mojom::RendererInputRouterDelegateRegistry>
+        receiver) {}
+
+void AmeliaContextFactory::NotifyRendererBlockStateChanged(
+    bool blocked,
+    const std::vector<viz::FrameSinkId>& render_input_routers) {}
+
+void AmeliaContextFactory::RequestInputBack() {}
+
+}  // namespace ash::amelia

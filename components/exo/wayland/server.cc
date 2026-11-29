@@ -12,6 +12,7 @@
 #include <gaming-input-unstable-v2-server-protocol.h>
 #include <grp.h>
 #include <idle-inhibit-unstable-v1-server-protocol.h>
+#include <input-method-unstable-v2-server-protocol.h>
 #include <input-timestamps-unstable-v1-server-protocol.h>
 #include <keyboard-extension-unstable-v1-server-protocol.h>
 #include <keyboard-shortcuts-inhibit-unstable-v1-server-protocol.h>
@@ -29,6 +30,7 @@
 #include <text-input-unstable-v1-server-protocol.h>
 #include <touchpad-haptics-unstable-v1-server-protocol.h>
 #include <viewporter-server-protocol.h>
+#include <virtual-keyboard-unstable-v1-server-protocol.h>
 #include <vsync-feedback-unstable-v1-server-protocol.h>
 #include <xdg-activation-v1-server-protocol.h>
 #include <xdg-decoration-unstable-v1-server-protocol.h>
@@ -826,9 +828,8 @@ bool Server::Open() {
     return false;
   }
 
-  // On debugging chromeos-chrome on linux platform,
-  // try to ensure the directory if missing.
-  if (!base::SysInfo::IsRunningOnChromeOS()) {
+  // Ensure $XDG_RUNTIME_DIR parent exists on standalone Linux/ChromeOS runs.
+  {
     base::FilePath runtime_dir = socket_path.DirName();
     CHECK(base::DirectoryExists(runtime_dir) ||
           base::CreateDirectory(runtime_dir))
@@ -840,20 +841,17 @@ bool Server::Open() {
     return false;
   }
 
-  // Change permissions on the socket.
+  // Change permissions on the socket when permitted (root / wayland group).
   struct group wayland_group;
   struct group* wayland_group_res = nullptr;
   std::array<char, 10000> buf;
   if (HANDLE_EINTR(getgrnam_r(kWaylandSocketGroup, &wayland_group, buf.data(),
                               buf.size(), &wayland_group_res)) < 0) {
-    PLOG(ERROR) << "getgrnam_r";
-    return false;
-  }
-  if (wayland_group_res) {
+    PLOG(WARNING) << "getgrnam_r";
+  } else if (wayland_group_res) {
     if (HANDLE_EINTR(chown(socket_path.MaybeAsASCII().c_str(), -1,
                            wayland_group.gr_gid)) < 0) {
-      PLOG(ERROR) << "chown";
-      return false;
+      PLOG(WARNING) << "chown(" << socket_path.value() << ")";
     }
   } else {
     LOG(WARNING) << "Group '" << kWaylandSocketGroup << "' not found";
@@ -1024,8 +1022,9 @@ void Server::Initialize() {
                    /*version=*/1, display_, bind_text_input_manager_v3);
   wl_global_create(wl_display_.get(), &zwp_input_method_manager_v2_interface,
                    /*version=*/1, display_, bind_input_method_manager_v2);
-  wl_global_create(wl_display_.get(), &zwp_virtual_keyboard_v1_interface,
-                   /*version=*/1, display_, bind_virtual_keyboard_v1);
+  wl_global_create(wl_display_.get(),
+                   &zwp_virtual_keyboard_manager_v1_interface, /*version=*/1,
+                   display_, bind_virtual_keyboard_manager_v1);
 
   zcr_text_input_extension_data_ =
       std::make_unique<WaylandTextInputExtension>();

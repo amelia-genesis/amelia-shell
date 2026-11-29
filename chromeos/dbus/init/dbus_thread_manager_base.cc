@@ -23,12 +23,9 @@ bool GetUseRealClients() {
 #if defined(USE_REAL_DBUS_CLIENTS)
   return true;
 #else
-  // TODO(crbug.com/41452889): Always use fakes after adding
-  // use_real_dbus_clients=true to where needed.
-  return (base::SysInfo::IsRunningOnChromeOS() &&
-          !base::CommandLine::ForCurrentProcess()->HasSwitch(
-              chromeos::switches::kDbusStub)) ||
-         base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
+  // Standalone Linux sessions lack ChromeOS daemons (powerd, shill,
+  // session_manager); default to stubs unless explicitly overridden.
+  return base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
              chromeos::switches::kDbusStub) == "never";
 #endif
 }

@@ -518,7 +518,6 @@ DisplayConfigurator::DisplayConfigurator()
       mirroring_controller_(nullptr),
       is_panel_fitting_enabled_(false),
       configure_displays_(
-          base::SysInfo::IsRunningOnChromeOS() ||
           base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
               "ozone-platform") == "drm"),
       current_display_state_(MULTIPLE_DISPLAY_STATE_INVALID),

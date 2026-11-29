@@ -25,7 +25,8 @@ namespace ash {
 namespace {
 
 bool GetAllowConfineCursor() {
-  return base::SysInfo::IsRunningOnChromeOS() ||
+  return base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
+             "ozone-platform") == "drm" ||
          base::CommandLine::ForCurrentProcess()->HasSwitch(
              switches::kAshConstrainPointerToRoot);
 }

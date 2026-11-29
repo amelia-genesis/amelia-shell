@@ -18,3 +18,11 @@ wayland_protocol("surface_augmenter_protocol") {
 wayland_protocol("overlay_prioritizer_protocol") {
   sources = [ "overlay-prioritizer.xml" ]
 }
+
+wayland_protocol("input_method_unstable_v2_protocol") {
+  sources = [ "input-method-unstable-v2.xml" ]
+}
+
+wayland_protocol("virtual_keyboard_unstable_v1_protocol") {
+  sources = [ "virtual-keyboard-unstable-v1.xml" ]
+}

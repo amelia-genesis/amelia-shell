@@ -4,6 +4,8 @@
 group("default") {
   deps = [
     "//ash:ash",
+    "//ash/amelia_shell:amelia_shell",
+    "//ash/amelia_shell:amelia_shell_100_percent",
     "//components/exo/wayland:wayland",
   ]
 }

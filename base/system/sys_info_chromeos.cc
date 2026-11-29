@@ -242,7 +242,8 @@ Time SysInfo::GetLsbReleaseTime() {
 
 // static
 bool SysInfo::IsRunningOnChromeOS() {
-  return GetChromeOSVersionInfo().is_running_on_chromeos();
+  // Always act as ChromeOS desktop/compositor environment on Amelia Shell.
+  return true;
 }
 
 // static

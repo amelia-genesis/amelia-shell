@@ -1,0 +1,139 @@
+# Copyright 2026 The Amelia Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("//build/config/ozone.gni")
+import("//build/config/ui.gni")
+import("//tools/grit/repack.gni")
+
+assert(is_chromeos)
+
+# Repack only the UI, string, icon, keyboard, and ChromeOS resources present in
+# the standalone tree (no //third_party/blink or //ui/webui/resources deps).
+repack("amelia_shell_100_percent") {
+  output = "$root_out_dir/amelia_shell_100_percent.pak"
+
+  sources = [
+    "$root_gen_dir/ash/keyboard/ui/keyboard_resources.pak",
+    "$root_gen_dir/ash/login/resources/login_resources_100_percent.pak",
+    "$root_gen_dir/ash/public/cpp/resources/ash_public_unscaled_resources.pak",
+    "$root_gen_dir/ash/strings/ash_strings_en-US.pak",
+    "$root_gen_dir/chromeos/ash/ash_resources.pak",
+    "$root_gen_dir/chromeos/resources/chromeos_strings_en-US.pak",
+    "$root_gen_dir/components/strings/components_strings_en-US.pak",
+    "$root_gen_dir/device/bluetooth/strings/bluetooth_strings_en-US.pak",
+    "$root_gen_dir/ui/chromeos/resources/ui_chromeos_resources_100_percent.pak",
+    "$root_gen_dir/ui/chromeos/strings/ui_chromeos_strings_en-US.pak",
+    "$root_gen_dir/ui/resources/ui_lottie_resources.pak",
+    "$root_gen_dir/ui/resources/ui_resources_100_percent.pak",
+    "$root_gen_dir/ui/strings/app_locale_settings_en-US.pak",
+    "$root_gen_dir/ui/strings/ax_strings_en-US.pak",
+    "$root_gen_dir/ui/strings/ui_strings_en-US.pak",
+    "$root_gen_dir/ui/views/resources/views_resources_100_percent.pak",
+  ]
+
+  deps = [
+    "//ash/keyboard/ui:resources",
+    "//ash/login/resources",
+    "//ash/public/cpp/resources:ash_public_unscaled_resources",
+    "//ash/strings",
+    "//chromeos/ash/resources",
+    "//chromeos/resources:strings",
+    "//components/strings",
+    "//device/bluetooth/strings",
+    "//ui/chromeos/resources",
+    "//ui/chromeos/strings",
+    "//ui/resources:ui_lottie_resources_grd",
+    "//ui/resources:ui_resources_grd",
+    "//ui/strings:app_locale_settings",
+    "//ui/strings:ax_strings",
+    "//ui/strings:ui_strings",
+    "//ui/views/resources",
+  ]
+}
+
+executable("amelia_shell") {
+  output_name = "amelia-shell"
+
+  sources = [
+    "amelia_context_factory.cc",
+    "amelia_context_factory.h",
+    "amelia_shell_delegate.cc",
+    "amelia_shell_delegate.h",
+    "main.cc",
+  ]
+
+  deps = [
+    ":amelia_shell_100_percent",
+    "//ash",
+    "//ash/constants",
+    "//ash/keyboard/ui",
+    "//ash/public/cpp",
+    "//ash/webui/personalization_app/mojom",
+    "//ash/webui/personalization_app/proto",
+    "//base",
+    "//base:i18n",
+    "//cc",
+    "//chromeos/ash/components/audio",
+    "//chromeos/ash/components/dbus/audio",
+    "//chromeos/ash/components/dbus/dlcservice",
+    "//chromeos/ash/components/dbus/rgbkbd",
+    "//chromeos/ash/components/dbus/typecd",
+    "//chromeos/ash/components/geolocation",
+    "//chromeos/ash/components/login/login_state",
+    "//chromeos/ash/components/sync:sync_service_provider",
+    "//chromeos/ash/components/system",
+    "//chromeos/ash/services/recording/public/mojom",
+    "//chromeos/dbus/constants",
+    "//chromeos/dbus/power",
+    "//components/account_id",
+    "//components/app_restore",
+    "//components/exo",
+    "//components/exo/wayland",
+    "//components/exo/wayland:ui_controls_protocol_stub",
+    "//components/prefs",
+    "//components/session_manager/core",
+    "//components/user_manager",
+    "//components/version_info",
+    "//components/viz/common",
+    "//components/viz/host",
+    "//device/bluetooth",
+    "//gpu/command_buffer/client",
+    "//gpu/command_buffer/client:gles2_implementation",
+    "//gpu/command_buffer/client:raster",
+    "//gpu/command_buffer/common",
+    "//gpu/command_buffer/service",
+    "//gpu/command_buffer/service:gles2",
+    "//gpu/config",
+    "//gpu/ipc/service",
+    "//mojo/core/embedder",
+    "//mojo/public/cpp/bindings",
+    "//services/audio/public/cpp",
+    "//skia",
+    "//third_party/icu:icudata",
+    "//ui/accessibility",
+    "//ui/aura",
+    "//ui/base",
+    "//ui/base/ime/ash",
+    "//ui/compositor",
+    "//ui/display",
+    "//ui/display/manager",
+    "//ui/events",
+    "//ui/gfx",
+    "//ui/gl",
+    "//ui/gl/init",
+    "//ui/ozone",
+    "//ui/platform_window",
+    "//ui/views",
+    "//ui/wm",
+    "//url",
+  ]
+
+  if (ozone_platform_x11) {
+    defines = [ "AMELIA_OZONE_X11=1" ]
+    deps += [
+      "//ui/base/x",
+      "//ui/gfx/x",
+    ]
+  }
+}

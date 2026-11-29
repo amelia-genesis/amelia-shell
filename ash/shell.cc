@@ -1951,8 +1951,7 @@ void Shell::InitializeDisplayManager() {
   bool display_initialized = display_manager_->InitFromCommandLine();
 
   if (!display_initialized) {
-    if (base::SysInfo::IsRunningOnChromeOS() ||
-        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
+    if (base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
             "ozone-platform") == "drm") {
       display_change_observer_ =
           std::make_unique<display::DisplayChangeObserver>(

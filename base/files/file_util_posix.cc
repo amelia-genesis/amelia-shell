@@ -1078,6 +1078,11 @@ bool GetTempDir(FilePath* path) {
 
 #if !BUILDFLAG(IS_APPLE)  // Mac implementation is in file_util_apple.mm.
 FilePath GetHomeDir() {
+  const char* home_dir = getenv("HOME");
+  if (home_dir && home_dir[0]) {
+    return FilePath(home_dir);
+  }
+
 #if BUILDFLAG(IS_CHROMEOS)
   if (SysInfo::IsRunningOnChromeOS()) {
     // On Chrome OS chrome::DIR_USER_DATA is overridden with a primary user
@@ -1085,11 +1090,6 @@ FilePath GetHomeDir() {
     return FilePath("/");
   }
 #endif
-
-  const char* home_dir = getenv("HOME");
-  if (home_dir && home_dir[0]) {
-    return FilePath(home_dir);
-  }
 
 #if BUILDFLAG(IS_ANDROID)
   DLOG(WARNING) << "OS_ANDROID: Home directory lookup not yet implemented.";

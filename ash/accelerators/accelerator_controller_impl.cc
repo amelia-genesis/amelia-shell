@@ -46,6 +46,7 @@
 #include "base/system/sys_info.h"
 #include "chromeos/ash/components/audio/cras_audio_handler.h"
 #include "chromeos/ash/components/dbus/biod/fake_biod_client.h"
+#include "chromeos/dbus/power/fake_power_manager_client.h"
 #include "ui/accessibility/accessibility_features.h"
 #include "ui/aura/env.h"
 #include "ui/base/accelerators/accelerator.h"
@@ -1314,17 +1315,15 @@ void AcceleratorControllerImpl::PerformAction(
       accelerators::ToggleClipboardHistory(/*is_plain_text_paste=*/true);
       break;
     case AcceleratorAction::kPowerPressed:
-    case AcceleratorAction::kPowerReleased:
-      if (!base::SysInfo::IsRunningOnChromeOS()) {
-        // There is no powerd, the Chrome OS power manager, in linux desktop,
-        // so call the PowerButtonController here.
+    case AcceleratorAction::kPowerReleased: {
+      auto* power_client = chromeos::PowerManagerClient::Get();
+      if (!power_client ||
+          power_client == chromeos::FakePowerManagerClient::Get()) {
+        // Without real powerd, drive PowerButtonController directly.
         accelerators::PowerPressed(action == AcceleratorAction::kPowerPressed);
       }
-      // We don't do anything with these at present on the device,
-      // (power button events are reported to us from powerm via
-      // D-BUS), but we consume them to prevent them from getting
-      // passed to apps -- see http://crbug.com/146609.
       break;
+    }
     case AcceleratorAction::kPrintUiHierarchies:
       debug::PrintUIHierarchies();
       break;

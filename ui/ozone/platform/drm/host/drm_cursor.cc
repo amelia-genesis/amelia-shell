@@ -7,6 +7,7 @@
 #include <memory>
 #include <utility>
 
+#include "base/logging.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/task/current_thread.h"
 #include "base/task/single_thread_task_runner.h"
@@ -101,6 +102,9 @@ void DrmCursor::OnWindowAdded(gfx::AcceleratedWidget window,
   TRACE_EVENT0("drmcursor", "DrmCursor::OnWindowAdded");
   DCHECK_CALLED_ON_VALID_THREAD(ui_thread_checker_);
   base::AutoLock lock(lock_);
+  VLOG(1) << __func__ << ": widget=" << window
+          << " bounds=" << bounds_in_screen.ToString()
+          << " confined=" << cursor_confined_bounds.ToString();
 
   if (window_ == gfx::kNullAcceleratedWidget) {
     // First window added & cursor is not placed. Place it.
@@ -235,6 +239,8 @@ void DrmCursor::MoveCursor(const gfx::Vector2dF& delta) {
   gfx::Vector2dF transformed_delta = delta;
   ui::CursorController::GetInstance()->ApplyCursorConfigForWindow(
       window_, &transformed_delta);
+  VLOG(1) << __func__ << ": location=" << location_.ToString()
+          << " delta=" << transformed_delta.ToString();
   SetCursorLocationLocked(location_ + transformed_delta);
   SendCursorMoveLocked();
 }
@@ -263,10 +269,15 @@ void DrmCursor::InitializeOnEvdev() {
 void DrmCursor::SetCursorLocationLocked(const gfx::PointF& location)
     EXCLUSIVE_LOCKS_REQUIRED(lock_) {
   gfx::PointF clamped_location = location;
-  clamped_location.SetToMax(gfx::PointF(confined_bounds_.origin()));
-  // Right and bottom edges are exclusive.
-  clamped_location.SetToMin(
-      gfx::PointF(confined_bounds_.right() - 1, confined_bounds_.bottom() - 1));
+  if (!confined_bounds_.IsEmpty()) {
+    clamped_location.SetToMax(gfx::PointF(confined_bounds_.origin()));
+    // Right and bottom edges are exclusive.
+    clamped_location.SetToMin(gfx::PointF(confined_bounds_.right() - 1,
+                                          confined_bounds_.bottom() - 1));
+  } else {
+    VLOG(1) << __func__ << ": empty confined_bounds_, keeping location="
+            << location.ToString();
+  }
 
   location_ = clamped_location;
 }

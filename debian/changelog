@@ -1,3 +1,10 @@
+amelia-shell (0.1.0-2) testing; urgency=medium
+
+  * Ship standalone /usr/bin/amelia-shell executable and amelia_shell_100_percent.pak.
+  * Remove /etc/ld.so.conf.d/amelia-shell.conf so bundled libvulkan does not shadow system drivers.
+
+ -- Limorina <limorina@users.noreply.github.com>  Sun, 29 Nov 2026 18:30:00 +0700
+
 amelia-shell (0.1.0-1) testing; urgency=medium
 
   * Initial standalone extraction of ChromiumOS Ash 160.0.8177.0 + Exo.

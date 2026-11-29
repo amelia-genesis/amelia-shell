@@ -18,8 +18,10 @@
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
+#include "base/task/current_thread.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/threading/scoped_blocking_call.h"
@@ -322,6 +324,9 @@ DrmDisplayHostManager::DrmDisplayHostManager(
       device_manager_(device_manager),
       input_controller_(input_controller),
       primary_graphics_card_path_(GetPrimaryDisplayCardPath()) {
+  // Open libseat before opening the primary DRM card so libseat_open_device()
+  // acquires DRM master cleanly on unprivileged sessions.
+  InitLibseatSeat();
   {
     // First device needs to be treated specially. We need to open this
     // synchronously since the GPU process will need it to initialize the
@@ -386,10 +391,18 @@ DrmDisplayHostManager::DrmDisplayHostManager(
 #if defined(USE_LIBSEAT)
 namespace {
 
-void OnLibseatEnableSeat(struct libseat* seat, void* userdata) {}
+void OnLibseatEnableSeat(struct libseat* seat, void* userdata) {
+  if (auto* manager = static_cast<DrmDisplayHostManager*>(userdata)) {
+    manager->HandleLibseatEnableSeat();
+  }
+}
 
 void OnLibseatDisableSeat(struct libseat* seat, void* userdata) {
-  libseat_disable_seat(seat);
+  if (auto* manager = static_cast<DrmDisplayHostManager*>(userdata)) {
+    manager->HandleLibseatDisableSeat();
+  } else {
+    libseat_disable_seat(seat);
+  }
 }
 
 const struct libseat_seat_listener kLibseatListener = {
@@ -398,23 +411,72 @@ const struct libseat_seat_listener kLibseatListener = {
 };
 
 }  // namespace
+
+void DrmDisplayHostManager::StartLibseatWatcher() {
+  if (!libseat_seat_ || libseat_watching_ || !base::CurrentUIThread::IsSet()) {
+    return;
+  }
+  const int fd = libseat_get_fd(libseat_seat_);
+  if (fd < 0) {
+    PLOG(WARNING) << "libseat_get_fd failed";
+    return;
+  }
+  libseat_watching_ = base::CurrentUIThread::Get()->WatchFileDescriptor(
+      fd, /*persistent=*/true, base::MessagePumpForUI::WATCH_READ,
+      &libseat_fd_watcher_, this);
+}
+
+void DrmDisplayHostManager::HandleLibseatEnableSeat() {
+  if (display_externally_controlled_ && !display_control_change_pending_) {
+    TakeDisplayControl(base::DoNothing());
+  }
+}
+
+void DrmDisplayHostManager::HandleLibseatDisableSeat() {
+  if (!display_externally_controlled_ && !display_control_change_pending_) {
+    RelinquishDisplayControl(base::DoNothing());
+  }
+  if (libseat_seat_) {
+    libseat_disable_seat(libseat_seat_);
+  }
+}
+
+void DrmDisplayHostManager::OnFileCanReadWithoutBlocking(int fd) {
+  if (!libseat_seat_) {
+    return;
+  }
+  if (libseat_dispatch(libseat_seat_, 0) < 0) {
+    PLOG(WARNING) << "libseat_dispatch failed";
+    libseat_fd_watcher_.StopWatchingFileDescriptor();
+    libseat_watching_ = false;
+  }
+}
+
+void DrmDisplayHostManager::OnFileCanWriteWithoutBlocking(int fd) {
+  NOTREACHED();
+}
 #endif
 
 void DrmDisplayHostManager::InitLibseatSeat() {
 #if defined(USE_LIBSEAT)
   if (!libseat_seat_) {
-    libseat_seat_ = libseat_open_seat(&kLibseatListener, nullptr);
+    libseat_seat_ = libseat_open_seat(&kLibseatListener, this);
     if (libseat_seat_) {
       LOG(INFO) << "libseat: unprivileged KMS and VT switching enabled";
       g_libseat_seat.store(libseat_seat_, std::memory_order_release);
       InputDeviceOpenerEvdev::SetLibseatSeat(libseat_seat_);
     }
   }
+  StartLibseatWatcher();
 #endif
 }
 
 DrmDisplayHostManager::~DrmDisplayHostManager() {
 #if defined(USE_LIBSEAT)
+  if (libseat_watching_) {
+    libseat_fd_watcher_.StopWatchingFileDescriptor();
+    libseat_watching_ = false;
+  }
   if (libseat_seat_) {
     InputDeviceOpenerEvdev::SetLibseatSeat(nullptr);
     g_libseat_seat.store(nullptr, std::memory_order_release);
