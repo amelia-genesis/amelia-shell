@@ -8,6 +8,14 @@
 #include <xkbcommon/xkbcommon-compose.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
+// Ubuntu 24.04 ships libxkbcommon 1.6.0, which predates these X11 keysyms.
+#ifndef XKB_KEY_dead_lowline
+#define XKB_KEY_dead_lowline 0xfe90
+#endif
+#ifndef XKB_KEY_dead_longsolidusoverlay
+#define XKB_KEY_dead_longsolidusoverlay 0xfe93
+#endif
+
 #include <array>
 #include <memory>
 #include <optional>
