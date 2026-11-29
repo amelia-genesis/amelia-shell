@@ -180,12 +180,22 @@ jobs:
             third_party/dawn/tools/golang
           key: amelia-toolchains-${{ hashFiles('scripts/fetch-toolchains.sh') }}
 
+      - name: Restore previous shard ${{ matrix.shard }} ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/ccache
+          key: amelia-ccache-s${{ matrix.shard }}-${{ github.run_id }}
+          restore-keys: |
+            amelia-ccache-s${{ matrix.shard }}-
+            amelia-ccache-main-
+
       - name: Configure & compile object shard ${{ matrix.shard }}/4
         run: |
           bash scripts/ci-common.sh configure-gn
           bash scripts/ci-common.sh build-obj-shard "${{ matrix.shard }}" 4
 
       - name: Save shard ${{ matrix.shard }} ccache
+        if: success() || failure()
         uses: actions/cache/save@v4
         with:
           path: /tmp/ccache
