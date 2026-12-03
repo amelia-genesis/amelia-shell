@@ -1,3 +1,13 @@
+amelia-shell (0.1.0-4) testing; urgency=medium
+
+  * Provide non-null software RasterInterface and ContextSupport in
+    AmeliaContextFactory and switch GL to kGLImplementationDisabled on software
+    fallback so Exo surface commits and SharedMemory frames work without EGL.
+  * Fix sommelier -X startup in amelia-session by passing a no-op command (-- true)
+    with --no-exit-with-child so Xwayland launches cleanly.
+
+ -- Limorina <limorina@users.noreply.github.com>  Fri, 04 Dec 2026 00:25:00 +0700
+
 amelia-shell (0.1.0-3) testing; urgency=medium
 
   * Fix Exo first-frame SIGABRT by registering base::DummyMemoryConsumerRegistry.

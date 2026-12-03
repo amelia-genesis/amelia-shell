@@ -108,6 +108,8 @@ class AmeliaContextFactory final : public ui::ContextFactory,
   class ChildFrameSink;
   class RootFrameSink;
   class RasterContextProviderImpl;
+  class SoftwareContextSupport;
+  class SoftwareRasterInterface;
 
   void InitSharedMainThreadRasterContext();
   sk_sp<SkImage> ResolveResourceImage(
@@ -216,6 +218,8 @@ class AmeliaContextFactory final : public ui::ContextFactory,
   std::unique_ptr<gpu::TransferBuffer> transfer_buffer_;
   std::unique_ptr<GpuControlImpl> gpu_control_;
   std::unique_ptr<gpu::raster::RasterImplementation> raster_implementation_;
+  std::unique_ptr<SoftwareContextSupport> software_context_support_;
+  std::unique_ptr<SoftwareRasterInterface> software_raster_interface_;
   scoped_refptr<RasterContextProviderImpl> raster_context_provider_;
 
   viz::HostFrameSinkManager host_frame_sink_manager_;

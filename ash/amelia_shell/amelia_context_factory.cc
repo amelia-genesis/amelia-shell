@@ -5,12 +5,15 @@
 #include "ash/amelia_shell/amelia_context_factory.h"
 
 #include <GLES2/gl2.h>
+#include <GLES2/gl2extchromium.h>
 
 #include <algorithm>
 #include <utility>
 #include <vector>
 
 #include "base/command_line.h"
+#include "base/compiler_specific.h"
+#include "base/containers/span.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
@@ -40,14 +43,17 @@
 #include "components/viz/common/resources/returned_resource.h"
 #include "components/viz/common/resources/transferable_resource.h"
 #include "gpu/command_buffer/client/client_shared_image.h"
+#include "gpu/command_buffer/client/context_support.h"
 #include "gpu/command_buffer/client/gpu_control.h"
 #include "gpu/command_buffer/client/raster_cmd_helper.h"
 #include "gpu/command_buffer/client/raster_implementation.h"
+#include "gpu/command_buffer/client/raster_interface.h"
 #include "gpu/command_buffer/client/shared_memory_limits.h"
 #include "gpu/command_buffer/client/transfer_buffer.h"
 #include "gpu/command_buffer/common/capabilities.h"
 #include "gpu/command_buffer/common/context_result.h"
 #include "gpu/command_buffer/common/shared_image_usage.h"
+#include "gpu/command_buffer/common/sync_token.h"
 #include "gpu/command_buffer/service/command_buffer_direct.h"
 #include "gpu/command_buffer/service/display_compositor_memory_and_task_controller_on_gpu.h"
 #include "gpu/command_buffer/service/raster_decoder.h"
@@ -87,6 +93,7 @@
 #include "ui/gfx/swap_result.h"
 #include "ui/gl/gl_context.h"
 #include "ui/gl/gl_display.h"
+#include "ui/gl/gl_implementation.h"
 #include "ui/gl/gl_share_group.h"
 #include "ui/gl/gl_surface.h"
 #include "ui/gl/gl_surface_egl.h"
@@ -240,6 +247,201 @@ class AmeliaContextFactory::RasterContextProviderImpl final
   gpu::Capabilities capabilities_;
   viz::ContextCacheController cache_controller_;
   base::ObserverList<viz::ContextLostObserver>::Unchecked observers_;
+};
+
+class AmeliaContextFactory::SoftwareContextSupport final
+    : public gpu::ContextSupport {
+ public:
+  void FlushPendingWork() override {}
+  void SignalSyncToken(const gpu::SyncToken& sync_token,
+                       base::OnceClosure callback) override {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, std::move(callback));
+  }
+  bool IsSyncTokenSignaled(const gpu::SyncToken& sync_token) override {
+    return true;
+  }
+  gpu::SyncPointClientId GetSyncPointClientId() const override {
+    return gpu::SyncPointClientId();
+  }
+  void SignalQuery(uint32_t query, base::OnceClosure callback) override {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, std::move(callback));
+  }
+  void GetGpuFence(
+      uint32_t gpu_fence_id,
+      base::OnceCallback<void(std::unique_ptr<gfx::GpuFence>)> callback)
+      override {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(std::move(callback), nullptr));
+  }
+  void SetAggressivelyFreeResources(bool aggressively_free_resources) override {}
+  void SetErrorMessageCallback(
+      base::RepeatingCallback<void(const char*, int32_t)> callback) override {}
+  base::span<uint8_t> MapTransferCacheEntry(uint32_t serialized_size) override {
+    return {};
+  }
+  void UnmapAndCreateTransferCacheEntry(uint32_t type, uint32_t id) override {}
+  bool ThreadsafeLockTransferCacheEntry(uint32_t type, uint32_t id) override {
+    return false;
+  }
+  void UnlockTransferCacheEntries(
+      const std::vector<std::pair<uint32_t, uint32_t>>& entries) override {}
+  void DeleteTransferCacheEntry(uint32_t type, uint32_t id) override {}
+  unsigned int GetTransferBufferFreeSize() const override { return 0; }
+};
+
+class AmeliaContextFactory::SoftwareRasterInterface final
+    : public gpu::raster::RasterInterface {
+ public:
+  explicit SoftwareRasterInterface(gpu::CommandBufferId command_buffer_id)
+      : command_buffer_id_(command_buffer_id) {}
+
+  void GenSyncTokenCHROMIUM(GLbyte* sync_token) override {
+    if (!sync_token) {
+      return;
+    }
+    gpu::SyncToken token(gpu::CommandBufferNamespace::IN_PROCESS,
+                         command_buffer_id_, ++next_fence_sync_);
+    token.SetVerifyFlush();
+    UNSAFE_TODO(base::span(sync_token, sizeof(token))
+                    .copy_from(base::span(token.GetConstData(), sizeof(token))));
+  }
+  void GenUnverifiedSyncTokenCHROMIUM(GLbyte* sync_token) override {
+    GenSyncTokenCHROMIUM(sync_token);
+  }
+  void VerifySyncTokensCHROMIUM(GLbyte** sync_tokens, GLsizei count) override {
+    if (!sync_tokens || count <= 0) {
+      return;
+    }
+    base::span<GLbyte*> tokens =
+        UNSAFE_TODO(base::span(sync_tokens, static_cast<size_t>(count)));
+    for (GLbyte* ptr : tokens) {
+      if (!ptr) {
+        continue;
+      }
+      gpu::SyncToken token;
+      UNSAFE_TODO(base::span(token.GetData(), sizeof(token))
+                      .copy_from(base::span(ptr, sizeof(token))));
+      token.SetVerifyFlush();
+      UNSAFE_TODO(base::span(ptr, sizeof(token))
+                      .copy_from(base::span(token.GetConstData(),
+                                            sizeof(token))));
+    }
+  }
+  void WaitSyncTokenCHROMIUM(const GLbyte* sync_token) override {}
+  void ShallowFlushCHROMIUM() override {}
+
+  const gpu::Capabilities& GetCapabilities() const override {
+    return capabilities_;
+  }
+  void CopySharedImage(const gpu::Mailbox& source_mailbox,
+                       const gpu::Mailbox& dest_mailbox,
+                       GLint xoffset,
+                       GLint yoffset,
+                       GLint x,
+                       GLint y,
+                       GLsizei width,
+                       GLsizei height) override {}
+  void CopySharedImage(const gpu::Mailbox& source_mailbox,
+                       const gpu::Mailbox& dest_mailbox,
+                       const gfx::Rect& source_rect,
+                       const gfx::Rect& dest_rect) override {}
+  void WritePixels(const gpu::Mailbox& dest_mailbox,
+                   int dst_x_offset,
+                   int dst_y_offset,
+                   const SkPixmap& src_sk_pixmap) override {}
+  void WritePixelsYUV(const gpu::Mailbox& dest_mailbox,
+                      const SkYUVAPixmaps& src_yuv_pixmap) override {}
+  void BeginRasterCHROMIUM(SkColor4f sk_color_4f,
+                           GLboolean needs_clear,
+                           GLuint msaa_sample_count,
+                           gpu::raster::MsaaMode msaa_mode,
+                           GLboolean can_use_lcd_text,
+                           const gfx::ColorSpace& color_space,
+                           float hdr_headroom,
+                           const GLbyte* mailbox) override {}
+  void RasterCHROMIUM(
+      const cc::DisplayItemList* list,
+      cc::ImageProvider* provider,
+      const gfx::Size& content_size,
+      const gfx::Rect& full_raster_rect,
+      const gfx::Rect& playback_rect,
+      const gfx::Vector2dF& post_translate,
+      const gfx::Vector2dF& post_scale,
+      bool requires_clear,
+      const cc::RasterInducingValues* raster_inducing_values,
+      size_t* max_op_size_hint,
+      base::RepeatingCallback<void(SkCanvas*, uint32_t)> custom_raster_callback)
+      override {}
+  void ReadbackARGBPixelsAsync(
+      const gpu::Mailbox& source_mailbox,
+      GrSurfaceOrigin source_origin,
+      const gfx::Size& source_size,
+      const gfx::Point& source_starting_point,
+      const SkPixmap& dst_pixmap,
+      base::OnceCallback<void(bool)> readback_done) override {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(std::move(readback_done), false));
+  }
+  void ReadbackYUVPixelsAsync(
+      const gpu::Mailbox& source_mailbox,
+      const gfx::Rect& source_rect,
+      bool vertically_flip_texture,
+      const SkYUVAPixmaps& dst_pixmaps,
+      sk_sp<SkColorSpace> dst_color_space,
+      base::OnceCallback<void()> release_mailbox,
+      base::OnceCallback<void(bool)> readback_done) override {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, std::move(release_mailbox));
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(std::move(readback_done), false));
+  }
+  bool ReadbackImagePixels(const gpu::Mailbox& source_mailbox,
+                           const gfx::Size& source_size,
+                           int src_x,
+                           int src_y,
+                           int plane_index,
+                           const SkPixmap& dst_pixmap) override {
+    return false;
+  }
+
+  void Finish() override {}
+  void Flush() override {}
+  GLenum GetError() override { return GL_NO_ERROR; }
+  void OrderingBarrierCHROMIUM() override {}
+  void GenQueriesEXT(GLsizei n, GLuint* queries) override {
+    if (!queries || n <= 0) {
+      return;
+    }
+    base::span<GLuint> out =
+        UNSAFE_TODO(base::span(queries, static_cast<size_t>(n)));
+    for (GLuint& q : out) {
+      q = ++next_query_id_;
+    }
+  }
+  void DeleteQueriesEXT(GLsizei n, const GLuint* queries) override {}
+  void BeginQueryEXT(GLenum target, GLuint id) override {}
+  void EndQueryEXT(GLenum target) override {}
+  void GetQueryObjectuivEXT(GLuint id, GLenum pname, GLuint* params) override {
+    if (params) {
+      *params = 1;
+    }
+  }
+  void LoseContextCHROMIUM(GLenum current, GLenum other) override {}
+  GLenum GetGraphicsResetStatusKHR() override { return GL_NO_ERROR; }
+  void EndRasterCHROMIUM() override {}
+  void FlushTileRasterGraphiteCommandsCHROMIUM() override {}
+  void TraceBeginCHROMIUM(const char* category_name,
+                          const char* trace_name) override {}
+  void TraceEndCHROMIUM() override {}
+  void SetActiveURLCHROMIUM(const char* url) override {}
+
+ private:
+  gpu::CommandBufferId command_buffer_id_;
+  gpu::Capabilities capabilities_;
+  uint64_t next_fence_sync_ = 0;
+  GLuint next_query_id_ = 0;
 };
 
 class AmeliaContextFactory::ChildFrameSink final
@@ -573,6 +775,12 @@ void AmeliaContextFactory::InitSharedMainThreadRasterContext() {
     }
   }
 
+  if (!shared_context_state_) {
+    // Allow SharedImageFactory to construct SharedMemory backings when GL
+    // initialization failed (e.g. headless or non-EGL sessions).
+    gl::SetGLImplementation(gl::kGLImplementationDisabled);
+  }
+
   auto sequence = std::make_unique<gpu::SchedulerSequence>(
       scheduler_.get(), task_runner, /*target_thread_is_always_available=*/true);
   shared_image_interface_ = gpu::SharedImageInterfaceInProcess::Create(
@@ -626,11 +834,15 @@ void AmeliaContextFactory::InitSharedMainThreadRasterContext() {
     command_buffer_.reset();
   }
 
-  // Software-only fallback when headless/X11 lacks EGL.
+  // Software-only fallback when headless/X11 lacks EGL. Keep RasterInterface
+  // and ContextSupport non-null so Exo SurfaceTreeHost and Buffer never dereference null.
+  software_context_support_ = std::make_unique<SoftwareContextSupport>();
+  software_raster_interface_ = std::make_unique<SoftwareRasterInterface>(
+      gpu::DisplayCompositorMemoryAndTaskControllerOnGpu::NextCommandBufferId());
   raster_context_provider_ = base::MakeRefCounted<RasterContextProviderImpl>(
-      shared_image_interface_, /*raster_interface=*/nullptr,
-      /*context_support=*/nullptr, gpu_init_->gpu_feature_info(),
-      gpu::Capabilities());
+      shared_image_interface_, software_raster_interface_.get(),
+      software_context_support_.get(), gpu_init_->gpu_feature_info(),
+      software_raster_interface_->GetCapabilities());
 }
 
 void AmeliaContextFactory::CreateLayerTreeFrameSink(

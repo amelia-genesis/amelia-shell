@@ -128,7 +128,7 @@ if command -v "$SOMMELIER_BIN" >/dev/null 2>&1; then
     if [[ -e /dev/dri/renderD128 ]] && [[ "${AMELIA_XWAYLAND_GLAMOR:-1}" != "0" ]]; then
       XWAYLAND_ARGS+=(--glamor)
     fi
-    "$SOMMELIER_BIN" "${XWAYLAND_ARGS[@]}" &
+    "$SOMMELIER_BIN" "${XWAYLAND_ARGS[@]}" -- true &
     PIDS+=($!)
   fi
 else
