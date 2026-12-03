@@ -33,7 +33,7 @@ install_deps() {
     libdrm-dev libevdev-dev libexpat1-dev libffi-dev libfontconfig1-dev \
     libfreetype-dev libgbm-dev libgl-dev libglib2.0-dev libgtk-3-dev \
     libharfbuzz-dev libinput-dev libkrb5-dev libnspr4-dev libnss3-dev \
-    libpam0g-dev libpango1.0-dev libpci-dev libpipewire-0.3-dev libpulse-dev \
+    libpam0g-dev libpango1.0-dev libpci-dev libpipewire-0.3-dev libpixman-1-dev libpulse-dev \
     libseat-dev libsecret-1-dev libspeechd-dev libsystemd-dev libudev-dev \
     libusb-1.0-0-dev libva-dev libvulkan-dev libwayland-bin libwayland-dev wayland-protocols \
     libx11-dev libx11-xcb-dev libxcb-composite0-dev libxcb-dri3-dev libxcb-shape0-dev \

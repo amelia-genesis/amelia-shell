@@ -71,6 +71,10 @@ class AmeliaCrasAudioClient final : public ash::FakeCrasAudioClient {
   void SetActiveOutputNode(uint64_t node_id) override;
   void SetActiveInputNode(uint64_t node_id) override;
 
+  // Invoked on the UI task runner from PulseState mainloop callbacks.
+  void ApplyPulseSnapshot(PulseSnapshot snapshot);
+  void OnPulseDisconnected();
+
  private:
   struct NodeMeta {
     std::string pa_name;
@@ -81,8 +85,6 @@ class AmeliaCrasAudioClient final : public ash::FakeCrasAudioClient {
   void TryConnectPulse();
   void ShutdownPulse();
   void ScheduleReconnect();
-  void ApplyPulseSnapshot(PulseSnapshot snapshot);
-  void OnPulseDisconnected();
   void PushInitialOutputMute(bool mute_on);
   void PushInitialInputMute(bool mute_on);
 

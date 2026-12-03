@@ -620,7 +620,9 @@ class AmeliaSessionControllerClient final
 
   void RequestLockScreen() override {
     if (std::getenv("XDG_SESSION_ID")) {
-      base::LaunchProcess({"loginctl", "lock-session"}, base::LaunchOptions());
+      base::LaunchProcess(
+          std::vector<std::string>{"loginctl", "lock-session"},
+          base::LaunchOptions());
     }
   }
   void RequestSignOut() override {
