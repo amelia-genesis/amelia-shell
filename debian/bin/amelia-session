@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Ensure every session gets an isolated user D-Bus bus when started from a DM
+# or VT without dbus-run-session already active.
+if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]] && [[ "${1:-}" != "--amelia-dbus-started" ]]; then
+  if command -v dbus-run-session >/dev/null 2>&1; then
+    exec dbus-run-session -- "$0" --amelia-dbus-started "$@"
+  fi
+fi
+if [[ "${1:-}" == "--amelia-dbus-started" ]]; then
+  shift
+fi
+
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP=Ash
+export XDG_SESSION_DESKTOP=amelia-shell
+export MOZ_ENABLE_WAYLAND="${MOZ_ENABLE_WAYLAND:-1}"
+export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland;xcb}"
+export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-wayland,x11}"
+export CLUTTER_BACKEND="${CLUTTER_BACKEND:-wayland}"
+
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export XDG_RUNTIME_DIR="$RUNTIME_DIR"
+mkdir -p "$RUNTIME_DIR"
+chmod 700 "$RUNTIME_DIR" 2>/dev/null || true
+
+# Find free socket/display slots so bare-metal sessions claim wayland-0 / :0
+# while nested test sessions avoid colliding with an outer compositor.
+EXO_SOCKET="${AMELIA_EXO_SOCKET:-exo-wayland-$$}"
+
+pick_wayland_socket() {
+  if [[ -n "${AMELIA_WAYLAND_SOCKET:-}" ]]; then
+    echo "$AMELIA_WAYLAND_SOCKET"
+    return
+  fi
+  local i=0
+  while [[ $i -lt 32 ]]; do
+    if [[ ! -e "$RUNTIME_DIR/wayland-$i" ]] && [[ "wayland-$i" != "$EXO_SOCKET" ]]; then
+      echo "wayland-$i"
+      return
+    fi
+    ((i++))
+  done
+  echo "wayland-10"
+}
+
+pick_x11_display() {
+  if [[ -n "${AMELIA_X_DISPLAY:-}" ]]; then
+    echo "${AMELIA_X_DISPLAY#:}"
+    return
+  fi
+  local i=0
+  while [[ $i -lt 32 ]]; do
+    if [[ ! -e "/tmp/.X11-unix/X$i" ]] && [[ ! -e "/tmp/.X$i-lock" ]]; then
+      echo "$i"
+      return
+    fi
+    ((i++))
+  done
+  echo "10"
+}
+
+APP_WAYLAND="$(pick_wayland_socket)"
+APP_DISPLAY="$(pick_x11_display)"
+
+SOMMELIER_BIN="${AMELIA_SOMMELIER_BIN:-sommelier}"
+SHELL_BIN="${AMELIA_SHELL_BIN:-amelia-shell}"
+PORTAL_ASH_BIN="${AMELIA_PORTAL_BIN:-/usr/libexec/xdg-desktop-portal-ash}"
+
+PIDS=()
+cleanup() {
+  local rc=$?
+  set +e
+  for pid in "${PIDS[@]}"; do
+    if kill -0 "$pid" 2>/dev/null; then
+      kill -TERM "$pid" 2>/dev/null || true
+    fi
+  done
+  wait 2>/dev/null || true
+  rm -f "$RUNTIME_DIR/$EXO_SOCKET" "$RUNTIME_DIR/$EXO_SOCKET.lock" \
+        "$RUNTIME_DIR/$APP_WAYLAND" "$RUNTIME_DIR/$APP_WAYLAND.lock" 2>/dev/null || true
+  exit "$rc"
+}
+trap cleanup EXIT INT TERM HUP
+
+"$SHELL_BIN" \
+  --ash-enable-wayland-server \
+  --wayland-server-socket="$EXO_SOCKET" \
+  "$@" &
+SHELL_PID=$!
+PIDS+=("$SHELL_PID")
+
+for _ in $(seq 1 300); do
+  if [[ -S "$RUNTIME_DIR/$EXO_SOCKET" ]]; then
+    break
+  fi
+  if ! kill -0 "$SHELL_PID" 2>/dev/null; then
+    wait "$SHELL_PID"
+    exit $?
+  fi
+  sleep 0.05
+done
+
+if [[ ! -S "$RUNTIME_DIR/$EXO_SOCKET" ]]; then
+  echo "amelia-session: timed out waiting for Exo Wayland socket $RUNTIME_DIR/$EXO_SOCKET" >&2
+  exit 1
+fi
+
+export WAYLAND_DISPLAY="$APP_WAYLAND"
+export DISPLAY=":$APP_DISPLAY"
+
+if command -v "$SOMMELIER_BIN" >/dev/null 2>&1; then
+  "$SOMMELIER_BIN" \
+    --parent \
+    --noop-driver \
+    --display="$EXO_SOCKET" \
+    --socket="$APP_WAYLAND" &
+  PIDS+=($!)
+
+  for _ in $(seq 1 100); do
+    [[ -S "$RUNTIME_DIR/$APP_WAYLAND" ]] && break
+    sleep 0.05
+  done
+
+  if [[ "${AMELIA_ENABLE_XWAYLAND:-1}" != "0" ]] && command -v Xwayland >/dev/null 2>&1; then
+    XWAYLAND_ARGS=(-X --noop-driver "--display=$EXO_SOCKET" "--x-display=$APP_DISPLAY" --no-exit-with-child --enable-xshape)
+    if [[ -e /dev/dri/renderD128 ]] && [[ "${AMELIA_XWAYLAND_GLAMOR:-1}" != "0" ]]; then
+      XWAYLAND_ARGS+=(--glamor)
+    fi
+    "$SOMMELIER_BIN" "${XWAYLAND_ARGS[@]}" &
+    PIDS+=($!)
+  fi
+else
+  export WAYLAND_DISPLAY="$EXO_SOCKET"
+fi
+
+if command -v dbus-update-activation-environment >/dev/null 2>&1 && [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
+  dbus-update-activation-environment --systemd \
+    DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP \
+    MOZ_ENABLE_WAYLAND QT_QPA_PLATFORM SDL_VIDEODRIVER CLUTTER_BACKEND 2>/dev/null || \
+  dbus-update-activation-environment \
+    DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP \
+    MOZ_ENABLE_WAYLAND QT_QPA_PLATFORM SDL_VIDEODRIVER CLUTTER_BACKEND 2>/dev/null || true
+fi
+
+if [[ "${AMELIA_START_PORTALS:-1}" != "0" ]] && [[ -x "$PORTAL_ASH_BIN" ]] && [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
+  if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+    systemctl --user restart xdg-desktop-portal-ash.service xdg-desktop-portal.service 2>/dev/null || true
+  fi
+fi
+
+if [[ -n "${AMELIA_SESSION_EXEC:-}" ]]; then
+  bash -lc "$AMELIA_SESSION_EXEC"
+  rc=$?
+  exit "$rc"
+fi
+
+wait "$SHELL_PID"

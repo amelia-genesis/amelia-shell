@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Amelia Shell
+Comment=Standalone ChromiumOS Ash + Exo Wayland desktop session
+Exec=/usr/bin/amelia-session
+Type=Application
+DesktopNames=Ash

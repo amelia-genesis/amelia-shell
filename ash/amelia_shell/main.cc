@@ -9,7 +9,9 @@
 #include <utility>
 #include <vector>
 
+#include "ash/amelia_shell/amelia_audio_client.h"
 #include "ash/amelia_shell/amelia_context_factory.h"
+#include "ash/amelia_shell/amelia_power_client.h"
 #include "ash/amelia_shell/amelia_shell_delegate.h"
 #include "ash/constants/ash_paths.h"
 #include "ash/host/ash_window_tree_host.h"
@@ -44,6 +46,8 @@
 #include "base/logging/logging_settings.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/memory_coordinator/dummy_memory_consumer_registry.h"
+#include "base/memory_coordinator/memory_consumer_registry.h"
 #include "base/message_loop/message_pump_type.h"
 #include "base/observer_list.h"
 #include "base/path_service.h"
@@ -614,7 +618,11 @@ class AmeliaSessionControllerClient final
     }
   }
 
-  void RequestLockScreen() override {}
+  void RequestLockScreen() override {
+    if (std::getenv("XDG_SESSION_ID")) {
+      base::LaunchProcess({"loginctl", "lock-session"}, base::LaunchOptions());
+    }
+  }
   void RequestSignOut() override {
     if (quit_closure_) {
       std::move(quit_closure_).Run();
@@ -718,6 +726,8 @@ gfx::ImageSkia CreateFallbackWallpaperImage() {
 }  // namespace
 
 int main(int argc, char** argv) {
+  base::ScopedMemoryConsumerRegistry<base::DummyMemoryConsumerRegistry>
+      memory_consumer_registry;
   base::AtExitManager exit_manager;
   base::CommandLine::Init(argc, argv);
   base::CommandLine* cmd = base::CommandLine::ForCurrentProcess();
@@ -731,6 +741,7 @@ int main(int argc, char** argv) {
   base::FeatureList::InitInstance(
       cmd->GetSwitchValueASCII("enable-features"),
       cmd->GetSwitchValueASCII("disable-features"));
+  memory_consumer_registry.Get().OnFeatureListInitialized();
 
   mojo::core::InitFeatures();
   mojo::core::Init();
@@ -763,6 +774,10 @@ int main(int argc, char** argv) {
   CHECK(base::PathService::Get(base::DIR_EXE, &exe_dir));
   base::FilePath pak_path = exe_dir.Append("amelia_shell_100_percent.pak");
   ui::ResourceBundle::InitSharedInstanceWithPakPath(pak_path);
+
+  if (!cmd->HasSwitch("form-factor")) {
+    cmd->AppendSwitchASCII("form-factor", "CHROMEBOOK");
+  }
 
   if (!cmd->HasSwitch("ozone-platform")) {
     const char* wayland_env = std::getenv("WAYLAND_DISPLAY");
@@ -810,9 +825,15 @@ int main(int argc, char** argv) {
   user_manager->Initialize();
   session_manager->OnUserManagerCreated(user_manager.get());
 
+  const bool use_fake_dbus = cmd->HasSwitch("amelia-fake-dbus");
+
   ash::SystemLocationProvider::Initialize(
       std::make_unique<AmeliaLocationProvider>());
-  ash::CrasAudioClient::InitializeFake();
+  if (use_fake_dbus) {
+    ash::CrasAudioClient::InitializeFake();
+  } else {
+    new ash::amelia::AmeliaCrasAudioClient();
+  }
   ash::CrasAudioHandler::Initialize(
       mojo::NullRemote(), base::MakeRefCounted<ash::AudioDevicesPrefHandlerStub>());
   ash::input_method::InputMethodManager::Initialize(
@@ -825,7 +846,11 @@ int main(int argc, char** argv) {
     bluez::BluezDBusManager::InitializeFake();
   }
   ash::RgbkbdClient::InitializeFake();
-  chromeos::PowerManagerClient::InitializeFake();
+  if (use_fake_dbus) {
+    chromeos::PowerManagerClient::InitializeFake();
+  } else {
+    new ash::amelia::AmeliaPowerManagerClient();
+  }
   chromeos::PowerPolicyController::Initialize(
       chromeos::PowerManagerClient::Get());
   ash::TypecdClient::InitializeFake();

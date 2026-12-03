@@ -6,6 +6,7 @@ Standards-Version: 4.7.0
 Build-Depends:
  debhelper-compat (= 13),
  ccache,
+ meson,
  ninja-build,
  pkgconf,
  python3,
@@ -49,12 +50,16 @@ Build-Depends:
  libusb-1.0-0-dev,
  libva-dev,
  libvulkan-dev,
+ libwayland-bin,
  libwayland-dev,
  wayland-protocols,
  libx11-dev,
  libx11-xcb-dev,
+ libxcb-composite0-dev,
  libxcb-dri3-dev,
- libxcb1-dev,
+ libxcb-shape0-dev,
+ libxcb-xfixes0-dev,
+ libxkbcommon-dev,
  libxcomposite-dev,
  libxcursor-dev,
  libxdamage-dev,
@@ -71,7 +76,21 @@ Build-Depends:
 
 Package: amelia-shell
 Architecture: amd64
-Depends: ${shlibs:Depends}, ${misc:Depends}, libseat1, libffi8, seatd | systemd
+Depends:
+ ${shlibs:Depends},
+ ${misc:Depends},
+ dbus-user-session,
+ libffi8,
+ libpulse0,
+ libseat1,
+ seatd | systemd,
+ xdg-desktop-portal,
+ xdg-desktop-portal-gtk,
+ xwayland
+Recommends:
+ pipewire-pulse,
+ upower,
+ wireplumber
 Description: Standalone ChromiumOS Ash + Exo Wayland shell for Amelia Linux
  Extracted and decoupled from ChromiumOS Ash and Exo without the Chromium
  browser UI, Content layer, or Blink HTML/DOM renderer.

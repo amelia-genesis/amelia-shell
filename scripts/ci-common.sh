@@ -26,7 +26,7 @@ install_deps() {
   sudo apt-get update
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     ca-certificates curl xz-utils unzip rsync \
-    ccache ninja-build debhelper dpkg-dev fakeroot pkgconf \
+    ccache meson ninja-build debhelper dpkg-dev fakeroot pkgconf \
     python3 python3-jinja2 default-jre-headless \
     libasound2-dev libatk-bridge2.0-dev libatk1.0-dev libatspi2.0-dev \
     libcairo2-dev libcap-dev libcups2-dev libcurl4-openssl-dev libdbus-1-dev \
@@ -35,8 +35,9 @@ install_deps() {
     libharfbuzz-dev libinput-dev libkrb5-dev libnspr4-dev libnss3-dev \
     libpam0g-dev libpango1.0-dev libpci-dev libpipewire-0.3-dev libpulse-dev \
     libseat-dev libsecret-1-dev libspeechd-dev libsystemd-dev libudev-dev \
-    libusb-1.0-0-dev libva-dev libvulkan-dev libwayland-dev wayland-protocols \
-    libx11-dev libx11-xcb-dev libxcb-dri3-dev libxcb1-dev libxcomposite-dev \
+    libusb-1.0-0-dev libva-dev libvulkan-dev libwayland-bin libwayland-dev wayland-protocols \
+    libx11-dev libx11-xcb-dev libxcb-composite0-dev libxcb-dri3-dev libxcb-shape0-dev \
+    libxcb-xfixes0-dev libxcb1-dev libxcomposite-dev \
     libxcursor-dev libxdamage-dev libxext-dev libxfixes-dev libxi-dev \
     libxkbcommon-dev libxrandr-dev libxrender-dev libxshmfence-dev libxss-dev \
     libxtst-dev zlib1g-dev
@@ -95,8 +96,31 @@ PY
   fi
 }
 
+build_helpers() {
+  local helpers_out="$OUT_DIR/helpers"
+  mkdir -p "$helpers_out"
+
+  local sommelier_build="$OUT_DIR/sommelier-build"
+  if [[ ! -f "$sommelier_build/build.ninja" ]]; then
+    meson setup "$sommelier_build" third_party/sommelier \
+      --prefix=/usr \
+      -Dxwayland_path=/usr/bin/Xwayland \
+      -Dxwayland_gl_driver_path=/usr/lib/x86_64-linux-gnu/dri \
+      -Dwith_tests=false
+  fi
+  ninja -C "$sommelier_build" -j"$(nproc)" sommelier
+  install -m 0755 "$sommelier_build/sommelier" "$helpers_out/sommelier"
+
+  local portal_build="$OUT_DIR/portal-build"
+  rm -rf "$portal_build"
+  cp -a third_party/xdg-desktop-portal-ash "$portal_build"
+  make -j"$(nproc)" -C "$portal_build"
+  install -m 0755 "$portal_build/xdg-desktop-portal-ash" "$helpers_out/xdg-desktop-portal-ash"
+}
+
 build_final() {
   ninja -C "$OUT_DIR" -j"$(nproc)" default
+  build_helpers
   ccache -s || true
 }
 
@@ -113,10 +137,11 @@ case "$CMD" in
   install-deps) install_deps ;;
   configure-gn) configure_gn ;;
   build-obj-shard) build_obj_shard "${2:-}" "${3:-}" "${4:-}" ;;
+  build-helpers) build_helpers ;;
   build-final) build_final ;;
   package-deb) package_deb ;;
   *)
-    echo "Usage: $0 {free-disk|install-deps|configure-gn|build-obj-shard|build-final|package-deb}" >&2
+    echo "Usage: $0 {free-disk|install-deps|configure-gn|build-obj-shard|build-helpers|build-final|package-deb}" >&2
     exit 1
     ;;
 esac

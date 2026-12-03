@@ -8,3 +8,13 @@ Copyright: 2015-2026 The Chromium Authors & The ChromiumOS Authors
 License: BSD-3-Clause
  On Debian systems, see /usr/share/common-licenses/BSD, or LICENSE and
  LICENSE.chromium at the root of this repository.
+
+Files: third_party/sommelier/*
+Copyright: 2017-2026 The ChromiumOS Authors
+License: BSD-3-Clause
+ See third_party/sommelier/LICENSE or /usr/share/common-licenses/BSD.
+
+Files: third_party/xdg-desktop-portal-ash/*
+Copyright: 2026 neo-lacros Contributors
+License: MIT
+ See third_party/xdg-desktop-portal-ash/LICENSE or /usr/share/common-licenses/MIT.

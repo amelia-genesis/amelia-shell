@@ -216,24 +216,42 @@ std::string GetTimezoneIDAsString() {
   // incorrect states of the timezone symlink on startup. Thus errors occuring
   // here should be rather contrived.
 
-  // Look at kTimezoneSymlink, see which timezone we are symlinked to.
+  // Look at kTimezoneSymlink first, falling back to standard Linux /etc/localtime
+  // and /etc/timezone when running outside ChromeOS.
   char buf[256];
-  const ssize_t len = readlink(kTimezoneSymlink, buf, sizeof(buf) - 1);
-  if (len == -1) {
-    LOG(ERROR) << "GetTimezoneID: Cannot read timezone symlink "
-               << kTimezoneSymlink;
-    return std::string();
-  }
-
-  std::string_view timezone(buf, len);
-  // Remove kTimezoneFilesDir from the beginning.
-  auto remainder = base::RemovePrefix(timezone, kTimezoneFilesDir);
-  if (!remainder) {
+  ssize_t len = readlink(kTimezoneSymlink, buf, sizeof(buf) - 1);
+  if (len != -1) {
+    std::string_view timezone(buf, len);
+    if (auto remainder = base::RemovePrefix(timezone, kTimezoneFilesDir)) {
+      return std::string(*remainder);
+    }
     LOG(ERROR) << "GetTimezoneID: Timezone symlink is wrong " << timezone;
     return std::string();
   }
 
-  return std::string(*remainder);
+  len = readlink("/etc/localtime", buf, sizeof(buf) - 1);
+  if (len != -1) {
+    std::string_view timezone(buf, len);
+    constexpr std::string_view kZoneinfoMarker = "zoneinfo/";
+    const size_t pos = timezone.rfind(kZoneinfoMarker);
+    if (pos != std::string_view::npos) {
+      return std::string(timezone.substr(pos + kZoneinfoMarker.size()));
+    }
+  }
+
+  std::string tz_file_contents;
+  if (base::ReadFileToString(base::FilePath("/etc/timezone"),
+                             &tz_file_contents)) {
+    std::string trimmed;
+    base::TrimWhitespaceASCII(tz_file_contents, base::TRIM_ALL, &trimmed);
+    if (!trimmed.empty()) {
+      return trimmed;
+    }
+  }
+
+  LOG(ERROR) << "GetTimezoneID: Cannot read timezone symlink "
+             << kTimezoneSymlink;
+  return std::string();
 }
 
 void SetTimezoneIDFromString(const std::string& id) {

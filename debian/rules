@@ -16,13 +16,27 @@ endif
 override_dh_auto_build:
 ifneq ($(SKIP_BUILD),1)
 	ninja -j$(JOBS) -C $(OUT_DIR) default
+	OUT_DIR=$(OUT_DIR) bash scripts/ci-common.sh build-helpers
 endif
 
 override_dh_auto_install:
 	install -d debian/amelia-shell/usr/lib/amelia-shell \
-	           debian/amelia-shell/usr/bin
+	           debian/amelia-shell/usr/bin \
+	           debian/amelia-shell/usr/libexec \
+	           debian/amelia-shell/usr/lib/systemd/user \
+	           debian/amelia-shell/usr/share/dbus-1/services \
+	           debian/amelia-shell/usr/share/wayland-sessions \
+	           debian/amelia-shell/usr/share/xdg-desktop-portal/portals
 	install -m 0755 $(OUT_DIR)/amelia-shell debian/amelia-shell/usr/lib/amelia-shell/amelia-shell
 	ln -s ../lib/amelia-shell/amelia-shell debian/amelia-shell/usr/bin/amelia-shell
+	install -m 0755 debian/bin/amelia-session debian/amelia-shell/usr/bin/amelia-session
+	install -m 0644 debian/amelia-shell.desktop debian/amelia-shell/usr/share/wayland-sessions/amelia-shell.desktop
+	install -m 0755 $(OUT_DIR)/helpers/sommelier debian/amelia-shell/usr/bin/sommelier
+	install -m 0755 $(OUT_DIR)/helpers/xdg-desktop-portal-ash debian/amelia-shell/usr/libexec/xdg-desktop-portal-ash
+	install -m 0644 third_party/xdg-desktop-portal-ash/ash.portal debian/amelia-shell/usr/share/xdg-desktop-portal/portals/ash.portal
+	install -m 0644 third_party/xdg-desktop-portal-ash/ash-portals.conf debian/amelia-shell/usr/share/xdg-desktop-portal/ash-portals.conf
+	install -m 0644 third_party/xdg-desktop-portal-ash/xdg-desktop-portal-ash.service debian/amelia-shell/usr/lib/systemd/user/xdg-desktop-portal-ash.service
+	install -m 0644 third_party/xdg-desktop-portal-ash/org.freedesktop.impl.portal.desktop.ash.service debian/amelia-shell/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.ash.service
 	find $(OUT_DIR) -maxdepth 1 \( -name '*.so' -o -name '*.so.*' \) ! -name '*.TOC' ! -name '*.unstripped' \
 	  -exec cp -a --no-preserve=ownership -t debian/amelia-shell/usr/lib/amelia-shell {} +
 	find $(OUT_DIR) -maxdepth 1 \( -name 'icudtl.dat' -o -name '*.pak' -o -name 'vk_swiftshader_icd.json' \) \

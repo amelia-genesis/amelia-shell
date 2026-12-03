@@ -2,11 +2,16 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+import("//build/config/linux/pkg_config.gni")
 import("//build/config/ozone.gni")
 import("//build/config/ui.gni")
 import("//tools/grit/repack.gni")
 
 assert(is_chromeos)
+
+pkg_config("amelia_libpulse") {
+  packages = [ "libpulse" ]
+}
 
 # Repack only the UI, string, icon, keyboard, and ChromeOS resources present in
 # the standalone tree (no //third_party/blink or //ui/webui/resources deps).
@@ -56,8 +61,12 @@ executable("amelia_shell") {
   output_name = "amelia-shell"
 
   sources = [
+    "amelia_audio_client.cc",
+    "amelia_audio_client.h",
     "amelia_context_factory.cc",
     "amelia_context_factory.h",
+    "amelia_power_client.cc",
+    "amelia_power_client.h",
     "amelia_shell_delegate.cc",
     "amelia_shell_delegate.h",
     "main.cc",
@@ -97,6 +106,7 @@ executable("amelia_shell") {
     "//components/version_info",
     "//components/viz/common",
     "//components/viz/host",
+    "//dbus",
     "//device/bluetooth",
     "//gpu/command_buffer/client",
     "//gpu/command_buffer/client:gles2_implementation",
@@ -128,6 +138,8 @@ executable("amelia_shell") {
     "//ui/wm",
     "//url",
   ]
+
+  configs += [ ":amelia_libpulse" ]
 
   if (ozone_platform_x11) {
     defines = [ "AMELIA_OZONE_X11=1" ]
