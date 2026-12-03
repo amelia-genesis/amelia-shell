@@ -73,6 +73,7 @@
 #include "chromeos/dbus/power/power_manager_client.h"
 #include "chromeos/dbus/power/power_policy_controller.h"
 #include "components/account_id/account_id.h"
+#include "components/exo/data_exchange_delegate.h"
 #include "components/exo/display.h"
 #include "components/exo/security_delegate.h"
 #include "components/exo/wayland/server.h"
@@ -100,6 +101,7 @@
 #include "ui/aura/window_delegate.h"
 #include "ui/aura/window_tree_host.h"
 #include "ui/base/cursor/cursor.h"
+#include "ui/base/data_transfer_policy/data_transfer_endpoint.h"
 #include "ui/base/hit_test.h"
 #include "ui/base/ime/ash/component_extension_ime_manager.h"
 #include "ui/base/ime/ash/fake_input_method_delegate.h"
@@ -686,6 +688,25 @@ class AmeliaSecurityDelegate final : public exo::SecurityDelegate {
   }
 };
 
+class AmeliaDataExchangeDelegate final : public exo::DataExchangeDelegate {
+ public:
+  ui::EndpointType GetDataTransferEndpointType(
+      aura::Window* window) const override {
+    return ui::EndpointType::kDefault;
+  }
+  std::string GetMimeTypeForUriList(ui::EndpointType target) const override {
+    return "text/uri-list";
+  }
+  bool HasUrlsInPickle(const base::Pickle& pickle) const override {
+    return false;
+  }
+  std::vector<ui::FileInfo> ParseFileSystemSources(
+      const ui::DataTransferEndpoint* source,
+      const base::Pickle& pickle) const override {
+    return {};
+  }
+};
+
 class AmeliaAmbientClient final : public ash::AmbientClient {
  public:
   bool IsAmbientModeAllowed() override { return false; }
@@ -935,7 +956,8 @@ int main(int argc, char** argv) {
   }
 
   auto wm_helper = std::make_unique<exo::WMHelper>();
-  auto exo_display = std::make_unique<exo::Display>();
+  auto exo_display = std::make_unique<exo::Display>(
+      std::make_unique<AmeliaDataExchangeDelegate>());
   auto wayland_server = exo::wayland::Server::Create(
       exo_display.get(), std::make_unique<AmeliaSecurityDelegate>());
   if (wayland_server) {

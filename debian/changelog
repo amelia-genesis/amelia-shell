@@ -1,3 +1,10 @@
+amelia-shell (0.1.0-5) testing; urgency=medium
+
+  * Pass AmeliaDataExchangeDelegate to exo::Display so Wayland window focus
+    and clipboard selection updates in Exo have a non-null delegate.
+
+ -- Limorina <limorina@users.noreply.github.com>  Fri, 04 Dec 2026 02:56:00 +0700
+
 amelia-shell (0.1.0-4) testing; urgency=medium
 
   * Provide non-null software RasterInterface and ContextSupport in
