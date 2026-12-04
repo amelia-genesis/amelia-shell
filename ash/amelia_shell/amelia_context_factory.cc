@@ -1146,7 +1146,7 @@ sk_sp<SkImage> AmeliaContextFactory::ResolveResourceImage(
   if (fail_logs++ < 10) {
     LOG(WARNING) << "ResolveResourceImage failed size="
                  << resource.GetSize().ToString()
-                 << " format=" << resource.format.ToString();
+                 << " format=" << resource.GetFormat().ToString();
   }
   return nullptr;
 }
