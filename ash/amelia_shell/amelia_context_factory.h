@@ -114,8 +114,8 @@ class AmeliaContextFactory final : public ui::ContextFactory,
   class SyncTaskSequence;
 
   void InitSharedMainThreadRasterContext();
-  sk_sp<SkImage> ResolveResourceImage(
-      const viz::TransferableResource& resource);
+  sk_sp<SkImage> ResolveResourceImage(const viz::TransferableResource& resource,
+                                      bool force_opaque = false);
   void RenderPassToCanvas(
       const viz::CompositorFrame& frame,
       const viz::CompositorRenderPass& pass,

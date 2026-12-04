@@ -31,6 +31,7 @@
 #include "components/viz/common/frame_sinks/begin_frame_source.h"
 #include "components/viz/common/frame_sinks/delay_based_time_source.h"
 #include "components/viz/common/frame_timing_details.h"
+#include "components/viz/common/frame_timing_details_map.h"
 #include "components/viz/common/gpu/context_cache_controller.h"
 #include "components/viz/common/gpu/context_lost_observer.h"
 #include "components/viz/common/gpu/raster_context_provider.h"
@@ -618,6 +619,8 @@ class AmeliaContextFactory::ChildFrameSink final
   void SetParams(viz::mojom::CompositorFrameSinkParamsPtr params) override {
     if (params) {
       wants_animate_only_ = params->wants_animate_only_begin_frames;
+      auto_needs_begin_frame_ = params->auto_needs_begin_frame;
+      no_compositor_frame_acks_ = params->no_compositor_frame_acks;
     }
   }
 
@@ -641,12 +644,44 @@ class AmeliaContextFactory::ChildFrameSink final
       viz::CompositorFrame frame,
       std::optional<viz::HitTestRegionList> hit_test_region_list,
       uint64_t submit_time) override {
-    auto returned =
+    if (auto_needs_begin_frame_ && !observing_begin_frame_) {
+      SetNeedsBeginFrame(true);
+    }
+    owner_->FlushGpuWork();
+
+    auto next_resources =
         viz::TransferableResource::ReturnResources(frame.resource_list);
+    std::vector<viz::ReturnedResource> superseded;
+    for (auto& old_res : in_flight_resources_) {
+      const bool reused = std::any_of(
+          frame.resource_list.begin(), frame.resource_list.end(),
+          [id = old_res.id](const viz::TransferableResource& cur) {
+            return cur.id == id;
+          });
+      if (!reused) {
+        superseded.push_back(std::move(old_res));
+      }
+    }
+    in_flight_resources_ = std::move(next_resources);
+
+    uint32_t token = frame.metadata.frame_token;
     owner_->StoreChildSurfaceFrame(
         viz::SurfaceId(frame_sink_id_, local_surface_id), std::move(frame));
+    if (token) {
+      viz::FrameTimingDetails details;
+      details.received_compositor_frame_timestamp = base::TimeTicks::Now();
+      details.presentation_feedback = gfx::PresentationFeedback(
+          details.received_compositor_frame_timestamp,
+          viz::BeginFrameArgs::DefaultInterval(), 0);
+      pending_timing_details_[token] = details;
+    }
     if (client_.is_bound()) {
-      client_->DidReceiveCompositorFrameAck(std::move(returned));
+      if (!superseded.empty()) {
+        client_->ReclaimResources(std::move(superseded));
+      }
+      if (!no_compositor_frame_acks_) {
+        client_->DidReceiveCompositorFrameAck({});
+      }
     }
   }
 
@@ -659,7 +694,9 @@ class AmeliaContextFactory::ChildFrameSink final
   // viz::BeginFrameObserverBase:
   bool OnBeginFrameDerivedImpl(const viz::BeginFrameArgs& args) override {
     if (client_.is_bound()) {
-      client_->OnBeginFrame(args, {}, {});
+      viz::FrameTimingDetailsMap timing;
+      timing.swap(pending_timing_details_);
+      client_->OnBeginFrame(args, std::move(timing), {});
     }
     return true;
   }
@@ -675,6 +712,10 @@ class AmeliaContextFactory::ChildFrameSink final
   mojo::Remote<viz::mojom::CompositorFrameSinkClient> client_;
   bool observing_begin_frame_ = false;
   bool wants_animate_only_ = false;
+  bool auto_needs_begin_frame_ = false;
+  bool no_compositor_frame_acks_ = false;
+  std::vector<viz::ReturnedResource> in_flight_resources_;
+  viz::FrameTimingDetailsMap pending_timing_details_;
 };
 
 #if defined(AMELIA_OZONE_X11)
@@ -1068,14 +1109,23 @@ void AmeliaContextFactory::ScheduleRootRedraws() {
 }
 
 sk_sp<SkImage> AmeliaContextFactory::ResolveResourceImage(
-    const viz::TransferableResource& resource) {
+    const viz::TransferableResource& resource,
+    bool force_opaque) {
   if (resource.is_empty()) {
     return nullptr;
   }
+  auto maybe_opaque = [force_opaque](const SkPixmap& pm) -> sk_sp<SkImage> {
+    if (force_opaque && pm.alphaType() != kOpaque_SkAlphaType) {
+      SkPixmap opaque_pm(pm.info().makeAlphaType(kOpaque_SkAlphaType),
+                         pm.addr(), pm.rowBytes());
+      return SkImages::RasterFromPixmapCopy(opaque_pm);
+    }
+    return SkImages::RasterFromPixmapCopy(pm);
+  };
   const gpu::Mailbox& mailbox = resource.mailbox();
   if (auto rep = shared_image_manager_.ProduceMemory(mailbox, &memory_tracker_)) {
     if (auto access = rep->BeginScopedReadAccess()) {
-      return SkImages::RasterFromPixmapCopy(access->pixmap());
+      return maybe_opaque(access->pixmap());
     }
   }
   if (raster_implementation_) {
@@ -1085,9 +1135,18 @@ sk_sp<SkImage> AmeliaContextFactory::ResolveResourceImage(
       bmp.allocN32Pixels(sz.width(), sz.height());
       if (raster_implementation_->ReadbackImagePixels(
               mailbox, sz, 0, 0, 0, bmp.pixmap())) {
+        if (force_opaque) {
+          return maybe_opaque(bmp.pixmap());
+        }
         return bmp.asImage();
       }
     }
+  }
+  static int fail_logs = 0;
+  if (fail_logs++ < 10) {
+    LOG(WARNING) << "ResolveResourceImage failed size="
+                 << resource.GetSize().ToString()
+                 << " format=" << resource.format.ToString();
   }
   return nullptr;
 }
@@ -1149,7 +1208,11 @@ void AmeliaContextFactory::RenderPassToCanvas(
     switch (quad->material) {
       case viz::DrawQuad::Material::kSolidColor: {
         const auto* solid = viz::SolidColorDrawQuad::MaterialCast(quad);
-        paint.setColor4f(solid->color);
+        SkColor4f color = solid->color;
+        if (sqs) {
+          color.fA *= std::clamp(sqs->opacity, 0.f, 1.f);
+        }
+        paint.setColor4f(color);
         canvas->drawRect(dst, paint);
         break;
       }
@@ -1170,7 +1233,9 @@ void AmeliaContextFactory::RenderPassToCanvas(
         const auto* tex = viz::TextureDrawQuad::MaterialCast(quad);
         auto res_it = resources.find(tex->resource_id);
         if (res_it != resources.end()) {
-          if (sk_sp<SkImage> img = ResolveResourceImage(*res_it->second)) {
+          const bool force_opaque = tex->force_rgbx || !tex->needs_blending;
+          if (sk_sp<SkImage> img =
+                  ResolveResourceImage(*res_it->second, force_opaque)) {
             gfx::RectF src =
                 tex->GetUnnormalizedTexCoords(res_it->second->GetSize());
             canvas->drawImageRect(img, gfx::RectFToSkRect(src), dst,
@@ -1186,16 +1251,21 @@ void AmeliaContextFactory::RenderPassToCanvas(
         auto rp_it = passes_by_id.find(rp_quad->render_pass_id.value());
         if (rp_it != passes_by_id.end()) {
           const viz::CompositorRenderPass* sub_pass = rp_it->second;
-          SkImageInfo info = SkImageInfo::MakeN32Premul(
-              sub_pass->output_rect.width(), sub_pass->output_rect.height());
-          if (sk_sp<SkSurface> offscreen = SkSurfaces::Raster(info)) {
-            SkCanvas* sub_canvas = offscreen->getCanvas();
-            sub_canvas->translate(-sub_pass->output_rect.x(),
-                                  -sub_pass->output_rect.y());
-            RenderPassToCanvas(frame, *sub_pass, passes_by_id, resources,
-                               sub_canvas, depth + 1);
-            canvas->drawImageRect(offscreen->makeImageSnapshot(), dst,
-                                  SkSamplingOptions(), &paint);
+          if (!sub_pass->output_rect.IsEmpty()) {
+            SkImageInfo info = SkImageInfo::MakeN32Premul(
+                sub_pass->output_rect.width(), sub_pass->output_rect.height());
+            if (sk_sp<SkSurface> offscreen = SkSurfaces::Raster(info)) {
+              SkCanvas* sub_canvas = offscreen->getCanvas();
+              sub_canvas->translate(-sub_pass->output_rect.x(),
+                                    -sub_pass->output_rect.y());
+              RenderPassToCanvas(frame, *sub_pass, passes_by_id, resources,
+                                 sub_canvas, depth + 1);
+              canvas->clipRect(dst);
+              canvas->drawImageRect(
+                  offscreen->makeImageSnapshot(),
+                  gfx::RectToSkRect(sub_pass->output_rect),
+                  SkSamplingOptions(), &paint);
+            }
           }
         }
         break;
@@ -1207,6 +1277,7 @@ void AmeliaContextFactory::RenderPassToCanvas(
         if (child_it != child_surfaces_.end() &&
             !child_it->second.frame.render_pass_list.empty()) {
           const viz::CompositorFrame& child_frame = child_it->second.frame;
+          const auto& child_root_pass = *child_frame.render_pass_list.back();
           std::unordered_map<uint64_t, const viz::CompositorRenderPass*>
               child_passes;
           for (const auto& cp : child_frame.render_pass_list) {
@@ -1217,12 +1288,34 @@ void AmeliaContextFactory::RenderPassToCanvas(
           for (const auto& cr : child_frame.resource_list) {
             child_res[cr.id] = &cr;
           }
+          const bool use_alpha_layer = sqs && sqs->opacity < 1.0f;
+          if (use_alpha_layer) {
+            canvas->saveLayerAlphaf(&dst, std::clamp(sqs->opacity, 0.f, 1.f));
+          }
+          canvas->clipRect(dst);
           canvas->translate(quad->rect.x(), quad->rect.y());
-          RenderPassToCanvas(child_frame,
-                             *child_frame.render_pass_list.back(),
-                             child_passes, child_res, canvas, depth + 1);
+          if (surf_quad->stretch_content_to_fill_bounds &&
+              !child_root_pass.output_rect.IsEmpty() &&
+              !quad->rect.IsEmpty()) {
+            canvas->scale(
+                static_cast<SkScalar>(quad->rect.width()) /
+                    child_root_pass.output_rect.width(),
+                static_cast<SkScalar>(quad->rect.height()) /
+                    child_root_pass.output_rect.height());
+          }
+          canvas->translate(-child_root_pass.output_rect.x(),
+                            -child_root_pass.output_rect.y());
+          RenderPassToCanvas(child_frame, child_root_pass, child_passes,
+                             child_res, canvas, depth + 1);
+          if (use_alpha_layer) {
+            canvas->restore();
+          }
         } else {
-          paint.setColor4f(surf_quad->default_background_color);
+          SkColor4f bg = surf_quad->default_background_color;
+          if (sqs) {
+            bg.fA *= std::clamp(sqs->opacity, 0.f, 1.f);
+          }
+          paint.setColor4f(bg);
           canvas->drawRect(dst, paint);
         }
         break;

@@ -1,3 +1,14 @@
+amelia-shell (0.1.0-7) testing; urgency=medium
+
+  * Support CompositorFrameSink auto_needs_begin_frame in ChildFrameSink and
+    send presentation timing feedback on BeginFrame so Exo SurfaceTreeHost
+    drains frames instead of stalling in cached_frame_.
+  * Hold active child frame resources until superseded by a newer frame and
+    honor TextureDrawQuad force_rgbx / opaque alpha, SurfaceDrawQuad clipping/
+    stretch/opacity, and CompositorRenderPass clipping in RenderPassToCanvas.
+
+ -- Limorina <limorina@users.noreply.github.com>  Fri, 04 Dec 2026 10:18:00 +0700
+
 amelia-shell (0.1.0-6) testing; urgency=medium
 
   * Execute same-thread SharedImageInterfaceInProcess tasks synchronously via
