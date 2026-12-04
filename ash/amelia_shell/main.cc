@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include <cstdlib>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -13,11 +14,14 @@
 #include "ash/amelia_shell/amelia_context_factory.h"
 #include "ash/amelia_shell/amelia_power_client.h"
 #include "ash/amelia_shell/amelia_shell_delegate.h"
+#include "ash/app_list/app_list_controller_impl.h"
 #include "ash/constants/ash_paths.h"
 #include "ash/host/ash_window_tree_host.h"
 #include "ash/keyboard/ui/keyboard_ui.h"
 #include "ash/keyboard/ui/keyboard_ui_factory.h"
 #include "ash/public/cpp/ambient/ambient_client.h"
+#include "ash/public/cpp/app_list/app_list_client.h"
+#include "ash/public/cpp/app_list/app_list_types.h"
 #include "ash/public/cpp/ash_prefs.h"
 #include "ash/public/cpp/new_window_delegate.h"
 #include "ash/public/cpp/session/session_controller.h"
@@ -57,6 +61,7 @@
 #include "base/task/single_thread_task_executor.h"
 #include "base/task/thread_pool/thread_pool_instance.h"
 #include "base/threading/thread.h"
+#include "base/time/time.h"
 #include "chromeos/ash/components/audio/audio_devices_pref_handler_stub.h"
 #include "chromeos/ash/components/audio/cras_audio_handler.h"
 #include "chromeos/ash/components/dbus/audio/cras_audio_client.h"
@@ -114,6 +119,7 @@
 #include "ui/display/display.h"
 #include "ui/display/screen.h"
 #include "ui/events/event.h"
+#include "ui/gfx/image/image.h"
 #include "ui/gfx/image/image_skia.h"
 #include "ui/ozone/public/ozone_platform.h"
 #include "ui/views/layout/layout_provider.h"
@@ -738,6 +744,59 @@ class AmeliaSyncServiceProvider final : public ash::SyncServiceProvider {
   }
 };
 
+class AmeliaAppListClient final : public ash::AppListClient {
+ public:
+  void OnAppListControllerDestroyed() override {}
+  std::vector<ash::AppListSearchControlCategory> GetToggleableCategories()
+      const override {
+    return {};
+  }
+  void StartZeroStateSearch(base::OnceClosure on_done,
+                            base::TimeDelta timeout) override {
+    if (on_done) {
+      std::move(on_done).Run();
+    }
+  }
+  void StartSearch(const std::u16string& trimmed_query) override {}
+  void OpenSearchResult(int profile_id,
+                        const std::string& result_id,
+                        int event_flags,
+                        ash::AppListLaunchedFrom launched_from,
+                        ash::AppListLaunchType launch_type,
+                        int suggestion_index,
+                        bool launch_as_default) override {}
+  void InvokeSearchResultAction(const std::string& result_id,
+                                ash::SearchResultActionType action) override {}
+  void OnAppListVisibilityWillChange(bool visible) override {}
+  void OnAppListVisibilityChanged(bool visible) override {}
+  void ActivateItem(int profile_id,
+                    const std::string& id,
+                    int event_flags,
+                    ash::AppListLaunchedFrom launched_from,
+                    bool is_above_the_fold) override {}
+  void GetContextMenuModel(int profile_id,
+                           const std::string& id,
+                           ash::AppListItemContext item_context,
+                           GetContextMenuModelCallback callback) override {
+    std::move(callback).Run(nullptr);
+  }
+  void OnQuickSettingsChanged(
+      const std::string& setting_name,
+      const std::map<std::string, int>& values) override {}
+  void OnSearchResultVisibilityChanged(const std::string& id,
+                                       bool visibility) override {}
+  ash::AppListNotifier* GetNotifier() override { return nullptr; }
+  void LoadIcon(int profile_id, const std::string& app_id) override {}
+  ash::AppListSortOrder GetPermanentSortingOrder() const override {
+    return ash::AppListSortOrder::kNameAlphabetical;
+  }
+  void RecordAppsDefaultVisibility(
+      const std::vector<std::string>& apps_above_the_fold,
+      const std::vector<std::string>& apps_below_the_fold) override {}
+  bool HasReordered() override { return false; }
+  gfx::Image GetGeminiIcon() override { return gfx::Image(); }
+};
+
 gfx::ImageSkia CreateFallbackWallpaperImage() {
   SkBitmap bmp;
   bmp.allocN32Pixels(1280, 720);
@@ -906,6 +965,8 @@ int main(int argc, char** argv) {
   shell->wallpaper_controller()->SetClient(wallpaper_client.get());
   auto tray_client = std::make_unique<AmeliaSystemTrayClient>();
   shell->system_tray_model()->SetClient(tray_client.get());
+  auto app_list_client = std::make_unique<AmeliaAppListClient>();
+  shell->app_list_controller()->SetClient(app_list_client.get());
 
   auto session_client = std::make_unique<AmeliaSessionControllerClient>(
       shell->session_controller(), signin_prefs.get(), user_prefs.get(),
@@ -977,8 +1038,10 @@ int main(int argc, char** argv) {
   exo_display.reset();
   wm_helper.reset();
   shell->wallpaper_controller()->SetClient(nullptr);
+  shell->app_list_controller()->SetClient(nullptr);
   shell->system_tray_model()->SetClient(nullptr);
   session_client.reset();
+  app_list_client.reset();
   tray_client.reset();
   wallpaper_client.reset();
   shell->ShutdownEventDispatch();

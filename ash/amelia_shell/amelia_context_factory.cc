@@ -23,6 +23,7 @@
 #include "base/synchronization/lock.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/threading/simple_thread.h"
+#include "base/time/time.h"
 #include "base/token.h"
 #include "cc/trees/layer_tree_frame_sink.h"
 #include "cc/trees/layer_tree_frame_sink_client.h"
@@ -57,10 +58,14 @@
 #include "gpu/command_buffer/service/command_buffer_direct.h"
 #include "gpu/command_buffer/service/display_compositor_memory_and_task_controller_on_gpu.h"
 #include "gpu/command_buffer/service/raster_decoder.h"
-#include "gpu/command_buffer/service/scheduler_sequence.h"
+#include "gpu/command_buffer/service/scheduler.h"
+#include "gpu/command_buffer/service/sequence_id.h"
 #include "gpu/command_buffer/service/shared_context_state.h"
 #include "gpu/command_buffer/service/shared_image_interface_in_process.h"
 #include "gpu/command_buffer/service/shared_image/shared_image_representation.h"
+#include "gpu/command_buffer/service/single_task_sequence.h"
+#include "gpu/command_buffer/service/sync_point_manager.h"
+#include "gpu/command_buffer/service/task_graph.h"
 #include "gpu/config/gpu_driver_bug_workarounds.h"
 #include "gpu/config/gpu_feature_info.h"
 #include "gpu/config/gpu_preferences.h"
@@ -119,10 +124,12 @@ constexpr int kMaxSurfaceRecursionDepth = 8;
 
 class AmeliaContextFactory::GpuControlImpl final : public gpu::GpuControl {
  public:
-  GpuControlImpl(gpu::CommandBufferDirect* cmd_buf,
+  GpuControlImpl(AmeliaContextFactory* owner,
+                 gpu::CommandBufferDirect* cmd_buf,
                  gpu::raster::RasterDecoder* decoder,
                  gpu::CommandBufferId command_buffer_id)
-      : cmd_buf_(cmd_buf),
+      : owner_(owner),
+        cmd_buf_(cmd_buf),
         command_buffer_id_(command_buffer_id),
         capabilities_(decoder ? decoder->GetCapabilities()
                               : gpu::Capabilities()),
@@ -160,7 +167,11 @@ class AmeliaContextFactory::GpuControlImpl final : public gpu::GpuControl {
   gpu::CommandBufferId GetCommandBufferID() const override {
     return command_buffer_id_;
   }
-  void FlushPendingWork() override {}
+  void FlushPendingWork() override {
+    if (owner_) {
+      owner_->FlushGpuWork();
+    }
+  }
   uint64_t GenerateFenceSyncRelease() override { return ++next_fence_sync_; }
   bool IsFenceSyncReleased(uint64_t release) override {
     return release <= next_fence_sync_;
@@ -170,12 +181,17 @@ class AmeliaContextFactory::GpuControlImpl final : public gpu::GpuControl {
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, std::move(callback));
   }
-  void WaitSyncToken(const gpu::SyncToken& sync_token) override {}
+  void WaitSyncToken(const gpu::SyncToken& sync_token) override {
+    if (owner_) {
+      owner_->FlushGpuWork();
+    }
+  }
   bool CanWaitUnverifiedSyncToken(const gpu::SyncToken& sync_token) override {
     return true;
   }
 
  private:
+  raw_ptr<AmeliaContextFactory> owner_;
   raw_ptr<gpu::CommandBufferDirect> cmd_buf_;
   raw_ptr<gpu::GpuControlClient> client_ = nullptr;
   gpu::CommandBufferId command_buffer_id_;
@@ -444,6 +460,141 @@ class AmeliaContextFactory::SoftwareRasterInterface final
   GLuint next_query_id_ = 0;
 };
 
+// Executes SharedImageInterfaceInProcess tasks immediately when submitted from
+// the GPU/UI thread so CommandBufferDirect consumers (Exo CopySharedImage and
+// RootFrameSink readback) never observe uncreated mailboxes.
+class AmeliaContextFactory::SyncTaskSequence final
+    : public gpu::SingleTaskSequence {
+ public:
+  SyncTaskSequence(gpu::Scheduler* scheduler,
+                   gpu::SyncPointManager* sync_point_manager,
+                   scoped_refptr<base::SingleThreadTaskRunner> task_runner)
+      : scheduler_(scheduler),
+        sync_point_manager_(sync_point_manager),
+        task_runner_(std::move(task_runner)),
+        sequence_id_(scheduler_->CreateSequence(gpu::SchedulingPriority::kHigh,
+                                                task_runner_)) {}
+
+  ~SyncTaskSequence() override {
+    DrainPending();
+    scheduler_->DestroySequence(sequence_id_);
+  }
+
+  gpu::SequenceId GetSequenceId() override { return sequence_id_; }
+  bool ShouldYield() override { return false; }
+
+  void ScheduleTask(gpu::TaskCallback task,
+                    std::vector<gpu::SyncToken> sync_token_fences,
+                    const gpu::SyncToken& release,
+                    gpu::ReportingCallback report_callback = {}) override {
+    ScheduleImpl(std::move(task), base::OnceClosure(), release,
+                 std::move(report_callback));
+  }
+
+  void ScheduleTask(base::OnceClosure task,
+                    std::vector<gpu::SyncToken> sync_token_fences,
+                    const gpu::SyncToken& release,
+                    gpu::ReportingCallback report_callback = {}) override {
+    ScheduleImpl(gpu::TaskCallback(), std::move(task), release,
+                 std::move(report_callback));
+  }
+
+  void ScheduleOrRetainTask(
+      base::OnceClosure task,
+      std::vector<gpu::SyncToken> sync_token_fences,
+      const gpu::SyncToken& release,
+      gpu::ReportingCallback report_callback = {}) override {
+    ScheduleTask(std::move(task), std::move(sync_token_fences), release,
+                 std::move(report_callback));
+  }
+
+  void ContinueTask(gpu::TaskCallback task) override {
+    ScheduleTask(std::move(task), {}, gpu::SyncToken());
+  }
+
+  void ContinueTask(base::OnceClosure task) override {
+    ScheduleTask(std::move(task), {}, gpu::SyncToken());
+  }
+
+  gpu::ScopedSyncPointClientState CreateSyncPointClientState(
+      gpu::CommandBufferNamespace namespace_id,
+      gpu::CommandBufferId command_buffer_id) override {
+    return scheduler_->CreateSyncPointClientState(sequence_id_, namespace_id,
+                                                  command_buffer_id);
+  }
+
+  void DrainPending() {
+    if (!task_runner_->BelongsToCurrentThread()) {
+      return;
+    }
+    std::vector<PendingTask> local;
+    {
+      base::AutoLock lock(lock_);
+      if (pending_tasks_.empty()) {
+        return;
+      }
+      pending_tasks_.swap(local);
+    }
+    for (auto& entry : local) {
+      RunInline(std::move(entry));
+    }
+  }
+
+ private:
+  struct PendingTask {
+    gpu::TaskCallback task_cb;
+    base::OnceClosure closure;
+    gpu::SyncToken release;
+    gpu::ReportingCallback report_cb;
+  };
+
+  void ScheduleImpl(gpu::TaskCallback task_cb,
+                    base::OnceClosure closure,
+                    const gpu::SyncToken& release,
+                    gpu::ReportingCallback report_cb) {
+    PendingTask entry{std::move(task_cb), std::move(closure), release,
+                      std::move(report_cb)};
+    if (task_runner_->BelongsToCurrentThread()) {
+      DrainPending();
+      RunInline(std::move(entry));
+      return;
+    }
+    {
+      base::AutoLock lock(lock_);
+      pending_tasks_.push_back(std::move(entry));
+    }
+    task_runner_->PostTask(
+        FROM_HERE,
+        base::BindOnce(&SyncTaskSequence::DrainPending,
+                       weak_factory_.GetWeakPtr()));
+  }
+
+  void RunInline(PendingTask entry) {
+    if (entry.report_cb) {
+      std::move(entry.report_cb).Run(base::TimeTicks::Now());
+    }
+    if (entry.task_cb) {
+      gpu::FenceSyncReleaseDelegate delegate(sync_point_manager_);
+      delegate.Reset(entry.release);
+      std::move(entry.task_cb).Run(&delegate);
+    } else if (entry.closure) {
+      std::move(entry.closure).Run();
+    }
+    if (entry.release.HasData()) {
+      sync_point_manager_->EnsureFenceSyncReleased(
+          entry.release, gpu::ReleaseCause::kTaskCompletionRelease);
+    }
+  }
+
+  raw_ptr<gpu::Scheduler> scheduler_;
+  raw_ptr<gpu::SyncPointManager> sync_point_manager_;
+  scoped_refptr<base::SingleThreadTaskRunner> task_runner_;
+  gpu::SequenceId sequence_id_;
+  base::Lock lock_;
+  std::vector<PendingTask> pending_tasks_ GUARDED_BY(lock_);
+  base::WeakPtrFactory<SyncTaskSequence> weak_factory_{this};
+};
+
 class AmeliaContextFactory::ChildFrameSink final
     : public viz::mojom::CompositorFrameSink,
       public viz::BeginFrameObserverBase {
@@ -606,6 +757,7 @@ class AmeliaContextFactory::RootFrameSink final
 
   void SubmitCompositorFrame(viz::CompositorFrame frame,
                              bool hit_test_data_changed) override {
+    owner_->FlushGpuWork();
     gfx::Size pixel_size = frame.size_in_pixels();
     float scale = frame.device_scale_factor();
 
@@ -720,8 +872,16 @@ AmeliaContextFactory::~AmeliaContextFactory() {
   host_frame_sink_manager_.SetConnectionLostCallback(base::DoNothing());
   manager_receiver_.reset();
   child_sinks_.clear();
+  sync_task_sequence_ = nullptr;
+  shared_image_interface_.reset();
   if (raster_decoder_) {
     raster_decoder_->Destroy(/*have_context=*/true);
+  }
+}
+
+void AmeliaContextFactory::FlushGpuWork() {
+  if (sync_task_sequence_) {
+    sync_task_sequence_->DrainPending();
   }
 }
 
@@ -781,8 +941,9 @@ void AmeliaContextFactory::InitSharedMainThreadRasterContext() {
     gl::SetGLImplementation(gl::kGLImplementationDisabled);
   }
 
-  auto sequence = std::make_unique<gpu::SchedulerSequence>(
-      scheduler_.get(), task_runner, /*target_thread_is_always_available=*/true);
+  auto sequence = std::make_unique<SyncTaskSequence>(
+      scheduler_.get(), &sync_point_manager_, task_runner);
+  sync_task_sequence_ = sequence.get();
   shared_image_interface_ = gpu::SharedImageInterfaceInProcess::Create(
       std::move(sequence), gpu_init_->gpu_preferences(),
       gpu::GpuDriverBugWorkarounds(
@@ -803,7 +964,7 @@ void AmeliaContextFactory::InitSharedMainThreadRasterContext() {
       auto cmd_id = gpu::DisplayCompositorMemoryAndTaskControllerOnGpu::
           NextCommandBufferId();
       gpu_control_ = std::make_unique<GpuControlImpl>(
-          command_buffer_.get(), raster_decoder_.get(), cmd_id);
+          this, command_buffer_.get(), raster_decoder_.get(), cmd_id);
       raster_helper_ =
           std::make_unique<gpu::raster::RasterCmdHelper>(command_buffer_.get());
       gpu::SharedMemoryLimits limits;

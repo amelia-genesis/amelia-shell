@@ -91,6 +91,7 @@ class AmeliaContextFactory final : public ui::ContextFactory,
   viz::DelayBasedBeginFrameSource* begin_frame_source() const {
     return begin_frame_source_.get();
   }
+  void FlushGpuWork();
 
   // ui::ContextFactory:
   void CreateLayerTreeFrameSink(
@@ -110,6 +111,7 @@ class AmeliaContextFactory final : public ui::ContextFactory,
   class RasterContextProviderImpl;
   class SoftwareContextSupport;
   class SoftwareRasterInterface;
+  class SyncTaskSequence;
 
   void InitSharedMainThreadRasterContext();
   sk_sp<SkImage> ResolveResourceImage(
@@ -209,6 +211,7 @@ class AmeliaContextFactory final : public ui::ContextFactory,
   gpu::SharedImageManager shared_image_manager_;
   gpu::MemoryTypeTracker memory_tracker_{nullptr};
   scoped_refptr<gpu::SharedImageInterfaceInProcess> shared_image_interface_;
+  raw_ptr<SyncTaskSequence> sync_task_sequence_ = nullptr;
 
   std::unique_ptr<gpu::GpuInit> gpu_init_;
   scoped_refptr<gpu::SharedContextState> shared_context_state_;

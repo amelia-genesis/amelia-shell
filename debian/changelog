@@ -1,3 +1,17 @@
+amelia-shell (0.1.0-6) testing; urgency=medium
+
+  * Execute same-thread SharedImageInterfaceInProcess tasks synchronously via
+    SyncTaskSequence and flush pending GPU tasks before readback/compositing
+    so Ash UI and Exo surface textures render instead of failing with unknown
+    mailboxes.
+  * Provide AmeliaAppListClient, AmeliaNearbyShareDelegate, and
+    AmeliaMediaNotificationProvider so opening the Launcher or Quick Settings
+    bubble no longer dereferences null delegates.
+  * Clean up sommelier Xwayland DISPLAY-* Wayland sockets in amelia-session on
+    exit.
+
+ -- Limorina <limorina@users.noreply.github.com>  Fri, 04 Dec 2026 07:23:00 +0700
+
 amelia-shell (0.1.0-5) testing; urgency=medium
 
   * Pass AmeliaDataExchangeDelegate to exo::Display so Wayland window focus

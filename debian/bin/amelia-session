@@ -79,7 +79,9 @@ cleanup() {
   done
   wait 2>/dev/null || true
   rm -f "$RUNTIME_DIR/$EXO_SOCKET" "$RUNTIME_DIR/$EXO_SOCKET.lock" \
-        "$RUNTIME_DIR/$APP_WAYLAND" "$RUNTIME_DIR/$APP_WAYLAND.lock" 2>/dev/null || true
+        "$RUNTIME_DIR/$APP_WAYLAND" "$RUNTIME_DIR/$APP_WAYLAND.lock" \
+        "$RUNTIME_DIR/DISPLAY-:$APP_DISPLAY-wl" \
+        "$RUNTIME_DIR/DISPLAY-:$APP_DISPLAY-wl.lock" 2>/dev/null || true
   exit "$rc"
 }
 trap cleanup EXIT INT TERM HUP

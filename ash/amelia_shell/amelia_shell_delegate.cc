@@ -18,19 +18,25 @@
 #include "ash/public/cpp/capture_mode/capture_mode_delegate.h"
 #include "ash/public/cpp/clipboard_image_model_factory.h"
 #include "ash/public/cpp/desk_template.h"
+#include "ash/public/cpp/nearby_share_delegate.h"
 #include "ash/public/cpp/saved_desk_delegate.h"
 #include "ash/public/cpp/scanner/scanner_delegate.h"
 #include "ash/public/cpp/scanner/scanner_feedback_info.h"
 #include "ash/system/focus_mode/focus_mode_delegate.h"
 #include "ash/system/focus_mode/sounds/youtube_music/youtube_music_client.h"
+#include "ash/system/media/media_notification_provider.h"
 #include "ash/system/video_conference/video_conference_common.h"
 #include "base/environment.h"
 #include "base/files/file_path.h"
 #include "base/functional/callback.h"
 #include "base/path_service.h"
+#include "base/time/time.h"
 #include "chromeos/ash/components/audio/system_sounds_delegate_impl.h"
 #include "chromeos/ash/services/recording/public/mojom/recording_service.mojom.h"
 #include "components/app_restore/app_launch_info.h"
+#include "components/global_media_controls/public/constants.h"
+#include "components/global_media_controls/public/views/media_item_ui_device_selector.h"
+#include "components/global_media_controls/public/views/media_item_ui_footer.h"
 #include "components/version_info/channel.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "third_party/skia/include/core/SkBitmap.h"
@@ -38,6 +44,8 @@
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/image/image.h"
 #include "ui/gfx/image/image_skia.h"
+#include "ui/gfx/vector_icon_types.h"
+#include "url/origin.h"
 
 namespace ash::amelia {
 namespace {
@@ -288,6 +296,74 @@ class AmeliaScannerDelegate final : public ScannerDelegate {
       SendFeedbackCallback send_feedback_callback) override {}
 };
 
+class AmeliaMediaNotificationProvider final : public MediaNotificationProvider {
+ public:
+  AmeliaMediaNotificationProvider() { MediaNotificationProvider::Set(this); }
+  ~AmeliaMediaNotificationProvider() override {
+    if (MediaNotificationProvider::Get() == this) {
+      MediaNotificationProvider::Set(nullptr);
+    }
+  }
+
+  void AddObserver(MediaNotificationProviderObserver* observer) override {}
+  void RemoveObserver(MediaNotificationProviderObserver* observer) override {}
+  bool HasActiveNotifications() override { return false; }
+  bool HasFrozenNotifications() override { return false; }
+  std::unique_ptr<views::View> GetMediaNotificationListView(
+      int separator_thickness,
+      bool should_clip_height,
+      global_media_controls::GlobalMediaControlsEntryPoint entry_point,
+      const std::string& show_devices_for_item_id) override {
+    return std::make_unique<views::View>();
+  }
+  void OnBubbleClosing() override {}
+  global_media_controls::MediaItemManager* GetMediaItemManager() override {
+    return nullptr;
+  }
+  std::unique_ptr<global_media_controls::MediaItemUIDeviceSelector>
+  BuildDeviceSelectorView(
+      const std::string& id,
+      base::WeakPtr<media_message_center::MediaNotificationItem> item,
+      global_media_controls::GlobalMediaControlsEntryPoint entry_point,
+      bool show_devices) override {
+    return nullptr;
+  }
+  std::unique_ptr<global_media_controls::MediaItemUIFooter> BuildFooterView(
+      const std::string& id,
+      base::WeakPtr<media_message_center::MediaNotificationItem> item)
+      override {
+    return nullptr;
+  }
+  void UpdateMediaItemSourceOrigin(
+      const std::string& id,
+      const std::optional<url::Origin>& origin) override {}
+};
+
+class AmeliaNearbyShareDelegate final : public NearbyShareDelegate {
+ public:
+  bool IsEnabled() override { return false; }
+  void SetEnabled(bool enabled) override {}
+  bool IsPodButtonVisible() override { return false; }
+  bool IsHighVisibilityOn() override { return false; }
+  bool IsOnboardingComplete() override { return false; }
+  bool IsEnableHighVisibilityRequestActive() const override { return false; }
+  base::TimeTicks HighVisibilityShutoffTime() const override {
+    return base::TimeTicks();
+  }
+  void EnableHighVisibility() override {}
+  void DisableHighVisibility() override {}
+  void ShowNearbyShareSettings() const override {}
+  void ShowOnboardingPage() const override {}
+  const gfx::VectorIcon& GetIcon(bool on_icon) const override {
+    return gfx::VectorIcon::EmptyIcon();
+  }
+  std::u16string GetPlaceholderFeatureName() const override { return {}; }
+  ::nearby_share::mojom::Visibility GetVisibility() const override {
+    return ::nearby_share::mojom::Visibility::kNoOne;
+  }
+  void SetVisibility(::nearby_share::mojom::Visibility visibility) override {}
+};
+
 }  // namespace
 
 AmeliaShellDelegate::AmeliaShellDelegate() = default;
@@ -334,13 +410,13 @@ AmeliaShellDelegate::CreateBackGestureContextualNudgeDelegate(
 
 std::unique_ptr<MediaNotificationProvider>
 AmeliaShellDelegate::CreateMediaNotificationProvider() {
-  return nullptr;
+  return std::make_unique<AmeliaMediaNotificationProvider>();
 }
 
 std::unique_ptr<NearbyShareDelegate>
 AmeliaShellDelegate::CreateNearbyShareDelegate(
     NearbyShareController* controller) const {
-  return nullptr;
+  return std::make_unique<AmeliaNearbyShareDelegate>();
 }
 
 std::unique_ptr<SavedDeskDelegate>

@@ -100,6 +100,7 @@ executable("amelia_shell") {
     "//components/exo",
     "//components/exo/wayland",
     "//components/exo/wayland:ui_controls_protocol_stub",
+    "//components/global_media_controls",
     "//components/prefs",
     "//components/session_manager/core",
     "//components/user_manager",
