@@ -21,8 +21,10 @@ NotificationMenuController::NotificationMenuController(
       root_menu_(root_menu),
       app_menu_model_adapter_(app_menu_model_adapter) {
   DCHECK(app_menu_model_adapter_);
-  message_center_observation_.Observe(message_center::MessageCenter::Get());
-  InitializeNotificationMenuView();
+  if (!app_id_.empty()) {
+    message_center_observation_.Observe(message_center::MessageCenter::Get());
+    InitializeNotificationMenuView();
+  }
 }
 
 NotificationMenuController::~NotificationMenuController() = default;
@@ -118,10 +120,11 @@ void NotificationMenuController::OnOverflowAddedOrRemoved() {
 void NotificationMenuController::InitializeNotificationMenuView() {
   DCHECK(!notification_menu_view_);
 
-  // Initialize the container only if there are notifications to show.
-  if (message_center::MessageCenter::Get()
-          ->FindNotificationsByAppId(app_id_)
-          .empty()) {
+  // Initialize the container only if there is an app ID and notifications to
+  // show.
+  if (app_id_.empty() || message_center::MessageCenter::Get()
+                             ->FindNotificationsByAppId(app_id_)
+                             .empty()) {
     return;
   }
 

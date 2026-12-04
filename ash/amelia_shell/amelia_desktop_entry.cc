@@ -1,0 +1,666 @@
+// Copyright 2026 The Amelia Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#include "ash/amelia_shell/amelia_desktop_entry.h"
+
+#include <unistd.h>
+
+#include <algorithm>
+#include <array>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+#include "base/environment.h"
+#include "base/files/file_enumerator.h"
+#include "base/files/file_path.h"
+#include "base/files/file_util.h"
+#include "base/logging.h"
+#include "base/process/kill.h"
+#include "base/process/launch.h"
+#include "base/strings/cstring_view.h"
+#include "base/strings/string_split.h"
+#include "base/strings/string_util.h"
+
+namespace ash::amelia {
+namespace {
+
+constexpr std::array<std::string_view, 8> kTerminalCandidates = {
+    "x-terminal-emulator", "foot",           "alacritty", "kitty",
+    "gnome-terminal",      "xfce4-terminal", "konsole",   "xterm",
+};
+
+constexpr std::array<std::string_view, 9> kIconSizes = {
+    "128x128", "96x96", "64x64", "48x48", "256x256",
+    "512x512", "32x32", "24x24", "16x16",
+};
+
+constexpr std::array<std::string_view, 4> kIconThemes = {
+    "hicolor",
+    "Adwaita",
+    "Papirus",
+    "breeze",
+};
+
+constexpr std::array<std::string_view, 6> kIconContexts = {
+    "apps", "categories", "places", "devices", "mimetypes", "status",
+};
+
+std::string UnescapeDesktopString(std::string_view value) {
+  std::string out;
+  out.reserve(value.size());
+  for (size_t i = 0; i < value.size(); ++i) {
+    if (value[i] == '\\' && i + 1 < value.size()) {
+      switch (value[++i]) {
+        case 's':
+          out.push_back(' ');
+          break;
+        case 'n':
+          out.push_back('\n');
+          break;
+        case 't':
+          out.push_back('\t');
+          break;
+        case 'r':
+          out.push_back('\r');
+          break;
+        case '\\':
+          out.push_back('\\');
+          break;
+        default:
+          out.push_back('\\');
+          out.push_back(value[i]);
+          break;
+      }
+    } else {
+      out.push_back(value[i]);
+    }
+  }
+  return out;
+}
+
+bool ParseBoolValue(std::string_view value) {
+  return value == "true" || value == "1";
+}
+
+std::vector<std::string> SplitDesktopList(std::string_view value) {
+  return base::SplitString(value, ";", base::TRIM_WHITESPACE,
+                           base::SPLIT_WANT_NONEMPTY);
+}
+
+std::string NormalizeLocaleBase(std::string_view raw_locale) {
+  size_t cut = raw_locale.find_first_of(".@");
+  std::string_view base = raw_locale.substr(0, cut);
+  if (base == "C" || base == "POSIX") {
+    return "";
+  }
+  return std::string(base);
+}
+
+int LocaleMatchRank(std::string_view key_locale, std::string_view active_locale) {
+  if (key_locale.empty()) {
+    return 1;
+  }
+  if (active_locale.empty()) {
+    return 0;
+  }
+  size_t mod = key_locale.find('@');
+  std::string_view key_base = key_locale.substr(0, mod);
+  if (key_base == active_locale) {
+    return 3;
+  }
+  size_t sep = active_locale.find('_');
+  std::string_view lang =
+      sep == std::string_view::npos ? active_locale : active_locale.substr(0, sep);
+  if (!lang.empty() && key_base == lang) {
+    return 2;
+  }
+  return 0;
+}
+
+void UpdateLocalizedField(std::string_view raw_val,
+                          int rank,
+                          int* current_rank,
+                          std::string* target) {
+  if (rank > *current_rank) {
+    *target = UnescapeDesktopString(raw_val);
+    *current_rank = rank;
+  }
+}
+
+std::string GetEnvOr(base::Environment* env,
+                     base::cstring_view name,
+                     std::string_view fallback) {
+  if (std::optional<std::string> val = env->GetVar(name)) {
+    if (!val->empty()) {
+      return *val;
+    }
+  }
+  return std::string(fallback);
+}
+
+std::vector<std::string> GetXdgDataDirs(base::Environment* env) {
+  std::vector<std::string> dirs;
+  if (std::optional<std::string> home_data = env->GetVar("XDG_DATA_HOME");
+      home_data && !home_data->empty()) {
+    dirs.push_back(*home_data);
+  } else if (std::optional<std::string> home = env->GetVar("HOME");
+             home && !home->empty()) {
+    dirs.push_back(
+        base::FilePath(*home).Append(".local").Append("share").value());
+  }
+
+  std::string sys_dirs =
+      GetEnvOr(env, "XDG_DATA_DIRS", "/usr/local/share:/usr/share");
+  for (std::string& dir : base::SplitString(sys_dirs, ":", base::TRIM_WHITESPACE,
+                                            base::SPLIT_WANT_NONEMPTY)) {
+    if (std::find(dirs.begin(), dirs.end(), dir) == dirs.end()) {
+      dirs.push_back(std::move(dir));
+    }
+  }
+  return dirs;
+}
+
+std::vector<std::string> GetCurrentDesktops(base::Environment* env) {
+  std::string raw = GetEnvOr(env, "XDG_CURRENT_DESKTOP", "Amelia");
+  std::vector<std::string> desktops = base::SplitString(
+      raw, ":", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
+  if (desktops.empty()) {
+    desktops.push_back("Amelia");
+  }
+  return desktops;
+}
+
+std::string GetActiveLocale(base::Environment* env) {
+  constexpr std::array<base::cstring_view, 3> kLocaleVars = {
+      "LC_ALL", "LC_MESSAGES", "LANG"};
+  for (base::cstring_view var : kLocaleVars) {
+    if (std::optional<std::string> val = env->GetVar(var);
+        val && !val->empty()) {
+      return std::string(*val);
+    }
+  }
+  return "";
+}
+
+std::optional<std::string> FindExecutableInPath(std::string_view executable,
+                                                std::string_view path_env) {
+  if (executable.empty()) {
+    return std::nullopt;
+  }
+  if (executable.find('/') != std::string_view::npos) {
+    std::string full(executable);
+    if (access(full.c_str(), X_OK) == 0) {
+      return full;
+    }
+    return std::nullopt;
+  }
+  std::string_view effective_path =
+      path_env.empty() ? "/usr/local/bin:/usr/bin:/bin" : path_env;
+  for (const std::string& dir :
+       base::SplitString(effective_path, ":", base::TRIM_WHITESPACE,
+                         base::SPLIT_WANT_NONEMPTY)) {
+    std::string candidate = base::FilePath(dir).Append(executable).value();
+    if (access(candidate.c_str(), X_OK) == 0) {
+      return candidate;
+    }
+  }
+  return std::nullopt;
+}
+
+std::string ExpandExecFieldCodes(std::string_view token,
+                                 std::string_view app_name,
+                                 bool* had_dropped_field_code) {
+  std::string out;
+  out.reserve(token.size());
+  for (size_t i = 0; i < token.size(); ++i) {
+    if (token[i] == '%' && i + 1 < token.size()) {
+      char code = token[++i];
+      switch (code) {
+        case '%':
+          out.push_back('%');
+          break;
+        case 'c':
+          if (!app_name.empty()) {
+            out.append(app_name);
+          } else {
+            *had_dropped_field_code = true;
+          }
+          break;
+        case 'f':
+        case 'F':
+        case 'u':
+        case 'U':
+        case 'd':
+        case 'D':
+        case 'n':
+        case 'N':
+        case 'i':
+        case 'k':
+        case 'v':
+        case 'm':
+          *had_dropped_field_code = true;
+          break;
+        default:
+          out.push_back('%');
+          out.push_back(code);
+          break;
+      }
+    } else {
+      out.push_back(token[i]);
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
+DesktopAppEntry::DesktopAppEntry() = default;
+DesktopAppEntry::DesktopAppEntry(const DesktopAppEntry&) = default;
+DesktopAppEntry& DesktopAppEntry::operator=(const DesktopAppEntry&) = default;
+DesktopAppEntry::DesktopAppEntry(DesktopAppEntry&&) = default;
+DesktopAppEntry& DesktopAppEntry::operator=(DesktopAppEntry&&) = default;
+DesktopAppEntry::~DesktopAppEntry() = default;
+
+std::optional<DesktopAppEntry> ParseDesktopEntryContent(
+    std::string_view content,
+    std::string_view desktop_id,
+    std::string_view locale) {
+  DesktopAppEntry entry;
+  entry.desktop_id = std::string(desktop_id);
+
+  std::string active_locale = NormalizeLocaleBase(locale);
+  bool in_desktop_entry = false;
+  bool seen_desktop_entry = false;
+  int name_rank = 0;
+  int generic_rank = 0;
+  int comment_rank = 0;
+
+  for (std::string_view line :
+       base::SplitStringPiece(content, "\n", base::KEEP_WHITESPACE,
+                              base::SPLIT_WANT_NONEMPTY)) {
+    if (!line.empty() && line.back() == '\r') {
+      line.remove_suffix(1);
+    }
+    std::string_view trimmed =
+        base::TrimWhitespaceASCII(line, base::TRIM_LEADING);
+    if (trimmed.empty() || trimmed.front() == '#') {
+      continue;
+    }
+    if (trimmed.front() == '[') {
+      std::string_view header =
+          base::TrimWhitespaceASCII(trimmed, base::TRIM_ALL);
+      if (header == "[Desktop Entry]") {
+        in_desktop_entry = true;
+        seen_desktop_entry = true;
+      } else {
+        // Stop before [Desktop Action ...] overrides the primary entry.
+        if (seen_desktop_entry) {
+          break;
+        }
+        in_desktop_entry = false;
+      }
+      continue;
+    }
+    if (!in_desktop_entry) {
+      continue;
+    }
+
+    size_t eq = line.find('=');
+    if (eq == std::string_view::npos) {
+      continue;
+    }
+    std::string_view raw_key =
+        base::TrimWhitespaceASCII(line.substr(0, eq), base::TRIM_ALL);
+    std::string_view raw_val =
+        base::TrimWhitespaceASCII(line.substr(eq + 1), base::TRIM_LEADING);
+
+    std::string_view key = raw_key;
+    std::string_view key_locale;
+    if (size_t lbr = raw_key.find('[');
+        lbr != std::string_view::npos && raw_key.back() == ']') {
+      key = raw_key.substr(0, lbr);
+      key_locale = raw_key.substr(lbr + 1, raw_key.size() - lbr - 2);
+    }
+
+    if (key == "Type") {
+      entry.is_application = (base::TrimWhitespaceASCII(raw_val, base::TRIM_ALL) ==
+                              "Application");
+    } else if (key == "Name") {
+      UpdateLocalizedField(
+          raw_val, LocaleMatchRank(key_locale, active_locale), &name_rank,
+          &entry.name);
+    } else if (key == "GenericName") {
+      UpdateLocalizedField(
+          raw_val, LocaleMatchRank(key_locale, active_locale), &generic_rank,
+          &entry.generic_name);
+    } else if (key == "Comment") {
+      UpdateLocalizedField(
+          raw_val, LocaleMatchRank(key_locale, active_locale), &comment_rank,
+          &entry.comment);
+    } else if (key_locale.empty()) {
+      if (key == "Exec") {
+        entry.exec = UnescapeDesktopString(raw_val);
+      } else if (key == "TryExec") {
+        entry.try_exec = UnescapeDesktopString(raw_val);
+      } else if (key == "Icon") {
+        entry.icon = UnescapeDesktopString(raw_val);
+      } else if (key == "Path") {
+        entry.working_dir = UnescapeDesktopString(raw_val);
+      } else if (key == "Terminal") {
+        entry.terminal =
+            ParseBoolValue(base::TrimWhitespaceASCII(raw_val, base::TRIM_ALL));
+      } else if (key == "NoDisplay") {
+        entry.no_display =
+            ParseBoolValue(base::TrimWhitespaceASCII(raw_val, base::TRIM_ALL));
+      } else if (key == "Hidden") {
+        entry.hidden =
+            ParseBoolValue(base::TrimWhitespaceASCII(raw_val, base::TRIM_ALL));
+      } else if (key == "OnlyShowIn") {
+        entry.only_show_in = SplitDesktopList(raw_val);
+      } else if (key == "NotShowIn") {
+        entry.not_show_in = SplitDesktopList(raw_val);
+      }
+    }
+  }
+
+  if (!seen_desktop_entry) {
+    return std::nullopt;
+  }
+  return entry;
+}
+
+bool ShouldIncludeDesktopEntry(
+    const DesktopAppEntry& entry,
+    const std::vector<std::string>& current_desktops) {
+  if (!entry.is_application || entry.no_display || entry.hidden ||
+      entry.name.empty() || entry.exec.empty()) {
+    return false;
+  }
+  if (!entry.only_show_in.empty()) {
+    bool matched = false;
+    for (const std::string& desktop : entry.only_show_in) {
+      if (std::find(current_desktops.begin(), current_desktops.end(),
+                    desktop) != current_desktops.end()) {
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) {
+      return false;
+    }
+  }
+  for (const std::string& desktop : entry.not_show_in) {
+    if (std::find(current_desktops.begin(), current_desktops.end(), desktop) !=
+        current_desktops.end()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::vector<std::string> ParseExecCommand(std::string_view exec,
+                                          std::string_view app_name) {
+  std::vector<std::string> argv;
+  size_t i = 0;
+  while (i < exec.size()) {
+    while (i < exec.size() && base::IsAsciiWhitespace(exec[i])) {
+      ++i;
+    }
+    if (i >= exec.size()) {
+      break;
+    }
+
+    std::string raw_token;
+    bool was_quoted = false;
+    while (i < exec.size() && !base::IsAsciiWhitespace(exec[i])) {
+      char ch = exec[i];
+      if (ch == '"') {
+        was_quoted = true;
+        ++i;
+        while (i < exec.size() && exec[i] != '"') {
+          if (exec[i] == '\\' && i + 1 < exec.size()) {
+            char next = exec[i + 1];
+            if (next == '"' || next == '`' || next == '$' || next == '\\') {
+              raw_token.push_back(next);
+              i += 2;
+              continue;
+            }
+          }
+          raw_token.push_back(exec[i++]);
+        }
+        if (i < exec.size() && exec[i] == '"') {
+          ++i;
+        }
+      } else if (ch == '\'') {
+        was_quoted = true;
+        ++i;
+        while (i < exec.size() && exec[i] != '\'') {
+          raw_token.push_back(exec[i++]);
+        }
+        if (i < exec.size() && exec[i] == '\'') {
+          ++i;
+        }
+      } else {
+        raw_token.push_back(exec[i++]);
+      }
+    }
+
+    bool dropped_field_code = false;
+    std::string expanded =
+        ExpandExecFieldCodes(raw_token, app_name, &dropped_field_code);
+    if (expanded.empty() && (dropped_field_code || !was_quoted)) {
+      continue;
+    }
+    argv.push_back(std::move(expanded));
+  }
+  return argv;
+}
+
+std::vector<std::string> BuildLaunchCommand(const DesktopAppEntry& entry,
+                                            std::string_view path_env) {
+  std::vector<std::string> argv = ParseExecCommand(entry.exec, entry.name);
+  if (argv.empty() || !entry.terminal) {
+    return argv;
+  }
+  for (std::string_view term : kTerminalCandidates) {
+    if (FindExecutableInPath(term, path_env)) {
+      std::vector<std::string> wrapped;
+      wrapped.reserve(argv.size() + 2);
+      wrapped.emplace_back(term);
+      wrapped.emplace_back(term == "gnome-terminal" ? "--" : "-e");
+      for (std::string& arg : argv) {
+        wrapped.push_back(std::move(arg));
+      }
+      return wrapped;
+    }
+  }
+  return argv;
+}
+
+bool IsExecutableAvailable(std::string_view executable,
+                           std::string_view path_env) {
+  return FindExecutableInPath(executable, path_env).has_value();
+}
+
+std::vector<base::FilePath> GetXdgApplicationDirs() {
+  std::unique_ptr<base::Environment> env = base::Environment::Create();
+  std::vector<base::FilePath> result;
+  for (const std::string& base_dir : GetXdgDataDirs(env.get())) {
+    result.push_back(base::FilePath(base_dir).Append("applications"));
+  }
+  return result;
+}
+
+std::vector<base::FilePath> GetXdgIconSearchDirs() {
+  std::unique_ptr<base::Environment> env = base::Environment::Create();
+  std::vector<base::FilePath> icon_roots;
+  if (std::optional<std::string> home = env->GetVar("HOME");
+      home && !home->empty()) {
+    icon_roots.push_back(base::FilePath(*home).Append(".icons"));
+  }
+  std::vector<std::string> data_dirs = GetXdgDataDirs(env.get());
+  for (const std::string& data_dir : data_dirs) {
+    icon_roots.push_back(base::FilePath(data_dir).Append("icons"));
+  }
+
+  std::vector<base::FilePath> search_dirs;
+  for (const base::FilePath& root : icon_roots) {
+    if (!base::DirectoryExists(root)) {
+      continue;
+    }
+    for (std::string_view theme : kIconThemes) {
+      base::FilePath theme_dir = root.Append(theme);
+      if (!base::DirectoryExists(theme_dir)) {
+        continue;
+      }
+      for (std::string_view size : kIconSizes) {
+        base::FilePath size_dir = theme_dir.Append(size);
+        if (!base::DirectoryExists(size_dir)) {
+          continue;
+        }
+        for (std::string_view ctx : kIconContexts) {
+          base::FilePath ctx_dir = size_dir.Append(ctx);
+          if (base::DirectoryExists(ctx_dir)) {
+            search_dirs.push_back(std::move(ctx_dir));
+          }
+        }
+      }
+    }
+    search_dirs.push_back(root);
+  }
+  for (const std::string& data_dir : data_dirs) {
+    base::FilePath pixmaps = base::FilePath(data_dir).Append("pixmaps");
+    if (base::DirectoryExists(pixmaps)) {
+      search_dirs.push_back(std::move(pixmaps));
+    }
+  }
+  return search_dirs;
+}
+
+base::FilePath ResolveDesktopIconPath(
+    std::string_view icon_name,
+    const std::vector<base::FilePath>& search_dirs) {
+  if (icon_name.empty()) {
+    return base::FilePath();
+  }
+  if (icon_name.find('/') != std::string_view::npos) {
+    base::FilePath direct(icon_name);
+    if (base::EndsWith(icon_name, ".png", base::CompareCase::INSENSITIVE_ASCII) &&
+        base::PathExists(direct)) {
+      return direct;
+    }
+    return base::FilePath();
+  }
+
+  std::string png_name(icon_name);
+  if (!base::EndsWith(icon_name, ".png",
+                      base::CompareCase::INSENSITIVE_ASCII)) {
+    png_name += ".png";
+  }
+  for (const base::FilePath& dir : search_dirs) {
+    base::FilePath candidate = dir.Append(png_name);
+    if (base::PathExists(candidate)) {
+      return candidate;
+    }
+  }
+  return base::FilePath();
+}
+
+std::vector<DesktopAppEntry> LoadDesktopAppEntries() {
+  std::unique_ptr<base::Environment> env = base::Environment::Create();
+  const std::vector<std::string> desktops = GetCurrentDesktops(env.get());
+  const std::string locale = GetActiveLocale(env.get());
+  const std::string path_env =
+      GetEnvOr(env.get(), "PATH", "/usr/local/bin:/usr/bin:/bin");
+
+  std::unordered_set<std::string> seen_ids;
+  std::vector<DesktopAppEntry> entries;
+
+  for (const base::FilePath& app_dir : GetXdgApplicationDirs()) {
+    if (!base::DirectoryExists(app_dir)) {
+      continue;
+    }
+    base::FileEnumerator enumerator(
+        app_dir, /*recursive=*/true, base::FileEnumerator::FILES,
+        FILE_PATH_LITERAL("*.desktop"),
+        base::FileEnumerator::FolderSearchPolicy::ALL);
+    for (base::FilePath path = enumerator.Next(); !path.empty();
+         path = enumerator.Next()) {
+      base::FilePath rel;
+      std::string desktop_id;
+      if (app_dir.AppendRelativePath(path, &rel)) {
+        desktop_id = rel.value();
+        std::replace(desktop_id.begin(), desktop_id.end(), '/', '-');
+      } else {
+        desktop_id = path.BaseName().value();
+      }
+      // Higher-priority XDG dirs mask later files even when Hidden/NoDisplay.
+      if (!seen_ids.insert(desktop_id).second) {
+        continue;
+      }
+
+      std::string content;
+      if (!base::ReadFileToString(path, &content)) {
+        continue;
+      }
+      std::optional<DesktopAppEntry> parsed =
+          ParseDesktopEntryContent(content, desktop_id, locale);
+      if (!parsed || !ShouldIncludeDesktopEntry(*parsed, desktops)) {
+        continue;
+      }
+      if (!parsed->try_exec.empty() &&
+          !IsExecutableAvailable(parsed->try_exec, path_env)) {
+        continue;
+      }
+      entries.push_back(std::move(*parsed));
+    }
+  }
+
+  std::sort(entries.begin(), entries.end(),
+            [](const DesktopAppEntry& a, const DesktopAppEntry& b) {
+              const std::string al = base::ToLowerASCII(a.name);
+              const std::string bl = base::ToLowerASCII(b.name);
+              if (al != bl) {
+                return al < bl;
+              }
+              return a.desktop_id < b.desktop_id;
+            });
+  return entries;
+}
+
+bool LaunchDesktopApp(const DesktopAppEntry& entry) {
+  std::unique_ptr<base::Environment> env = base::Environment::Create();
+  const std::string path_env =
+      GetEnvOr(env.get(), "PATH", "/usr/local/bin:/usr/bin:/bin");
+  std::vector<std::string> argv = BuildLaunchCommand(entry, path_env);
+  if (argv.empty()) {
+    LOG(WARNING) << "Desktop entry has empty launch command: "
+                 << entry.desktop_id;
+    return false;
+  }
+
+  base::LaunchOptions options;
+  options.new_process_group = true;
+  if (!entry.working_dir.empty()) {
+    base::FilePath wd(entry.working_dir);
+    if (base::DirectoryExists(wd)) {
+      options.current_directory = wd;
+    }
+  }
+  base::Process process = base::LaunchProcess(argv, options);
+  if (!process.IsValid()) {
+    LOG(WARNING) << "Failed to launch desktop entry " << entry.desktop_id
+                 << " (" << argv[0] << ")";
+    return false;
+  }
+  base::EnsureProcessGetsReaped(std::move(process));
+  return true;
+}
+
+}  // namespace ash::amelia

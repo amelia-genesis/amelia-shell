@@ -54,7 +54,7 @@ SkColor GetColor(const ui::ColorProvider* color_provider,
 }
 
 const gfx::FontList& GetDefaultFontlist() {
-  static const base::NoDestructor<gfx::FontList> font_list("Google Sans, 64px");
+  static const base::NoDestructor<gfx::FontList> font_list("Roboto, 64px");
   return *font_list;
 }
 

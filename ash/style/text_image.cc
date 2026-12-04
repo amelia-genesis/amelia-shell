@@ -47,7 +47,7 @@ ui::ImageModel TextImage::AsImageModel(const gfx::Size& size,
 
 void TextImage::Draw(gfx::Canvas* canvas) {
   const int font_size = size().height();
-  const gfx::FontList font({"Google Sans", "Roboto"}, gfx::Font::NORMAL,
+  const gfx::FontList font({"Roboto"}, gfx::Font::NORMAL,
                            font_size, gfx::Font::Weight::MEDIUM);
   canvas->DrawStringRectWithFlags(symbol_, font, color_, gfx::Rect(size()),
                                   gfx::Canvas::TEXT_ALIGN_CENTER);

@@ -422,7 +422,7 @@ void MediaTray::ShowEmptyState() {
   no_media_label->SetText(
       l10n_util::GetStringUTF16(IDS_ASH_GLOBAL_MEDIA_CONTROLS_NO_MEDIA_TEXT));
   no_media_label->SetFontList(
-      gfx::FontList({"Google Sans", "Roboto"}, gfx::Font::NORMAL,
+      gfx::FontList({"Roboto"}, gfx::Font::NORMAL,
                     kNoMediaTextFontSize, gfx::Font::Weight::NORMAL));
   empty_state_view->AddChildView(std::move(no_media_label));
 

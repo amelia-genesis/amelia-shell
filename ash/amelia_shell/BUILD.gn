@@ -61,10 +61,14 @@ executable("amelia_shell") {
   output_name = "amelia-shell"
 
   sources = [
+    "amelia_app_list_client.cc",
+    "amelia_app_list_client.h",
     "amelia_audio_client.cc",
     "amelia_audio_client.h",
     "amelia_context_factory.cc",
     "amelia_context_factory.h",
+    "amelia_desktop_entry.cc",
+    "amelia_desktop_entry.h",
     "amelia_power_client.cc",
     "amelia_power_client.h",
     "amelia_shell_delegate.cc",
@@ -75,6 +79,7 @@ executable("amelia_shell") {
   deps = [
     ":amelia_shell_100_percent",
     "//ash",
+    "//ash/app_list/model",
     "//ash/constants",
     "//ash/keyboard/ui",
     "//ash/public/cpp",
@@ -103,6 +108,7 @@ executable("amelia_shell") {
     "//components/global_media_controls",
     "//components/prefs",
     "//components/session_manager/core",
+    "//components/sync",
     "//components/user_manager",
     "//components/version_info",
     "//components/viz/common",
@@ -131,6 +137,7 @@ executable("amelia_shell") {
     "//ui/display/manager",
     "//ui/events",
     "//ui/gfx",
+    "//ui/gfx/codec",
     "//ui/gl",
     "//ui/gl/init",
     "//ui/ozone",

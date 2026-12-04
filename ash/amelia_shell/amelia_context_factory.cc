@@ -8,6 +8,7 @@
 #include <GLES2/gl2extchromium.h>
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 #include <vector>
 
@@ -29,6 +30,8 @@
 #include "cc/trees/layer_tree_frame_sink_client.h"
 #include "components/viz/common/frame_sinks/begin_frame_args.h"
 #include "components/viz/common/frame_sinks/begin_frame_source.h"
+#include "components/viz/common/frame_sinks/copy_output_request.h"
+#include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "components/viz/common/frame_sinks/delay_based_time_source.h"
 #include "components/viz/common/frame_timing_details.h"
 #include "components/viz/common/frame_timing_details_map.h"
@@ -83,6 +86,7 @@
 #include "third_party/skia/include/core/SkPaint.h"
 #include "third_party/skia/include/core/SkPixmap.h"
 #include "third_party/skia/include/core/SkRect.h"
+#include "third_party/skia/include/core/SkRRect.h"
 #include "third_party/skia/include/core/SkSurface.h"
 #include "ui/compositor/compositor.h"
 #include "ui/gfx/buffer_types.h"
@@ -837,7 +841,7 @@ class AmeliaContextFactory::RootFrameSink final
   }
 
  private:
-  void PresentViaNativePixmap(const viz::CompositorFrame& frame,
+  void PresentViaNativePixmap(viz::CompositorFrame& frame,
                               const gfx::Size& pixel_size,
                               float scale) {
     if (pixel_size != last_size_ || !scanout_si_) {
@@ -1151,12 +1155,81 @@ sk_sp<SkImage> AmeliaContextFactory::ResolveResourceImage(
   return nullptr;
 }
 
-void AmeliaContextFactory::RenderFrameToCanvas(const viz::CompositorFrame& frame,
+void FulfillPassCopyRequests(viz::CompositorRenderPass& pass,
+                             SkCanvas* canvas,
+                             const gfx::Vector2d& surface_origin) {
+  if (pass.copy_requests.empty() || !canvas) {
+    return;
+  }
+  auto requests = std::move(pass.copy_requests);
+  for (auto& request : requests) {
+    if (request->result_format() !=
+        viz::CopyOutputRequest::ResultFormat::RGBA) {
+      request->SendError(viz::CopyOutputResult::Error::kUnknown);
+      continue;
+    }
+    gfx::Rect area = request->has_area() ? request->area() : pass.output_rect;
+    area.Intersect(pass.output_rect);
+    if (area.IsEmpty()) {
+      request->SendError(viz::CopyOutputResult::Error::kUnknown);
+      continue;
+    }
+    SkBitmap bitmap;
+    bitmap.allocN32Pixels(area.width(), area.height());
+    if (!canvas->readPixels(bitmap, area.x() - surface_origin.x(),
+                            area.y() - surface_origin.y())) {
+      request->SendError(viz::CopyOutputResult::Error::kUnknown);
+      continue;
+    }
+    gfx::Rect result_rect(area.size());
+    if (request->is_scaled()) {
+      int sw = std::max(
+          1, static_cast<int>(std::lround(static_cast<double>(area.width()) *
+                                          request->scale_to().x() /
+                                          request->scale_from().x())));
+      int sh = std::max(
+          1, static_cast<int>(std::lround(static_cast<double>(area.height()) *
+                                          request->scale_to().y() /
+                                          request->scale_from().y())));
+      SkBitmap scaled;
+      scaled.allocN32Pixels(sw, sh);
+      SkCanvas scale_canvas(scaled);
+      scale_canvas.clear(SK_ColorTRANSPARENT);
+      scale_canvas.drawImageRect(
+          bitmap.asImage(), SkRect::MakeIWH(area.width(), area.height()),
+          SkRect::MakeIWH(sw, sh), SkSamplingOptions(), nullptr,
+          SkCanvas::kFast_SrcRectConstraint);
+      bitmap = std::move(scaled);
+      result_rect = gfx::Rect(sw, sh);
+    }
+    if (request->has_result_selection()) {
+      gfx::Rect sel = request->result_selection();
+      sel.Intersect(result_rect);
+      if (sel.IsEmpty()) {
+        request->SendError(viz::CopyOutputResult::Error::kUnknown);
+        continue;
+      }
+      if (sel != result_rect) {
+        SkBitmap cropped;
+        if (!bitmap.extractSubset(&cropped, gfx::RectToSkIRect(sel))) {
+          request->SendError(viz::CopyOutputResult::Error::kUnknown);
+          continue;
+        }
+        bitmap = cropped;
+      }
+      result_rect = sel;
+    }
+    request->SendResult(std::make_unique<viz::CopyOutputSkBitmapResult>(
+        viz::CopyOutputResult::Format::RGBA, result_rect, std::move(bitmap)));
+  }
+}
+
+void AmeliaContextFactory::RenderFrameToCanvas(viz::CompositorFrame& frame,
                                                  SkCanvas* canvas) {
   if (!canvas || frame.render_pass_list.empty()) {
     return;
   }
-  std::unordered_map<uint64_t, const viz::CompositorRenderPass*> passes_by_id;
+  std::unordered_map<uint64_t, viz::CompositorRenderPass*> passes_by_id;
   for (const auto& pass : frame.render_pass_list) {
     passes_by_id[pass->id.value()] = pass.get();
   }
@@ -1166,14 +1239,17 @@ void AmeliaContextFactory::RenderFrameToCanvas(const viz::CompositorFrame& frame
     resources[res.id] = &res;
   }
   canvas->clear(SK_ColorBLACK);
-  RenderPassToCanvas(frame, *frame.render_pass_list.back(), passes_by_id,
-                     resources, canvas, /*depth=*/0);
+  auto& root_pass = *frame.render_pass_list.back();
+  RenderPassToCanvas(frame, root_pass, passes_by_id, resources, canvas,
+                     /*depth=*/0);
+  FulfillPassCopyRequests(root_pass, canvas,
+                          root_pass.output_rect.origin().OffsetFromOrigin());
 }
 
 void AmeliaContextFactory::RenderPassToCanvas(
     const viz::CompositorFrame& frame,
-    const viz::CompositorRenderPass& pass,
-    const std::unordered_map<uint64_t, const viz::CompositorRenderPass*>&
+    viz::CompositorRenderPass& pass,
+    const std::unordered_map<uint64_t, viz::CompositorRenderPass*>&
         passes_by_id,
     const std::unordered_map<viz::ResourceId,
                              const viz::TransferableResource*>& resources,
@@ -1196,13 +1272,20 @@ void AmeliaContextFactory::RenderPassToCanvas(
       if (sqs->clip_rect) {
         canvas->clipRect(gfx::RectToSkRect(*sqs->clip_rect));
       }
+      if (sqs->mask_filter_info.HasRoundedCorners()) {
+        canvas->clipRRect(
+            static_cast<SkRRect>(sqs->mask_filter_info.rounded_corner_bounds()),
+            /*doAntiAlias=*/true);
+      }
       canvas->concat(
           gfx::TransformToFlattenedSkMatrix(sqs->quad_to_target_transform));
     }
     SkPaint paint;
-    paint.setAlpha(sqs ? static_cast<U8CPU>(std::clamp(sqs->opacity, 0.f, 1.f) *
-                                            255.f)
-                       : 255);
+    if (sqs) {
+      paint.setAlpha(
+          static_cast<U8CPU>(std::clamp(sqs->opacity, 0.f, 1.f) * 255.f));
+      paint.setBlendMode(sqs->blend_mode);
+    }
     SkRect dst = gfx::RectToSkRect(quad->rect);
 
     switch (quad->material) {
@@ -1250,21 +1333,26 @@ void AmeliaContextFactory::RenderPassToCanvas(
             viz::CompositorRenderPassDrawQuad::MaterialCast(quad);
         auto rp_it = passes_by_id.find(rp_quad->render_pass_id.value());
         if (rp_it != passes_by_id.end()) {
-          const viz::CompositorRenderPass* sub_pass = rp_it->second;
+          viz::CompositorRenderPass* sub_pass = rp_it->second;
           if (!sub_pass->output_rect.IsEmpty()) {
             SkImageInfo info = SkImageInfo::MakeN32Premul(
                 sub_pass->output_rect.width(), sub_pass->output_rect.height());
             if (sk_sp<SkSurface> offscreen = SkSurfaces::Raster(info)) {
               SkCanvas* sub_canvas = offscreen->getCanvas();
+              sub_canvas->clear(SK_ColorTRANSPARENT);
               sub_canvas->translate(-sub_pass->output_rect.x(),
                                     -sub_pass->output_rect.y());
               RenderPassToCanvas(frame, *sub_pass, passes_by_id, resources,
                                  sub_canvas, depth + 1);
+              FulfillPassCopyRequests(
+                  *sub_pass, sub_canvas,
+                  sub_pass->output_rect.origin().OffsetFromOrigin());
+              SkRect src = dst.makeOffset(-sub_pass->output_rect.x(),
+                                          -sub_pass->output_rect.y());
               canvas->clipRect(dst);
-              canvas->drawImageRect(
-                  offscreen->makeImageSnapshot(),
-                  gfx::RectToSkRect(sub_pass->output_rect),
-                  SkSamplingOptions(), &paint);
+              canvas->drawImageRect(offscreen->makeImageSnapshot(), src, dst,
+                                    SkSamplingOptions(), &paint,
+                                    SkCanvas::kFast_SrcRectConstraint);
             }
           }
         }
@@ -1277,8 +1365,8 @@ void AmeliaContextFactory::RenderPassToCanvas(
         if (child_it != child_surfaces_.end() &&
             !child_it->second.frame.render_pass_list.empty()) {
           const viz::CompositorFrame& child_frame = child_it->second.frame;
-          const auto& child_root_pass = *child_frame.render_pass_list.back();
-          std::unordered_map<uint64_t, const viz::CompositorRenderPass*>
+          auto& child_root_pass = *child_frame.render_pass_list.back();
+          std::unordered_map<uint64_t, viz::CompositorRenderPass*>
               child_passes;
           for (const auto& cp : child_frame.render_pass_list) {
             child_passes[cp->id.value()] = cp.get();

@@ -102,7 +102,7 @@ void FrameCenterButton::SetText(std::optional<std::u16string> text) {
   if (!text_) {
     std::unique_ptr<gfx::RenderText> render_text =
         gfx::RenderText::CreateRenderText();
-    render_text->SetFontList(gfx::FontList({"Google Sans", "Roboto"},
+    render_text->SetFontList(gfx::FontList({"Roboto"},
                                            gfx::Font::FontStyle::NORMAL, 13,
                                            gfx::Font::Weight::NORMAL));
     render_text->SetHorizontalAlignment(gfx::ALIGN_CENTER);

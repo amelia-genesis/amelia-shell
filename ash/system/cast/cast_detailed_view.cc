@@ -92,12 +92,16 @@ std::unique_ptr<views::View> MakeButtonContainer() {
 CastDetailedView::CastDetailedView(DetailedViewDelegate* delegate)
     : TrayDetailedView(delegate) {
   CreateItems();
-  OnDevicesUpdated(CastConfigController::Get()->GetSinksAndRoutes());
-  CastConfigController::Get()->AddObserver(this);
+  if (auto* controller = CastConfigController::Get()) {
+    OnDevicesUpdated(controller->GetSinksAndRoutes());
+    controller->AddObserver(this);
+  }
 }
 
 CastDetailedView::~CastDetailedView() {
-  CastConfigController::Get()->RemoveObserver(this);
+  if (auto* controller = CastConfigController::Get()) {
+    controller->RemoveObserver(this);
+  }
 }
 
 void CastDetailedView::CreateItems() {

@@ -82,6 +82,7 @@ Depends:
  ${shlibs:Depends},
  ${misc:Depends},
  dbus-user-session,
+ fonts-roboto,
  libffi8,
  libpulse0,
  libseat1,

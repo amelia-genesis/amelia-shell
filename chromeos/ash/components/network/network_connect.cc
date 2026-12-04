@@ -35,6 +35,9 @@ namespace {
 void IgnoreDisconnectError(const std::string& error_name) {}
 
 const NetworkState* GetNetworkStateFromId(const std::string& network_id) {
+  if (!NetworkHandler::IsInitialized()) {
+    return nullptr;
+  }
   // Note: network_id === NetworkState::guid.
   return NetworkHandler::Get()
       ->network_state_handler()
@@ -194,6 +197,10 @@ bool NetworkConnectImpl::GetNetworkProfilePath(bool shared,
 
   if (!LoginState::Get()->UserHasNetworkProfile()) {
     NET_LOG(ERROR) << "User profile specified before login";
+    return false;
+  }
+
+  if (!NetworkHandler::IsInitialized()) {
     return false;
   }
 
@@ -421,7 +428,8 @@ void NetworkConnectImpl::ShowMobileSetup(const std::string& network_id) {
   }
   if (cellular->activation_state() != shill::kActivationStateActivated &&
       cellular->activation_type() == shill::kActivationTypeNonCellular &&
-      !NetworkHandler::Get()->network_state_handler()->DefaultNetwork()) {
+      (!NetworkHandler::IsInitialized() ||
+       !NetworkHandler::Get()->network_state_handler()->DefaultNetwork())) {
     delegate_->ShowMobileActivationError(network_id);
     return;
   }

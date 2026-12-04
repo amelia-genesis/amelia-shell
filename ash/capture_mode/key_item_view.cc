@@ -31,7 +31,7 @@ constexpr int kKeyItemHeight = 56;
 constexpr int kKeyItemVerticalPadding = 16;
 constexpr int kKeyItemHorizontalPadding = 20;
 constexpr gfx::Size kIconSize{20, 20};
-constexpr char kGoogleSansFont[] = "Google Sans";
+constexpr char kGoogleSansFont[] = "Roboto";
 constexpr int kKeyItemViewFontSize = 18;
 constexpr int kKeyItemViewLineHeight = 24;
 

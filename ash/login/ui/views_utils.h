@@ -28,7 +28,7 @@ inline constexpr int kLoginDefaultFontSize = 13;
 
 // The most used font on login/lock screen.
 inline constexpr char kLoginDefaultFontName[] = "Roboto";
-inline constexpr char kGoogleSansFont[] = "Google Sans";
+inline constexpr char kGoogleSansFont[] = "Roboto";
 
 inline constexpr int kDefaultLineHeight = 20;
 

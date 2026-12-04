@@ -31,10 +31,10 @@ gfx::FontList GetFontForStyle(QuickInsertEmojiItemView::Style style) {
       return gfx::FontList({"Noto Color Emoji"}, gfx::Font::NORMAL, 20,
                            gfx::Font::Weight::NORMAL);
     case QuickInsertEmojiItemView::Style::kEmoticon:
-      return gfx::FontList({"Google Sans", "Roboto"}, gfx::Font::NORMAL, 14,
+      return gfx::FontList({"Roboto"}, gfx::Font::NORMAL, 14,
                            gfx::Font::Weight::NORMAL);
     case QuickInsertEmojiItemView::Style::kSymbol:
-      return gfx::FontList({"Google Sans", "Roboto"}, gfx::Font::NORMAL, 16,
+      return gfx::FontList({"Roboto"}, gfx::Font::NORMAL, 16,
                            gfx::Font::Weight::NORMAL);
   }
 }

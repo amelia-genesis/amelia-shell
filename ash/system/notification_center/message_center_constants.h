@@ -97,7 +97,7 @@ inline constexpr auto kControlButtonsContainerCollapsedPadding =
 // and are elided. See http://b/267195370 for details.
 inline constexpr int kExpandAndControlButtonsContainerMinimumWidth = 52;
 
-inline constexpr char kGoogleSansFont[] = "Google Sans";
+inline constexpr char kGoogleSansFont[] = "Roboto";
 inline constexpr int kHeaderViewLabelSize = 12;
 inline constexpr char kNotificationBodyFontWeight = 13;
 

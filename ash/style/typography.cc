@@ -38,7 +38,7 @@ std::vector<std::string> FontNames(FontFamily family) {
   // fallback logic.
   switch (family) {
     case FontFamily::kGoogleSans:
-      return {"Google Sans", "Roboto"};
+      return {"Roboto"};
     case FontFamily::kRoboto:
       return {"Roboto"};
   }

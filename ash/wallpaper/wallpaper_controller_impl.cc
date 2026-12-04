@@ -3095,17 +3095,13 @@ void WallpaperControllerImpl::CleanUpBeforeSettingUserWallpaperInfo(
   if (account_id.HasAccountIdKey() &&
       info.type != WallpaperType::kOnceGooglePhotos &&
       info.type != WallpaperType::kDailyGooglePhotos) {
-    if (google_photos_wallpapers_dir_.empty()) {
-      CHECK_IS_TEST();
-    } else {
+    if (!google_photos_wallpapers_dir_.empty()) {
       directories_to_remove.push_back(
           GetUserGooglePhotosWallpaperDir(account_id));
     }
   }
   if (account_id.HasAccountIdKey() && info.type != WallpaperType::kSeaPen) {
-    if (sea_pen_wallpaper_dir_.empty()) {
-      CHECK_IS_TEST();
-    } else {
+    if (!sea_pen_wallpaper_dir_.empty()) {
       directories_to_remove.push_back(GetUserSeaPenWallpaperDir(account_id));
     }
   }

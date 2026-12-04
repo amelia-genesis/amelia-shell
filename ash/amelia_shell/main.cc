@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "ash/amelia_shell/amelia_app_list_client.h"
 #include "ash/amelia_shell/amelia_audio_client.h"
 #include "ash/amelia_shell/amelia_context_factory.h"
 #include "ash/amelia_shell/amelia_power_client.h"
@@ -20,8 +21,6 @@
 #include "ash/keyboard/ui/keyboard_ui.h"
 #include "ash/keyboard/ui/keyboard_ui_factory.h"
 #include "ash/public/cpp/ambient/ambient_client.h"
-#include "ash/public/cpp/app_list/app_list_client.h"
-#include "ash/public/cpp/app_list/app_list_types.h"
 #include "ash/public/cpp/ash_prefs.h"
 #include "ash/public/cpp/new_window_delegate.h"
 #include "ash/public/cpp/session/session_controller.h"
@@ -744,59 +743,6 @@ class AmeliaSyncServiceProvider final : public ash::SyncServiceProvider {
   }
 };
 
-class AmeliaAppListClient final : public ash::AppListClient {
- public:
-  void OnAppListControllerDestroyed() override {}
-  std::vector<ash::AppListSearchControlCategory> GetToggleableCategories()
-      const override {
-    return {};
-  }
-  void StartZeroStateSearch(base::OnceClosure on_done,
-                            base::TimeDelta timeout) override {
-    if (on_done) {
-      std::move(on_done).Run();
-    }
-  }
-  void StartSearch(const std::u16string& trimmed_query) override {}
-  void OpenSearchResult(int profile_id,
-                        const std::string& result_id,
-                        int event_flags,
-                        ash::AppListLaunchedFrom launched_from,
-                        ash::AppListLaunchType launch_type,
-                        int suggestion_index,
-                        bool launch_as_default) override {}
-  void InvokeSearchResultAction(const std::string& result_id,
-                                ash::SearchResultActionType action) override {}
-  void OnAppListVisibilityWillChange(bool visible) override {}
-  void OnAppListVisibilityChanged(bool visible) override {}
-  void ActivateItem(int profile_id,
-                    const std::string& id,
-                    int event_flags,
-                    ash::AppListLaunchedFrom launched_from,
-                    bool is_above_the_fold) override {}
-  void GetContextMenuModel(int profile_id,
-                           const std::string& id,
-                           ash::AppListItemContext item_context,
-                           GetContextMenuModelCallback callback) override {
-    std::move(callback).Run(nullptr);
-  }
-  void OnQuickSettingsChanged(
-      const std::string& setting_name,
-      const std::map<std::string, int>& values) override {}
-  void OnSearchResultVisibilityChanged(const std::string& id,
-                                       bool visibility) override {}
-  ash::AppListNotifier* GetNotifier() override { return nullptr; }
-  void LoadIcon(int profile_id, const std::string& app_id) override {}
-  ash::AppListSortOrder GetPermanentSortingOrder() const override {
-    return ash::AppListSortOrder::kNameAlphabetical;
-  }
-  void RecordAppsDefaultVisibility(
-      const std::vector<std::string>& apps_above_the_fold,
-      const std::vector<std::string>& apps_below_the_fold) override {}
-  bool HasReordered() override { return false; }
-  gfx::Image GetGeminiIcon() override { return gfx::Image(); }
-};
-
 gfx::ImageSkia CreateFallbackWallpaperImage() {
   SkBitmap bmp;
   bmp.allocN32Pixels(1280, 720);
@@ -965,7 +911,7 @@ int main(int argc, char** argv) {
   shell->wallpaper_controller()->SetClient(wallpaper_client.get());
   auto tray_client = std::make_unique<AmeliaSystemTrayClient>();
   shell->system_tray_model()->SetClient(tray_client.get());
-  auto app_list_client = std::make_unique<AmeliaAppListClient>();
+  auto app_list_client = std::make_unique<ash::amelia::AmeliaAppListClient>();
   shell->app_list_controller()->SetClient(app_list_client.get());
 
   auto session_client = std::make_unique<AmeliaSessionControllerClient>(
@@ -995,6 +941,7 @@ int main(int argc, char** argv) {
   shell->session_controller()->SetSessionInfo(session_info);
   session_manager->SetSessionState(session_manager::SessionState::ACTIVE);
   shell->session_controller()->NotifyFirstSessionReady();
+  app_list_client->Initialize(shell->app_list_controller());
 
   shell->wallpaper_controller()->ShowOneShotWallpaper(
       CreateFallbackWallpaperImage());
@@ -1038,6 +985,7 @@ int main(int argc, char** argv) {
   exo_display.reset();
   wm_helper.reset();
   shell->wallpaper_controller()->SetClient(nullptr);
+  shell->app_list_controller()->ClearActiveModel();
   shell->app_list_controller()->SetClient(nullptr);
   shell->system_tray_model()->SetClient(nullptr);
   session_client.reset();

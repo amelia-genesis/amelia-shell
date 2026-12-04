@@ -94,7 +94,6 @@ void CalendarListModel::FetchCalendars() {
   // Bail out early if there is no CalendarClient. This will be the case in
   // most unit tests.
   if (!client) {
-    CHECK_IS_TEST();
     return;
   }
 

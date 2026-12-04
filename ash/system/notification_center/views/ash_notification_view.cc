@@ -143,7 +143,7 @@ constexpr auto kRightContentExpandedPadding = gfx::Insets::TLBR(20, 16, 0, 0);
 constexpr auto kTimeStampInCollapsedStatePadding =
     gfx::Insets::TLBR(0, 0, 0, 16);
 
-constexpr char kGoogleSansFont[] = "Google Sans";
+constexpr char kGoogleSansFont[] = "Roboto";
 
 constexpr int kTitleLabelExpandedMaxLines = 2;
 constexpr int kTitleLabelCollapsedMaxLines = 1;

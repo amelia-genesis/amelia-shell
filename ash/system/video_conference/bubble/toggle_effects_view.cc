@@ -63,7 +63,7 @@ constexpr int kButtonSpacing = 8;
 constexpr int kButtonSpacingWithMultilineLabel = 4;
 constexpr int kMaxLinesForLabel = 2;
 
-constexpr char kGoogleSansFont[] = "Google Sans";
+constexpr char kGoogleSansFont[] = "Roboto";
 
 // A customized label for the toggle effects button. When the label has more
 // than 1 line, it will automatically adjust the padding and the spacing of the

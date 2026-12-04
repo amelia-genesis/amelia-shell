@@ -31,7 +31,7 @@ void ApplyAshFontStyles(int context,
       details.size_delta = 2;
       break;
     case CONTEXT_SHARESHEET_BUBBLE_TITLE:
-      details.typeface = "Google Sans";
+      details.typeface = "Roboto";
       details.size_delta = 4;
       break;
     case CONTEXT_TRAY_POPUP_BUTTON:

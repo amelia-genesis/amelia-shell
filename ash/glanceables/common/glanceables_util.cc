@@ -19,6 +19,9 @@ bool IsNetworkConnected() {
   if (g_is_network_connected_for_test.has_value()) {
     return g_is_network_connected_for_test.value();
   }
+  if (!NetworkHandler::IsInitialized()) {
+    return false;
+  }
 
   const auto* const network =
       NetworkHandler::Get()->network_state_handler()->DefaultNetwork();

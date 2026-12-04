@@ -134,7 +134,7 @@ void CoralGroupedIconImage::Draw(gfx::Canvas* canvas) {
       icon_four_midpoint - kExtraNumberLabelRadius,
       icon_four_midpoint - kExtraNumberLabelRadius + /*label_y_offset=*/1,
       kExtraNumberLabelSize, kExtraNumberLabelSize);
-  gfx::FontList font_list({"Google Sans"}, gfx::Font::NORMAL, 10,
+  gfx::FontList font_list({"Roboto"}, gfx::Font::NORMAL, 10,
                           gfx::Font::Weight::NORMAL);
   canvas->DrawStringRectWithFlags(
       base::NumberToString16(extra_number_), font_list,

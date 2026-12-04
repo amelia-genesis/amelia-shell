@@ -630,7 +630,6 @@ bool FocusModeSoundsController::ShouldDisplayYouTubeMusicOAuth() const {
     return active_user_prefs->GetBoolean(
         prefs::kFocusModeYTMDisplayOAuthConsent);
   }
-  CHECK_IS_TEST();
   return true;
 }
 
@@ -647,7 +646,6 @@ bool FocusModeSoundsController::ShouldDisplayYouTubeMusicFreeTrial() const {
           Shell::Get()->session_controller()->GetActivePrefService()) {
     return active_user_prefs->GetBoolean(prefs::kFocusModeYTMDisplayFreeTrial);
   }
-  CHECK_IS_TEST();
   return true;
 }
 

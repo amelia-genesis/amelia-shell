@@ -28,6 +28,7 @@
 #include "ash/system/video_conference/video_conference_common.h"
 #include "base/environment.h"
 #include "base/files/file_path.h"
+#include "base/files/file_util.h"
 #include "base/functional/callback.h"
 #include "base/path_service.h"
 #include "base/time/time.h"
@@ -53,7 +54,10 @@ namespace {
 base::FilePath GetStandaloneDownloadsDir() {
   base::FilePath home;
   if (base::PathService::Get(base::DIR_HOME, &home)) {
-    return home.Append("Downloads");
+    base::FilePath downloads = home.Append("Downloads");
+    if (base::CreateDirectory(downloads)) {
+      return downloads;
+    }
   }
   return base::FilePath("/tmp");
 }

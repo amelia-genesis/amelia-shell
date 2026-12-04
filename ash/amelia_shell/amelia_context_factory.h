@@ -79,8 +79,8 @@ class AmeliaContextFactory final : public ui::ContextFactory,
   void RemoveChildSink(const viz::FrameSinkId& frame_sink_id);
 
   // Renders |frame| onto |canvas| resolving child SurfaceDrawQuads and
-  // SharedImages from |shared_image_manager_|.
-  void RenderFrameToCanvas(const viz::CompositorFrame& frame, SkCanvas* canvas);
+  // SharedImages from |shared_image_manager_| and fulfills any CopyOutputRequests.
+  void RenderFrameToCanvas(viz::CompositorFrame& frame, SkCanvas* canvas);
 
   gpu::SharedImageInterfaceInProcess* shared_image_interface() const {
     return shared_image_interface_.get();
@@ -118,8 +118,8 @@ class AmeliaContextFactory final : public ui::ContextFactory,
                                       bool force_opaque = false);
   void RenderPassToCanvas(
       const viz::CompositorFrame& frame,
-      const viz::CompositorRenderPass& pass,
-      const std::unordered_map<uint64_t, const viz::CompositorRenderPass*>&
+      viz::CompositorRenderPass& pass,
+      const std::unordered_map<uint64_t, viz::CompositorRenderPass*>&
           passes_by_id,
       const std::unordered_map<viz::ResourceId,
                                const viz::TransferableResource*>& resources,
