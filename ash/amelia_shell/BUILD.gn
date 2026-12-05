@@ -13,6 +13,10 @@ pkg_config("amelia_libpulse") {
   packages = [ "libpulse" ]
 }
 
+pkg_config("amelia_gdk_pixbuf") {
+  packages = [ "gdk-pixbuf-2.0" ]
+}
+
 # Repack only the UI, string, icon, keyboard, and ChromeOS resources present in
 # the standalone tree (no //third_party/blink or //ui/webui/resources deps).
 repack("amelia_shell_100_percent") {
@@ -71,8 +75,14 @@ executable("amelia_shell") {
     "amelia_desktop_entry.h",
     "amelia_power_client.cc",
     "amelia_power_client.h",
+    "amelia_shelf_controller.cc",
+    "amelia_shelf_controller.h",
     "amelia_shell_delegate.cc",
     "amelia_shell_delegate.h",
+    "amelia_theme_sync.cc",
+    "amelia_theme_sync.h",
+    "amelia_wallpaper_manager.cc",
+    "amelia_wallpaper_manager.h",
     "main.cc",
   ]
 
@@ -95,6 +105,7 @@ executable("amelia_shell") {
     "//chromeos/ash/components/dbus/typecd",
     "//chromeos/ash/components/geolocation",
     "//chromeos/ash/components/login/login_state",
+    "//chromeos/ash/components/signin:identity_manager_provider",
     "//chromeos/ash/components/sync:sync_service_provider",
     "//chromeos/ash/components/system",
     "//chromeos/ash/services/recording/public/mojom",
@@ -109,6 +120,7 @@ executable("amelia_shell") {
     "//components/prefs",
     "//components/session_manager/core",
     "//components/sync",
+    "//components/user_education/common",
     "//components/user_manager",
     "//components/version_info",
     "//components/viz/common",
@@ -132,6 +144,8 @@ executable("amelia_shell") {
     "//ui/aura",
     "//ui/base",
     "//ui/base/ime/ash",
+    "//ui/chromeos/styles:cros_tokens_color_mappings",
+    "//ui/color",
     "//ui/compositor",
     "//ui/display",
     "//ui/display/manager",
@@ -140,6 +154,7 @@ executable("amelia_shell") {
     "//ui/gfx/codec",
     "//ui/gl",
     "//ui/gl/init",
+    "//ui/menus",
     "//ui/ozone",
     "//ui/platform_window",
     "//ui/views",
@@ -147,10 +162,14 @@ executable("amelia_shell") {
     "//url",
   ]
 
-  configs += [ ":amelia_libpulse" ]
+  defines = [ "AMELIA_USE_GDK_PIXBUF=1" ]
+  configs += [
+    ":amelia_gdk_pixbuf",
+    ":amelia_libpulse",
+  ]
 
   if (ozone_platform_x11) {
-    defines = [ "AMELIA_OZONE_X11=1" ]
+    defines += [ "AMELIA_OZONE_X11=1" ]
     deps += [
       "//ui/base/x",
       "//ui/gfx/x",

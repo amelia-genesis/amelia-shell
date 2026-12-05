@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Copyright 2026 The Amelia Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+set -euo pipefail
+
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/amelia-shell"
+CONFIG_FILE="$CONFIG_DIR/wallpaper.conf"
+
+usage() {
+  cat <<'EOF'
+Usage:
+  amelia-wallpaper set <image-path> [fill|center|stretch|tile]
+  amelia-wallpaper get
+  amelia-wallpaper picker
+EOF
+}
+
+cmd="${1:-}"
+case "$cmd" in
+  set)
+    if [[ $# -lt 2 ]]; then
+      usage >&2
+      exit 2
+    fi
+    img_path="$2"
+    layout="${3:-fill}"
+    case "$layout" in
+      fill|center|fit|stretch|tile) ;;
+      *)
+        echo "amelia-wallpaper: unsupported layout '$layout' (use fill|center|stretch|tile)" >&2
+        exit 2
+        ;;
+    esac
+    if [[ ! -f "$img_path" ]]; then
+      echo "amelia-wallpaper: file not found: $img_path" >&2
+      exit 1
+    fi
+    resolved="$(realpath -- "$img_path" 2>/dev/null || readlink -f -- "$img_path" || printf '%s' "$img_path")"
+    mkdir -p "$CONFIG_DIR"
+    tmp_file="$CONFIG_FILE.tmp.$$"
+    printf 'path=%s\nlayout=%s\n' "$resolved" "$layout" > "$tmp_file"
+    mv -f "$tmp_file" "$CONFIG_FILE"
+    ;;
+  get)
+    if [[ -f "$CONFIG_FILE" ]]; then
+      cat "$CONFIG_FILE"
+    else
+      echo "path="
+      echo "layout=fill"
+    fi
+    ;;
+  picker)
+    if command -v amelia-wallpaper-picker >/dev/null 2>&1; then
+      exec amelia-wallpaper-picker
+    elif [[ -x /usr/bin/amelia-wallpaper-picker ]]; then
+      exec /usr/bin/amelia-wallpaper-picker
+    elif command -v zenity >/dev/null 2>&1; then
+      selected="$(zenity --file-selection --title='Choose Wallpaper' \
+        --file-filter='Images | *.png *.jpg *.jpeg *.webp *.bmp' 2>/dev/null || true)"
+      if [[ -n "$selected" ]]; then
+        exec "$0" set "$selected" fill
+      fi
+    else
+      echo "amelia-wallpaper: no wallpaper picker installed." >&2
+      exit 1
+    fi
+    ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
+esac

@@ -53,11 +53,17 @@ void UserEducationController::RegisterProfilePrefs(
 std::optional<ui::ElementIdentifier>
 UserEducationController::GetElementIdentifierForAppId(
     const std::string& app_id) const {
+  if (!delegate_) {
+    return std::nullopt;
+  }
   return delegate_->GetElementIdentifierForAppId(app_id);
 }
 
 std::optional<bool> UserEducationController::IsNewUser(
     UserEducationPrivateApiKey) const {
+  if (!delegate_) {
+    return std::nullopt;
+  }
   // NOTE: User education in Ash is currently only supported for the primary
   // user profile. This is a self-imposed restriction.
   auto account_id = Shell::Get()->session_controller()->GetActiveAccountId();
@@ -70,6 +76,9 @@ void UserEducationController::LaunchSystemWebAppAsync(
     SystemWebAppType system_web_app_type,
     apps::LaunchSource launch_source,
     int64_t display_id) {
+  if (!delegate_) {
+    return;
+  }
   // NOTE: User education in Ash is currently only supported for the primary
   // user profile. This is a self-imposed restriction.
   auto account_id = Shell::Get()->session_controller()->GetActiveAccountId();

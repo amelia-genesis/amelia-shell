@@ -30,21 +30,20 @@
 namespace ash::amelia {
 namespace {
 
-constexpr std::array<std::string_view, 8> kTerminalCandidates = {
-    "x-terminal-emulator", "foot",           "alacritty", "kitty",
-    "gnome-terminal",      "xfce4-terminal", "konsole",   "xterm",
+constexpr std::array<std::string_view, 9> kTerminalCandidates = {
+    "ptyxis",         "foot",           "x-terminal-emulator",
+    "alacritty",      "kitty",          "gnome-terminal",
+    "xfce4-terminal", "konsole",        "xterm",
 };
 
-constexpr std::array<std::string_view, 9> kIconSizes = {
-    "128x128", "96x96", "64x64", "48x48", "256x256",
-    "512x512", "32x32", "24x24", "16x16",
+constexpr std::array<std::string_view, 10> kIconSizes = {
+    "scalable", "128x128", "96x96", "64x64", "48x48",
+    "256x256",  "512x512", "32x32", "24x24", "16x16",
 };
 
-constexpr std::array<std::string_view, 4> kIconThemes = {
-    "hicolor",
-    "Adwaita",
-    "Papirus",
-    "breeze",
+constexpr std::array<std::string_view, 7> kIconThemes = {
+    "Amelia-Icons", "Amelia-Icons-Dark", "Papirus", "Papirus-Dark",
+    "Adwaita",      "breeze",            "hicolor",
 };
 
 constexpr std::array<std::string_view, 6> kIconContexts = {
@@ -473,7 +472,8 @@ std::vector<std::string> BuildLaunchCommand(const DesktopAppEntry& entry,
       std::vector<std::string> wrapped;
       wrapped.reserve(argv.size() + 2);
       wrapped.emplace_back(term);
-      wrapped.emplace_back(term == "gnome-terminal" ? "--" : "-e");
+      wrapped.emplace_back(
+          (term == "gnome-terminal" || term == "ptyxis") ? "--" : "-e");
       for (std::string& arg : argv) {
         wrapped.push_back(std::move(arg));
       }
@@ -549,24 +549,35 @@ base::FilePath ResolveDesktopIconPath(
   if (icon_name.empty()) {
     return base::FilePath();
   }
+  auto is_supported_ext = [](std::string_view p) {
+    return base::EndsWith(p, ".svg", base::CompareCase::INSENSITIVE_ASCII) ||
+           base::EndsWith(p, ".png", base::CompareCase::INSENSITIVE_ASCII) ||
+           base::EndsWith(p, ".webp", base::CompareCase::INSENSITIVE_ASCII) ||
+           base::EndsWith(p, ".xpm", base::CompareCase::INSENSITIVE_ASCII);
+  };
   if (icon_name.find('/') != std::string_view::npos) {
     base::FilePath direct(icon_name);
-    if (base::EndsWith(icon_name, ".png", base::CompareCase::INSENSITIVE_ASCII) &&
-        base::PathExists(direct)) {
+    if (is_supported_ext(icon_name) && base::PathExists(direct)) {
       return direct;
     }
     return base::FilePath();
   }
 
-  std::string png_name(icon_name);
-  if (!base::EndsWith(icon_name, ".png",
-                      base::CompareCase::INSENSITIVE_ASCII)) {
-    png_name += ".png";
+  std::vector<std::string> candidates;
+  if (is_supported_ext(icon_name)) {
+    candidates.emplace_back(icon_name);
+  } else {
+    candidates.push_back(std::string(icon_name) + ".svg");
+    candidates.push_back(std::string(icon_name) + ".png");
+    candidates.push_back(std::string(icon_name) + ".webp");
+    candidates.push_back(std::string(icon_name) + ".xpm");
   }
   for (const base::FilePath& dir : search_dirs) {
-    base::FilePath candidate = dir.Append(png_name);
-    if (base::PathExists(candidate)) {
-      return candidate;
+    for (const std::string& filename : candidates) {
+      base::FilePath candidate = dir.Append(filename);
+      if (base::PathExists(candidate)) {
+        return candidate;
+      }
     }
   }
   return base::FilePath();

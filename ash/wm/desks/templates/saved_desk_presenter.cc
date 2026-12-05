@@ -325,13 +325,18 @@ SavedDeskPresenter::SavedDeskPresenter(OverviewSession* overview_session)
   DCHECK(overview_session_);
 
   auto* desk_model = GetDeskModel();
-  desk_model_observation_.Observe(desk_model);
+  if (desk_model) {
+    desk_model_observation_.Observe(desk_model);
+  }
 }
 
 SavedDeskPresenter::~SavedDeskPresenter() = default;
 
 size_t SavedDeskPresenter::GetEntryCount(DeskTemplateType type) const {
   auto* model = GetDeskModel();
+  if (!model) {
+    return 0;
+  }
   switch (type) {
     case DeskTemplateType::kTemplate:
       return model->GetDeskTemplateEntryCount();
@@ -346,6 +351,9 @@ size_t SavedDeskPresenter::GetEntryCount(DeskTemplateType type) const {
 
 size_t SavedDeskPresenter::GetMaxEntryCount(DeskTemplateType type) const {
   auto* model = GetDeskModel();
+  if (!model) {
+    return 0;
+  }
   switch (type) {
     case DeskTemplateType::kTemplate:
       return model->GetMaxDeskTemplateEntryCount();
@@ -362,7 +370,8 @@ ash::DeskTemplate* SavedDeskPresenter::FindOtherEntryWithName(
     const std::u16string& name,
     ash::DeskTemplateType type,
     const base::Uuid& uuid) const {
-  return GetDeskModel()->FindOtherEntryWithName(name, type, uuid);
+  auto* model = GetDeskModel();
+  return model ? model->FindOtherEntryWithName(name, type, uuid) : nullptr;
 }
 
 void SavedDeskPresenter::UpdateUIForSavedDeskLibrary() {
@@ -401,8 +410,12 @@ void SavedDeskPresenter::UpdateUIForSavedDeskLibrary() {
 void SavedDeskPresenter::DeleteEntry(
     const base::Uuid& uuid,
     std::optional<DeskTemplateType> record_for_type) {
+  auto* model = GetDeskModel();
+  if (!model) {
+    return;
+  }
   weak_ptr_factory_.InvalidateWeakPtrs();
-  GetDeskModel()->DeleteEntry(
+  model->DeleteEntry(
       uuid,
       base::BindOnce(&SavedDeskPresenter::OnDeleteEntry,
                      weak_ptr_factory_.GetWeakPtr(), uuid, record_for_type));
@@ -471,17 +484,22 @@ void SavedDeskPresenter::SaveOrUpdateSavedDesk(
 
   const auto saved_desk_name = saved_desk->template_name();
 
+  auto* model = GetDeskModel();
+  if (!model) {
+    return;
+  }
+
   // While we still find duplicate names iterate the duplicate number. i.e.
   // if there are 4 duplicates of some template name then this iterates until
   // the current template will be named 5.
-  while (GetDeskModel()->FindOtherEntryWithName(
+  while (model->FindOtherEntryWithName(
       saved_desk->template_name(), saved_desk->type(), saved_desk->uuid())) {
     saved_desk->set_template_name(
         AppendDuplicateNumberToDuplicateName(saved_desk->template_name()));
   }
 
   // Save or update `desk_template` as an entry in DeskModel.
-  GetDeskModel()->AddOrUpdateEntry(
+  model->AddOrUpdateEntry(
       std::move(saved_desk),
       base::BindOnce(&SavedDeskPresenter::OnAddOrUpdateEntry,
                      weak_ptr_factory_.GetWeakPtr(), is_update, root_window,
@@ -506,7 +524,11 @@ void SavedDeskPresenter::EntriesRemovedRemotely(
 void SavedDeskPresenter::GetAllEntries(const base::Uuid& item_to_focus,
                                        const std::u16string& saved_desk_name,
                                        aura::Window* const root_window) {
-  auto result = GetDeskModel()->GetAllEntries();
+  auto* model = GetDeskModel();
+  if (!model) {
+    return;
+  }
+  auto result = model->GetAllEntries();
 
   if (result.status != desks_storage::DeskModel::GetAllEntriesStatus::kOk)
     return;

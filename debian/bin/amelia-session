@@ -19,6 +19,11 @@ export MOZ_ENABLE_WAYLAND="${MOZ_ENABLE_WAYLAND:-1}"
 export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland;xcb}"
 export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-wayland,x11}"
 export CLUTTER_BACKEND="${CLUTTER_BACKEND:-wayland}"
+export GTK_ICON_THEME="${GTK_ICON_THEME:-Amelia-Icons}"
+
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/amelia-shell"
+mkdir -p "$STATE_DIR"
+SESSION_LOG="$STATE_DIR/amelia-shell.log"
 
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 export XDG_RUNTIME_DIR="$RUNTIME_DIR"
@@ -89,7 +94,7 @@ trap cleanup EXIT INT TERM HUP
 "$SHELL_BIN" \
   --ash-enable-wayland-server \
   --wayland-server-socket="$EXO_SOCKET" \
-  "$@" &
+  "$@" 2> >(tee -a "$SESSION_LOG" >&2) &
 SHELL_PID=$!
 PIDS+=("$SHELL_PID")
 

@@ -1,3 +1,28 @@
+amelia-shell (0.1.0-9) testing; urgency=medium
+
+  * Fix immediate App Drawer SIGSEGV by implementing AmeliaUserEducationDelegate
+    and guarding UserEducationController null delegates.
+  * Fix folder drag-out infinite recursion, Shelf drag-to-pin null
+    ShelfItemFactory crash, parentless menu NativeWidgetAura crash via
+    AmeliaViewsDelegate::OnBeforeWidgetInit, DeskButton/Overview null DeskModel
+    crashes, CaptureMode RecordingService/SelectFileDialog crashes, FocusMode
+    SoundscapesDownloader use-after-move and null AshWebViewFactory, NearbyShare
+    IdentityManagerProvider CHECK_DEREF, AccessibilityController null client,
+    AudioDetailedView null live caption widgets, and Cast/Network null guards.
+  * Add AmeliaShelfController with default core app pinning and drag-to-pin
+    persistence, wire NewWindowDelegate & SystemTrayClient to core GTK4/MD3
+    desktop apps (nautilus, ptyxis, gnome-system-monitor, gnome-calculator,
+    loupe, pavucontrol, blueman, nm-connection-editor), and add SVG icon loading
+    via gdk-pixbuf-2.0.
+  * Replace solid-blue fallback wallpaper with AmeliaWallpaperManager (in-process
+    PNG/JPEG/WebP decode, FilePathWatcher live updates, system defaults),
+    BSD-3-Clause GTK4/Libadwaita amelia-wallpaper-picker, and amelia-wallpaper CLI.
+  * Add AmeliaThemeSync to export Ash Material Design 3 tokens to GTK4, GTK3,
+    foot, and gsettings, plus Amelia-Icons/Amelia-Icons-Dark overlay combining
+    Papirus with Material Symbols Rounded Filled 400 symbolic icons.
+
+ -- Limorina <limorina@users.noreply.github.com>  Sat, 05 Dec 2026 15:35:00 +0700
+
 amelia-shell (0.1.0-8) testing; urgency=medium
 
   * Populate standalone App Drawer from XDG .desktop files with PNG icon

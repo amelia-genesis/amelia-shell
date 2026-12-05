@@ -1,0 +1,33 @@
+[Icon Theme]
+Name=Amelia Icons Dark
+Comment=Material Symbols Rounded (Filled 400) UI symbolic overlay on Papirus Dark
+Inherits=Papirus-Dark,Papirus,Adwaita,hicolor
+Directories=scalable/actions,scalable/places,scalable/status,scalable/ui
+
+[scalable/actions]
+Context=Actions
+Size=24
+MinSize=16
+MaxSize=256
+Type=Scalable
+
+[scalable/places]
+Context=Places
+Size=24
+MinSize=16
+MaxSize=256
+Type=Scalable
+
+[scalable/status]
+Context=Status
+Size=24
+MinSize=16
+MaxSize=256
+Type=Scalable
+
+[scalable/ui]
+Context=UI
+Size=24
+MinSize=16
+MaxSize=256
+Type=Scalable

@@ -24,12 +24,22 @@ override_dh_auto_install:
 	           debian/amelia-shell/usr/bin \
 	           debian/amelia-shell/usr/libexec \
 	           debian/amelia-shell/usr/lib/systemd/user \
+	           debian/amelia-shell/usr/share/applications \
 	           debian/amelia-shell/usr/share/dbus-1/services \
+	           debian/amelia-shell/usr/share/icons/Amelia-Icons \
+	           debian/amelia-shell/usr/share/icons/Amelia-Icons-Dark \
 	           debian/amelia-shell/usr/share/wayland-sessions \
 	           debian/amelia-shell/usr/share/xdg-desktop-portal/portals
 	install -m 0755 $(OUT_DIR)/amelia-shell debian/amelia-shell/usr/lib/amelia-shell/amelia-shell
 	ln -s ../lib/amelia-shell/amelia-shell debian/amelia-shell/usr/bin/amelia-shell
 	install -m 0755 debian/bin/amelia-session debian/amelia-shell/usr/bin/amelia-session
+	install -m 0755 debian/bin/amelia-wallpaper debian/amelia-shell/usr/bin/amelia-wallpaper
+	install -m 0755 debian/bin/amelia-wallpaper-picker debian/amelia-shell/usr/bin/amelia-wallpaper-picker
+	install -m 0644 debian/amelia-wallpaper.desktop debian/amelia-shell/usr/share/applications/amelia-wallpaper.desktop
+	install -m 0644 debian/icons/Amelia-Icons/index.theme debian/amelia-shell/usr/share/icons/Amelia-Icons/index.theme
+	install -m 0644 debian/icons/Amelia-Icons-Dark/index.theme debian/amelia-shell/usr/share/icons/Amelia-Icons-Dark/index.theme
+	cp -a debian/icons/Amelia-Icons/scalable debian/amelia-shell/usr/share/icons/Amelia-Icons/
+	cp -a debian/icons/Amelia-Icons/scalable debian/amelia-shell/usr/share/icons/Amelia-Icons-Dark/
 	install -m 0644 debian/amelia-shell.desktop debian/amelia-shell/usr/share/wayland-sessions/amelia-shell.desktop
 	install -m 0755 $(OUT_DIR)/helpers/sommelier debian/amelia-shell/usr/bin/sommelier
 	install -m 0755 $(OUT_DIR)/helpers/xdg-desktop-portal-ash debian/amelia-shell/usr/libexec/xdg-desktop-portal-ash

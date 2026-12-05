@@ -128,7 +128,8 @@ void CastDetailedView::UpdateReceiverListFromCachedData() {
 
   // Per product requirement, access code receiver should be shown before other
   // receivers.
-  if (CastConfigController::Get()->AccessCodeCastingEnabled() &&
+  auto* cast_controller = CastConfigController::Get();
+  if (cast_controller && cast_controller->AccessCodeCastingEnabled() &&
       (Shell::Get()->session_controller()->GetSessionState() !=
        session_manager::SessionState::LOCKED)) {
     AddAccessCodeCastButton(item_container);
@@ -178,7 +179,9 @@ void CastDetailedView::HandleViewClicked(views::View* view) {
     // `CastToSink()` sometimes opens a screen picker, which causes a window
     // activation, which closes the quick settings bubble and deletes `this`.
     auto weak_this = weak_factory_.GetWeakPtr();
-    CastConfigController::Get()->CastToSink(it->second);
+    if (auto* cast_controller = CastConfigController::Get()) {
+      cast_controller->CastToSink(it->second);
+    }
     base::RecordAction(
         base::UserMetricsAction("StatusArea_Cast_Detailed_Launch_Cast"));
     // Close the system tray to emphasize the pinned Cast notification.
@@ -195,16 +198,22 @@ void CastDetailedView::HandleViewClicked(views::View* view) {
 }
 
 void CastDetailedView::StopCasting(const std::string& route_id) {
-  CastConfigController::Get()->StopCasting(route_id);
+  if (auto* cast_controller = CastConfigController::Get()) {
+    cast_controller->StopCasting(route_id);
+  }
   CloseBubble();  // Deletes `this`.
 }
 
 void CastDetailedView::FreezePressed(const std::string& route_id,
                                      bool is_frozen) {
+  auto* cast_controller = CastConfigController::Get();
+  if (!cast_controller) {
+    return;
+  }
   if (is_frozen) {
-    CastConfigController::Get()->UnfreezeRoute(route_id);
+    cast_controller->UnfreezeRoute(route_id);
   } else {
-    CastConfigController::Get()->FreezeRoute(route_id);
+    cast_controller->FreezeRoute(route_id);
     CloseBubble();
   }
 }

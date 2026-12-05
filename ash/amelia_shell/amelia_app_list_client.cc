@@ -4,9 +4,14 @@
 
 #include "ash/amelia_shell/amelia_app_list_client.h"
 
+#if defined(AMELIA_USE_GDK_PIXBUF)
+#include <gdk-pixbuf/gdk-pixbuf.h>
+#endif
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <string>
@@ -18,6 +23,8 @@
 #include "ash/app_list/model/app_list_item.h"
 #include "ash/app_list/model/app_list_item_list.h"
 #include "ash/app_list/model/search/search_result.h"
+#include "ash/public/cpp/app_menu_constants.h"
+#include "ash/public/cpp/shelf_model.h"
 #include "base/files/file_util.h"
 #include "base/i18n/case_conversion.h"
 #include "base/strings/string_number_conversions.h"
@@ -27,6 +34,8 @@
 #include "components/sync/model/string_ordinal.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "third_party/skia/include/core/SkImageInfo.h"
+#include "third_party/skia/include/core/SkPixmap.h"
 #include "ui/base/models/image_model.h"
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/codec/png_codec.h"
@@ -35,6 +44,7 @@
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/gfx/image/image.h"
+#include "ui/menus/simple_menu_model.h"
 
 namespace ash::amelia {
 namespace {
@@ -79,21 +89,106 @@ gfx::ImageSkia CreateFallbackAppIcon(const DesktopAppEntry& entry) {
   return gfx::ImageSkia::CreateFrom1xBitmap(canvas.GetBitmap());
 }
 
+#if defined(AMELIA_USE_GDK_PIXBUF)
+SkBitmap DecodeIconViaGdkPixbuf(const base::FilePath& icon_path,
+                                int target_size) {
+  GError* error = nullptr;
+  GdkPixbuf* pixbuf = gdk_pixbuf_new_from_file_at_scale(
+      icon_path.value().c_str(), target_size, target_size, TRUE, &error);
+  if (error) {
+    g_error_free(error);
+  }
+  if (!pixbuf) {
+    return SkBitmap();
+  }
+  if (!gdk_pixbuf_get_has_alpha(pixbuf)) {
+    GdkPixbuf* with_alpha = gdk_pixbuf_add_alpha(pixbuf, FALSE, 0, 0, 0);
+    g_object_unref(pixbuf);
+    pixbuf = with_alpha;
+  }
+  SkBitmap bmp;
+  if (pixbuf) {
+    const int w = gdk_pixbuf_get_width(pixbuf);
+    const int h = gdk_pixbuf_get_height(pixbuf);
+    const int rowstride = gdk_pixbuf_get_rowstride(pixbuf);
+    const guchar* pixels = gdk_pixbuf_get_pixels(pixbuf);
+    if (w > 0 && h > 0 && pixels) {
+      SkImageInfo src_info =
+          SkImageInfo::Make(w, h, kRGBA_8888_SkColorType, kUnpremul_SkAlphaType);
+      SkPixmap src_pixmap(src_info, pixels, rowstride);
+      bmp.allocN32Pixels(w, h);
+      if (src_pixmap.readPixels(bmp.pixmap())) {
+        bmp.setImmutable();
+      } else {
+        bmp.reset();
+      }
+    }
+    g_object_unref(pixbuf);
+  }
+  return bmp;
+}
+#endif
+
 gfx::ImageSkia LoadOrCreateAppIcon(
     const DesktopAppEntry& entry,
     const std::vector<base::FilePath>& search_dirs) {
   base::FilePath icon_path = ResolveDesktopIconPath(entry.icon, search_dirs);
   if (!icon_path.empty()) {
-    if (std::optional<std::vector<uint8_t>> bytes =
-            base::ReadFileToBytes(icon_path)) {
-      SkBitmap bmp = gfx::PNGCodec::Decode(*bytes);
-      if (!bmp.drawsNothing()) {
-        return gfx::ImageSkia::CreateFrom1xBitmap(bmp);
+#if defined(AMELIA_USE_GDK_PIXBUF)
+    SkBitmap gdk_bmp = DecodeIconViaGdkPixbuf(icon_path, 64);
+    if (!gdk_bmp.drawsNothing()) {
+      return gfx::ImageSkia::CreateFrom1xBitmap(gdk_bmp);
+    }
+#endif
+    if (base::EndsWith(icon_path.value(), ".png",
+                       base::CompareCase::INSENSITIVE_ASCII)) {
+      if (std::optional<std::vector<uint8_t>> bytes =
+              base::ReadFileToBytes(icon_path)) {
+        SkBitmap bmp = gfx::PNGCodec::Decode(*bytes);
+        if (!bmp.drawsNothing()) {
+          return gfx::ImageSkia::CreateFrom1xBitmap(bmp);
+        }
       }
     }
   }
   return CreateFallbackAppIcon(entry);
 }
+
+class AmeliaAppContextMenuModel final : public ui::SimpleMenuModel,
+                                        public ui::SimpleMenuModel::Delegate {
+ public:
+  AmeliaAppContextMenuModel(AmeliaAppListClient* client, std::string app_id)
+      : ui::SimpleMenuModel(this),
+        client_(client),
+        app_id_(std::move(app_id)) {
+    AddItem(ash::LAUNCH_NEW, u"Open");
+    if (auto* shelf_model = ash::ShelfModel::Get()) {
+      const bool pinned = shelf_model->IsAppPinned(app_id_);
+      AddItem(ash::TOGGLE_PIN, pinned ? u"Unpin from shelf" : u"Pin to shelf");
+    }
+  }
+  ~AmeliaAppContextMenuModel() override = default;
+
+  void ExecuteCommand(int command_id, int event_flags) override {
+    if (command_id == ash::LAUNCH_NEW) {
+      if (client_) {
+        client_->LaunchById(app_id_);
+      }
+    } else if (command_id == ash::TOGGLE_PIN) {
+      if (auto* shelf_model = ash::ShelfModel::Get()) {
+        if (shelf_model->IsAppPinned(app_id_)) {
+          shelf_model->UnpinAppWithID(app_id_);
+        } else {
+          shelf_model->AddAndPinAppWithFactoryConstructedDelegate(app_id_);
+        }
+      }
+    }
+  }
+
+ private:
+  raw_ptr<AmeliaAppListClient> client_;
+  std::string app_id_;
+};
 
 class AmeliaSearchResult final : public ash::SearchResult {
  public:
@@ -171,6 +266,17 @@ void AmeliaAppListClient::LaunchById(const std::string& id) {
   if (controller_) {
     controller_->DismissAppList();
   }
+}
+
+const DesktopAppEntry* AmeliaAppListClient::FindEntryById(
+    const std::string& id) const {
+  auto it = entries_by_id_.find(id);
+  return it != entries_by_id_.end() ? &it->second : nullptr;
+}
+
+gfx::ImageSkia AmeliaAppListClient::GetIconById(const std::string& id) const {
+  auto it = icons_by_id_.find(id);
+  return it != icons_by_id_.end() ? it->second : gfx::ImageSkia();
 }
 
 void AmeliaAppListClient::OnAppListControllerDestroyed() {
@@ -283,7 +389,12 @@ void AmeliaAppListClient::GetContextMenuModel(
     const std::string& id,
     ash::AppListItemContext item_context,
     GetContextMenuModelCallback callback) {
-  std::move(callback).Run(nullptr);
+  if (!entries_by_id_.contains(id)) {
+    std::move(callback).Run(nullptr);
+    return;
+  }
+  std::move(callback).Run(
+      std::make_unique<AmeliaAppContextMenuModel>(this, id));
 }
 
 void AmeliaAppListClient::OnQuickSettingsChanged(
@@ -344,7 +455,10 @@ void AmeliaAppListClient::RequestMoveItemToRoot(
     std::string id,
     syncer::StringOrdinal target_position) {
   if (ash::AppListItem* item = model_.FindItem(id)) {
-    model_.MoveItemToRootAt(item, target_position);
+    model_.MoveItemToFolder(item, std::string());
+    if (target_position.IsValid()) {
+      model_.SetItemPosition(item, target_position);
+    }
   }
 }
 

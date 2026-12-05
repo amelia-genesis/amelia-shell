@@ -320,7 +320,7 @@ void VPNListNetworkEntry::UpdateFromNetworkState(
   AddIconAndLabel(image, label);
   if (chromeos::network_config::StateIsConnected(vpn->connection_state)) {
     SetupConnectedScrollListItem(this);
-    if (IsVpnConfigAllowed()) {
+    if (IsVpnConfigAllowed() && NetworkConnect::Get()) {
       auto disconnect_button = std::make_unique<PillButton>(
           // TODO(stevenjb): Replace with mojo API. https://crbug.com/862420.
           base::BindRepeating(&NetworkConnect::DisconnectFromNetworkId,

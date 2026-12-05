@@ -89,6 +89,12 @@ class SoundscapesDownloaderImpl : public SoundscapesDownloader {
   ~SoundscapesDownloaderImpl() override = default;
 
   void FetchConfiguration(ConfigurationCallback callback) override {
+    auto url_loader_factory = GetUrlLoaderFactory();
+    if (!url_loader_factory) {
+      std::move(callback).Run(std::nullopt);
+      return;
+    }
+
     GURL destination = configuration_.host.Resolve(configuration_.config_path);
     pending_request_ = CreateSimpleURLLoader(destination);
     network::SimpleURLLoader::BodyAsStringCallback handler =
@@ -98,11 +104,6 @@ class SoundscapesDownloaderImpl : public SoundscapesDownloader {
     const int retry_mode = network::SimpleURLLoader::RETRY_ON_5XX |
                            network::SimpleURLLoader::RETRY_ON_NETWORK_CHANGE |
                            network::SimpleURLLoader::RETRY_ON_NAME_NOT_RESOLVED;
-    auto url_loader_factory = GetUrlLoaderFactory();
-    if (!url_loader_factory) {
-      std::move(callback).Run(std::nullopt);
-      return;
-    }
 
     pending_request_->SetRetryOptions(kMaxRetries, retry_mode);
     pending_request_->DownloadToString(url_loader_factory.get(),

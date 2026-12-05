@@ -26,6 +26,7 @@
 #include "ash/system/focus_mode/sounds/youtube_music/youtube_music_client.h"
 #include "ash/system/media/media_notification_provider.h"
 #include "ash/system/video_conference/video_conference_common.h"
+#include "ash/user_education/user_education_delegate.h"
 #include "base/environment.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
@@ -38,9 +39,11 @@
 #include "components/global_media_controls/public/constants.h"
 #include "components/global_media_controls/public/views/media_item_ui_device_selector.h"
 #include "components/global_media_controls/public/views/media_item_ui_footer.h"
+#include "components/user_education/common/tutorial/tutorial_description.h"
 #include "components/version_info/channel.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "third_party/skia/include/core/SkBitmap.h"
+#include "ui/base/interaction/element_identifier.h"
 #include "ui/base/models/image_model.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/image/image.h"
@@ -368,6 +371,50 @@ class AmeliaNearbyShareDelegate final : public NearbyShareDelegate {
   void SetVisibility(::nearby_share::mojom::Visibility visibility) override {}
 };
 
+class AmeliaUserEducationDelegate final : public UserEducationDelegate {
+ public:
+  std::optional<ui::ElementIdentifier> GetElementIdentifierForAppId(
+      const std::string& app_id) const override {
+    return std::nullopt;
+  }
+  const std::optional<bool>& IsNewUser(
+      const AccountId& account_id) const override {
+    return is_new_user_;
+  }
+  bool IsTutorialRegistered(const AccountId& account_id,
+                            TutorialId tutorial_id) const override {
+    return false;
+  }
+  void RegisterTutorial(
+      const AccountId& account_id,
+      TutorialId tutorial_id,
+      user_education::TutorialDescription tutorial_description) override {}
+  void StartTutorial(const AccountId& account_id,
+                     TutorialId tutorial_id,
+                     ui::ElementContext element_context,
+                     base::OnceClosure completed_callback,
+                     base::OnceClosure aborted_callback) override {
+    if (aborted_callback) {
+      std::move(aborted_callback).Run();
+    }
+  }
+  void AbortTutorial(
+      const AccountId& account_id,
+      std::optional<TutorialId> tutorial_id = std::nullopt) override {}
+  void LaunchSystemWebAppAsync(const AccountId& account_id,
+                               SystemWebAppType system_web_app_type,
+                               apps::LaunchSource launch_source,
+                               int64_t display_id) override {}
+  bool IsRunningTutorial(
+      const AccountId& account_id,
+      std::optional<TutorialId> tutorial_id = std::nullopt) const override {
+    return false;
+  }
+
+ private:
+  std::optional<bool> is_new_user_ = false;
+};
+
 }  // namespace
 
 AmeliaShellDelegate::AmeliaShellDelegate() = default;
@@ -450,7 +497,7 @@ AmeliaShellDelegate::CreateSystemSoundsDelegate() const {
 
 std::unique_ptr<UserEducationDelegate>
 AmeliaShellDelegate::CreateUserEducationDelegate() const {
-  return nullptr;
+  return std::make_unique<AmeliaUserEducationDelegate>();
 }
 
 std::unique_ptr<ScannerDelegate> AmeliaShellDelegate::CreateScannerDelegate()

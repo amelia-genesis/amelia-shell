@@ -10,6 +10,7 @@
 #include "base/functional/callback_forward.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
 #include "ui/aura/window.h"
 #include "ui/shell_dialogs/select_file_dialog.h"
@@ -98,6 +99,8 @@ class FolderSelectionDialogController : public ui::SelectFileDialog::Listener,
   base::ScopedObservation<wm::TransientWindowManager,
                           wm::TransientWindowObserver>
       window_observation_{this};
+
+  base::WeakPtrFactory<FolderSelectionDialogController> weak_ptr_factory_{this};
 };
 
 }  // namespace ash

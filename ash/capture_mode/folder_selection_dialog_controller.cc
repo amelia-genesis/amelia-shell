@@ -10,6 +10,8 @@
 #include "ash/public/cpp/shell_window_ids.h"
 #include "ash/strings/grit/ash_strings.h"
 #include "ash/style/ash_color_id.h"
+#include "base/functional/bind.h"
+#include "base/task/single_thread_task_runner.h"
 #include "base/files/file_path.h"
 #include "ui/aura/client/aura_constants.h"
 #include "ui/aura/window_observer.h"
@@ -57,6 +59,19 @@ FolderSelectionDialogController::FolderSelectionDialogController(
   auto* owner = dialog_background_dimmer_.window();
   owner->SetId(kShellWindowId_CaptureModeFolderSelectionDialogOwner);
   window_observation_.Observe(wm::TransientWindowManager::GetOrCreate(owner));
+
+  if (!select_folder_dialog_) {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](base::WeakPtr<FolderSelectionDialogController> weak_this) {
+              if (weak_this) {
+                weak_this->delegate_->OnSelectionWindowClosed();
+              }
+            },
+            weak_ptr_factory_.GetWeakPtr()));
+    return;
+  }
 
   dialog_background_dimmer_.SetDimColor(kColorAshShieldAndBase40);
   owner->Show();

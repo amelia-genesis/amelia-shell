@@ -603,6 +603,9 @@ void AudioDetailedView::ToggleLiveCaptionState() {
 }
 
 void AudioDetailedView::UpdateLiveCaptionView(bool is_enabled) {
+  if (!live_caption_icon_ || !live_caption_button_) {
+    return;
+  }
   live_caption_icon_->SetImage(ui::ImageModel::FromVectorIcon(
       is_enabled ? kUnifiedMenuLiveCaptionIcon : kUnifiedMenuLiveCaptionOffIcon,
       cros_tokens::kCrosSysOnSurface, kQsSliderIconSize));

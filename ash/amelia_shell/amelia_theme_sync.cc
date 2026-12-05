@@ -1,0 +1,321 @@
+// Copyright 2026 The Amelia Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#include "ash/amelia_shell/amelia_theme_sync.h"
+
+#include <string>
+#include <vector>
+
+#include "ash/amelia_shell/amelia_desktop_entry.h"
+#include "ash/shell.h"
+#include "ash/style/color_util.h"
+#include "ash/style/dark_light_mode_controller_impl.h"
+#include "base/environment.h"
+#include "base/files/file_util.h"
+#include "base/functional/bind.h"
+#include "base/path_service.h"
+#include "base/process/kill.h"
+#include "base/process/launch.h"
+#include "base/strings/stringprintf.h"
+#include "base/task/single_thread_task_runner.h"
+#include "third_party/skia/include/core/SkColor.h"
+#include "ui/aura/window.h"
+#include "ui/chromeos/styles/cros_tokens_color_mappings.h"
+#include "ui/color/color_provider.h"
+#include "ui/color/color_provider_source.h"
+
+namespace ash::amelia {
+namespace {
+
+std::string ToHexRgb(SkColor c) {
+  return base::StringPrintf("#%02x%02x%02x", SkColorGetR(c), SkColorGetG(c),
+                            SkColorGetB(c));
+}
+
+std::string ToBareHexRgb(SkColor c) {
+  return base::StringPrintf("%02x%02x%02x", SkColorGetR(c), SkColorGetG(c),
+                            SkColorGetB(c));
+}
+
+void WriteAtomicFile(const base::FilePath& target, const std::string& content) {
+  base::CreateDirectory(target.DirName());
+  base::FilePath tmp = target.AddExtension(".tmp");
+  if (base::WriteFile(tmp, content)) {
+    base::Move(tmp, target);
+  }
+}
+
+void EnsureGtkCssImport(const base::FilePath& gtk_css) {
+  const std::string import_line = "@import url(\"amelia-md3.css\");\n";
+  std::string existing;
+  if (base::PathExists(gtk_css) && base::ReadFileToString(gtk_css, &existing)) {
+    if (existing.find("amelia-md3.css") != std::string::npos) {
+      return;
+    }
+    WriteAtomicFile(gtk_css, import_line + existing);
+    return;
+  }
+  WriteAtomicFile(gtk_css, import_line);
+}
+
+void RunDetachedIfAvailable(const std::vector<std::string>& argv) {
+  if (argv.empty()) {
+    return;
+  }
+  std::unique_ptr<base::Environment> env = base::Environment::Create();
+  std::string path_env =
+      env->GetVar("PATH").value_or("/usr/local/bin:/usr/bin:/bin");
+  if (!IsExecutableAvailable(argv[0], path_env)) {
+    return;
+  }
+  base::LaunchOptions opts;
+  opts.new_process_group = true;
+  base::Process proc = base::LaunchProcess(argv, opts);
+  if (proc.IsValid()) {
+    base::EnsureProcessGetsReaped(std::move(proc));
+  }
+}
+
+base::FilePath GetXdgConfigHome() {
+  std::unique_ptr<base::Environment> env = base::Environment::Create();
+  if (auto cfg = env->GetVar("XDG_CONFIG_HOME"); cfg && !cfg->empty()) {
+    return base::FilePath(*cfg);
+  }
+  base::FilePath home;
+  if (base::PathService::Get(base::DIR_HOME, &home)) {
+    return home.Append(".config");
+  }
+  return base::FilePath("/tmp/.config");
+}
+
+}  // namespace
+
+AmeliaThemeSync::AmeliaThemeSync() = default;
+
+AmeliaThemeSync::~AmeliaThemeSync() {
+  Shutdown();
+}
+
+void AmeliaThemeSync::Initialize() {
+  if (!ash::Shell::HasInstance()) {
+    return;
+  }
+  if (aura::Window* root = ash::Shell::GetPrimaryRootWindow()) {
+    if (ui::ColorProviderSource* source =
+            ash::ColorUtil::GetColorProviderSourceForWindow(root)) {
+      Observe(source);
+    }
+  }
+  palette_controller_ = ash::Shell::Get()->color_palette_controller();
+  if (palette_controller_) {
+    palette_controller_->AddObserver(this);
+  }
+  dark_light_controller_ = ash::DarkLightModeControllerImpl::Get();
+  if (dark_light_controller_) {
+    dark_light_controller_->AddObserver(this);
+  }
+  ScheduleSync();
+}
+
+void AmeliaThemeSync::Shutdown() {
+  Observe(nullptr);
+  if (palette_controller_) {
+    palette_controller_->RemoveObserver(this);
+    palette_controller_ = nullptr;
+  }
+  if (dark_light_controller_) {
+    dark_light_controller_->RemoveObserver(this);
+    dark_light_controller_ = nullptr;
+  }
+}
+
+void AmeliaThemeSync::OnColorProviderChanged() {
+  ScheduleSync();
+}
+
+void AmeliaThemeSync::OnColorPaletteChanging(
+    const ash::ColorPaletteSeed& seed) {
+  ScheduleSync();
+}
+
+void AmeliaThemeSync::OnColorModeChanged(bool dark_mode_enabled) {
+  ScheduleSync();
+}
+
+void AmeliaThemeSync::ScheduleSync() {
+  if (sync_scheduled_) {
+    return;
+  }
+  sync_scheduled_ = true;
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(&AmeliaThemeSync::SyncNow, weak_factory_.GetWeakPtr()));
+}
+
+void AmeliaThemeSync::SyncNow() {
+  sync_scheduled_ = false;
+  if (!ash::Shell::HasInstance()) {
+    return;
+  }
+  aura::Window* root = ash::Shell::GetPrimaryRootWindow();
+  if (!root) {
+    return;
+  }
+  ui::ColorProviderSource* source =
+      ash::ColorUtil::GetColorProviderSourceForWindow(root);
+  const ui::ColorProvider* cp = source ? source->GetColorProvider() : nullptr;
+  if (!cp) {
+    return;
+  }
+
+  const bool is_dark =
+      dark_light_controller_ && dark_light_controller_->IsDarkModeEnabled();
+  const std::string icon_theme =
+      is_dark ? "Amelia-Icons-Dark" : "Amelia-Icons";
+
+  const SkColor primary = cp->GetColor(cros_tokens::kCrosSysPrimary);
+  const SkColor on_primary = cp->GetColor(cros_tokens::kCrosSysOnPrimary);
+  const SkColor primary_container =
+      cp->GetColor(cros_tokens::kCrosSysPrimaryContainer);
+  const SkColor on_primary_container =
+      cp->GetColor(cros_tokens::kCrosSysOnPrimaryContainer);
+  const SkColor app_base = cp->GetColor(cros_tokens::kCrosSysAppBase);
+  const SkColor app_base_shaded =
+      cp->GetColor(cros_tokens::kCrosSysAppBaseShaded);
+  const SkColor base_elevated = cp->GetColor(cros_tokens::kCrosSysBaseElevated);
+  const SkColor header = cp->GetColor(cros_tokens::kCrosSysHeader);
+  const SkColor header_unfocused =
+      cp->GetColor(cros_tokens::kCrosSysHeaderUnfocused);
+  const SkColor on_surface = cp->GetColor(cros_tokens::kCrosSysOnSurface);
+  const SkColor on_surface_variant =
+      cp->GetColor(cros_tokens::kCrosSysOnSurfaceVariant);
+  const SkColor error_color = cp->GetColor(cros_tokens::kCrosSysError);
+  const SkColor on_error = cp->GetColor(cros_tokens::kCrosSysOnError);
+  const SkColor positive = cp->GetColor(cros_tokens::kCrosSysPositive);
+  const SkColor warning = cp->GetColor(cros_tokens::kCrosSysWarning);
+
+  const base::FilePath config_home = GetXdgConfigHome();
+
+  // 1. GTK4 + Libadwaita live MD3 theme override.
+  const std::string gtk4_css = base::StringPrintf(
+      "/* Auto-generated by amelia-shell (AmeliaThemeSync) - Material Design 3 */\n"
+      "@define-color accent_color %s;\n"
+      "@define-color accent_bg_color %s;\n"
+      "@define-color accent_fg_color %s;\n"
+      "@define-color destructive_color %s;\n"
+      "@define-color destructive_bg_color %s;\n"
+      "@define-color destructive_fg_color %s;\n"
+      "@define-color success_color %s;\n"
+      "@define-color warning_color %s;\n"
+      "@define-color error_color %s;\n"
+      "@define-color window_bg_color %s;\n"
+      "@define-color window_fg_color %s;\n"
+      "@define-color view_bg_color %s;\n"
+      "@define-color view_fg_color %s;\n"
+      "@define-color headerbar_bg_color %s;\n"
+      "@define-color headerbar_fg_color %s;\n"
+      "@define-color headerbar_backdrop_color %s;\n"
+      "@define-color sidebar_bg_color %s;\n"
+      "@define-color sidebar_fg_color %s;\n"
+      "@define-color secondary_sidebar_bg_color %s;\n"
+      "@define-color secondary_sidebar_fg_color %s;\n"
+      "@define-color card_bg_color %s;\n"
+      "@define-color card_fg_color %s;\n"
+      "@define-color dialog_bg_color %s;\n"
+      "@define-color dialog_fg_color %s;\n"
+      "@define-color popover_bg_color %s;\n"
+      "@define-color popover_fg_color %s;\n"
+      "window, .background { border-radius: 12px; }\n"
+      "button.suggested-action { border-radius: 9999px; }\n"
+      "entry, searchbar entry { border-radius: 9999px; }\n",
+      ToHexRgb(primary).c_str(), ToHexRgb(primary).c_str(),
+      ToHexRgb(on_primary).c_str(), ToHexRgb(error_color).c_str(),
+      ToHexRgb(error_color).c_str(), ToHexRgb(on_error).c_str(),
+      ToHexRgb(positive).c_str(), ToHexRgb(warning).c_str(),
+      ToHexRgb(error_color).c_str(), ToHexRgb(app_base).c_str(),
+      ToHexRgb(on_surface).c_str(), ToHexRgb(app_base).c_str(),
+      ToHexRgb(on_surface).c_str(), ToHexRgb(header).c_str(),
+      ToHexRgb(on_surface).c_str(), ToHexRgb(header_unfocused).c_str(),
+      ToHexRgb(app_base_shaded).c_str(), ToHexRgb(on_surface).c_str(),
+      ToHexRgb(app_base_shaded).c_str(), ToHexRgb(on_surface_variant).c_str(),
+      ToHexRgb(base_elevated).c_str(), ToHexRgb(on_surface).c_str(),
+      ToHexRgb(base_elevated).c_str(), ToHexRgb(on_surface).c_str(),
+      ToHexRgb(base_elevated).c_str(), ToHexRgb(on_surface).c_str());
+
+  const base::FilePath gtk4_dir = config_home.Append("gtk-4.0");
+  WriteAtomicFile(gtk4_dir.Append("amelia-md3.css"), gtk4_css);
+  EnsureGtkCssImport(gtk4_dir.Append("gtk.css"));
+
+  const std::string gtk_settings = base::StringPrintf(
+      "[Settings]\n"
+      "gtk-application-prefer-dark-theme=%d\n"
+      "gtk-font-name=Roboto 10\n"
+      "gtk-icon-theme-name=%s\n",
+      is_dark ? 1 : 0, icon_theme.c_str());
+  WriteAtomicFile(gtk4_dir.Append("settings.ini"), gtk_settings);
+
+  // 2. GTK3 matching MD3 theme override.
+  const std::string gtk3_css = base::StringPrintf(
+      "/* Auto-generated by amelia-shell (AmeliaThemeSync) - Material Design 3 */\n"
+      "@define-color theme_bg_color %s;\n"
+      "@define-color theme_fg_color %s;\n"
+      "@define-color theme_base_color %s;\n"
+      "@define-color theme_text_color %s;\n"
+      "@define-color theme_selected_bg_color %s;\n"
+      "@define-color theme_selected_fg_color %s;\n"
+      "@define-color insensitive_bg_color %s;\n"
+      "@define-color insensitive_fg_color %s;\n"
+      "@define-color borders %s;\n"
+      "headerbar { background-color: %s; color: %s; }\n"
+      "button { border-radius: 10px; }\n"
+      "entry { border-radius: 10px; }\n",
+      ToHexRgb(app_base).c_str(), ToHexRgb(on_surface).c_str(),
+      ToHexRgb(base_elevated).c_str(), ToHexRgb(on_surface).c_str(),
+      ToHexRgb(primary_container).c_str(),
+      ToHexRgb(on_primary_container).c_str(),
+      ToHexRgb(app_base_shaded).c_str(), ToHexRgb(on_surface_variant).c_str(),
+      ToHexRgb(app_base_shaded).c_str(), ToHexRgb(header).c_str(),
+      ToHexRgb(on_surface).c_str());
+
+  const base::FilePath gtk3_dir = config_home.Append("gtk-3.0");
+  WriteAtomicFile(gtk3_dir.Append("amelia-md3.css"), gtk3_css);
+  EnsureGtkCssImport(gtk3_dir.Append("gtk.css"));
+  WriteAtomicFile(gtk3_dir.Append("settings.ini"), gtk_settings);
+
+  // 3. foot terminal dynamic color theme.
+  const base::FilePath foot_dir = config_home.Append("foot");
+  const std::string foot_colors = base::StringPrintf(
+      "# Auto-generated by amelia-shell (AmeliaThemeSync)\n"
+      "[colors]\n"
+      "background=%s\n"
+      "foreground=%s\n"
+      "selection-background=%s\n"
+      "selection-foreground=%s\n"
+      "regular4=%s\n"
+      "bright4=%s\n",
+      ToBareHexRgb(app_base).c_str(), ToBareHexRgb(on_surface).c_str(),
+      ToBareHexRgb(primary_container).c_str(),
+      ToBareHexRgb(on_primary_container).c_str(), ToBareHexRgb(primary).c_str(),
+      ToBareHexRgb(primary).c_str());
+  WriteAtomicFile(foot_dir.Append("amelia-colors.ini"), foot_colors);
+
+  const base::FilePath foot_ini = foot_dir.Append("foot.ini");
+  if (!base::PathExists(foot_ini)) {
+    WriteAtomicFile(
+        foot_ini,
+        "include=" + foot_dir.Append("amelia-colors.ini").value() +
+            "\n\n[main]\nfont=monospace:size=11\npad=12x12\n");
+  }
+
+  // 4. Notify live GTK4/Libadwaita & XDG portal consumers via gsettings.
+  RunDetachedIfAvailable({"gsettings", "set", "org.gnome.desktop.interface",
+                          "color-scheme",
+                          is_dark ? "prefer-dark" : "default"});
+  RunDetachedIfAvailable({"gsettings", "set", "org.gnome.desktop.interface",
+                          "icon-theme", icon_theme});
+  RunDetachedIfAvailable({"gsettings", "set", "org.gnome.desktop.interface",
+                          "font-name", "Roboto 10"});
+}
+
+}  // namespace ash::amelia

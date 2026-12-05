@@ -1946,7 +1946,9 @@ bool AccessibilityController::IsEnterpriseIconVisibleForSelectToSpeak() {
 }
 
 void AccessibilityController::RequestSelectToSpeakStateChange() {
-  client_->RequestSelectToSpeakStateChange();
+  if (client_) {
+    client_->RequestSelectToSpeakStateChange();
+  }
 }
 
 void AccessibilityController::OnFaceGazeActiveNotificationClicked(
@@ -4293,7 +4295,9 @@ void AccessibilityController::OnRequestDisableFaceGazeAction(
   }
 
   disable_dialog_.reset();
-  client_->SendFaceGazeDisableDialogResultToSettings(dialog_accepted);
+  if (client_) {
+    client_->SendFaceGazeDisableDialogResultToSettings(dialog_accepted);
+  }
 }
 
 void AccessibilityController::OnPrefsConflictResolutionDialogClosed() {

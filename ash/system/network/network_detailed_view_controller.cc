@@ -175,15 +175,19 @@ void NetworkDetailedViewController::OnNetworkListItemSelected(
             LoginStatus::NOT_LOGGED_IN &&
         chromeos::network_config::StateIsConnected(network->connection_state) &&
         IsNetworkBehindPortalOrProxy(network->portal_state)) {
-      NetworkConnect::Get()->ShowPortalSignin(
-          network->guid, NetworkConnect::Source::kQuickSettings);
+      if (auto* network_connect = NetworkConnect::Get()) {
+        network_connect->ShowPortalSignin(
+            network->guid, NetworkConnect::Source::kQuickSettings);
+      }
       return;
     }
 
     if (IsNetworkConnectable(network)) {
       base::RecordAction(
           UserMetricsAction("StatusArea_Network_ConnectConfigured"));
-      NetworkConnect::Get()->ConnectToNetworkId(network->guid);
+      if (auto* network_connect = NetworkConnect::Get()) {
+        network_connect->ConnectToNetworkId(network->guid);
+      }
       return;
     }
   }

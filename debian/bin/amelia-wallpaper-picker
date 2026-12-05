@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+# Copyright 2026 The Amelia Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+"""Wallpaper & Style picker for Amelia Shell (GTK4 + Libadwaita, BSD-3-Clause)."""
+
+import os
+import shutil
+import subprocess
+import sys
+import threading
+
+SUPPORTED_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+LAYOUT_OPTIONS = [
+    ("fill", "Fill (Crop)"),
+    ("center", "Center"),
+    ("stretch", "Stretch"),
+    ("tile", "Tile"),
+]
+
+
+def get_config_file() -> str:
+    xdg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(
+        os.path.expanduser("~"), ".config"
+    )
+    return os.path.join(xdg, "amelia-shell", "wallpaper.conf")
+
+
+def read_current_config() -> tuple[str, str]:
+    path = ""
+    layout = "fill"
+    cfg = get_config_file()
+    if os.path.isfile(cfg):
+        try:
+            with open(cfg, "r", encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    k, v = line.split("=", 1)
+                    k = k.strip()
+                    v = v.strip()
+                    if k == "path":
+                        path = v
+                    elif k == "layout":
+                        layout = v
+        except OSError:
+            pass
+    return path, layout
+
+
+def write_wallpaper_config(image_path: str, layout: str) -> None:
+    resolved = os.path.realpath(image_path)
+    cfg = get_config_file()
+    os.makedirs(os.path.dirname(cfg), exist_ok=True)
+    tmp = f"{cfg}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(f"path={resolved}\nlayout={layout}\n")
+    os.replace(tmp, cfg)
+
+
+def discover_wallpapers(current_path: str) -> list[str]:
+    home = os.path.expanduser("~")
+    search_dirs = [
+        os.path.join(home, "Pictures", "Wallpapers"),
+        os.path.join(home, "Pictures"),
+        "/usr/share/backgrounds/amelia",
+        "/usr/share/desktop-base/active-theme/wallpaper/contents/images",
+        "/usr/share/backgrounds",
+        "/usr/share/images/desktop-base",
+    ]
+    seen: set[str] = set()
+    results: list[str] = []
+
+    if current_path and os.path.isfile(current_path):
+        real = os.path.realpath(current_path)
+        seen.add(real)
+        results.append(real)
+
+    for base_dir in search_dirs:
+        if not os.path.isdir(base_dir):
+            continue
+        for root, dirs, files in os.walk(base_dir, followlinks=True):
+            dirs.sort()
+            for name in sorted(files):
+                _, ext = os.path.splitext(name)
+                if ext.lower() not in SUPPORTED_EXTS:
+                    continue
+                full = os.path.join(root, name)
+                real = os.path.realpath(full)
+                if real in seen or not os.path.isfile(real):
+                    continue
+                seen.add(real)
+                results.append(real)
+                if len(results) >= 120:
+                    return results
+    return results
+
+
+def run_zenity_fallback() -> int:
+    zenity = shutil.which("zenity")
+    if not zenity:
+        sys.stderr.write("amelia-wallpaper-picker: GTK4/Libadwaita and zenity unavailable.\n")
+        return 1
+    proc = subprocess.run(
+        [
+            zenity,
+            "--file-selection",
+            "--title=Choose Wallpaper",
+            "--file-filter=Images | *.png *.jpg *.jpeg *.webp *.bmp",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    selected = proc.stdout.strip()
+    if proc.returncode == 0 and selected and os.path.isfile(selected):
+        _, layout = read_current_config()
+        write_wallpaper_config(selected, layout)
+    return 0
+
+
+def run_gtk4_app() -> int:
+    import gi
+
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Adw", "1")
+    from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk
+
+    class WallpaperWindow(Adw.ApplicationWindow):
+        def __init__(self, app: Adw.Application) -> None:
+            super().__init__(application=app, title="Wallpaper & Style")
+            self.set_default_size(860, 620)
+            self.current_path, self.current_layout = read_current_config()
+
+            toolbar_view = Adw.ToolbarView()
+            self.toast_overlay = Adw.ToastOverlay()
+            self.toast_overlay.set_child(toolbar_view)
+            self.set_content(self.toast_overlay)
+
+            header = Adw.HeaderBar()
+            toolbar_view.add_top_bar(header)
+
+            browse_btn = Gtk.Button(label="Choose Image…")
+            browse_btn.add_css_class("suggested-action")
+            browse_btn.set_icon_name("document-open-symbolic")
+            browse_btn.connect("clicked", self._on_browse_clicked)
+            header.pack_start(browse_btn)
+
+            layout_names = Gtk.StringList.new([label for _, label in LAYOUT_OPTIONS])
+            self.layout_dropdown = Gtk.DropDown(model=layout_names)
+            self.layout_dropdown.set_tooltip_text("Wallpaper scaling mode")
+            selected_idx = 0
+            for i, (key, _) in enumerate(LAYOUT_OPTIONS):
+                if key == self.current_layout:
+                    selected_idx = i
+                    break
+            self.layout_dropdown.set_selected(selected_idx)
+            self.layout_dropdown.connect("notify::selected", self._on_layout_changed)
+            header.pack_end(self.layout_dropdown)
+
+            scrolled = Gtk.ScrolledWindow()
+            scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            scrolled.set_vexpand(True)
+            toolbar_view.set_content(scrolled)
+
+            outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            outer.set_margin_top(16)
+            outer.set_margin_bottom(16)
+            outer.set_margin_start(16)
+            outer.set_margin_end(16)
+            scrolled.set_child(outer)
+
+            self.status_label = Gtk.Label(
+                label="Select a wallpaper below or click Choose Image… to pick any photo."
+            )
+            self.status_label.set_xalign(0.0)
+            self.status_label.add_css_class("dim-label")
+            outer.append(self.status_label)
+
+            self.flowbox = Gtk.FlowBox()
+            self.flowbox.set_valign(Gtk.Align.START)
+            self.flowbox.set_max_children_per_line(4)
+            self.flowbox.set_min_children_per_line(2)
+            self.flowbox.set_row_spacing(12)
+            self.flowbox.set_column_spacing(12)
+            self.flowbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
+            self.flowbox.set_homogeneous(True)
+            self.flowbox.connect("child-activated", self._on_tile_activated)
+            outer.append(self.flowbox)
+
+            self._start_thumbnail_scan()
+
+        def _selected_layout_key(self) -> str:
+            idx = self.layout_dropdown.get_selected()
+            if 0 <= idx < len(LAYOUT_OPTIONS):
+                return LAYOUT_OPTIONS[idx][0]
+            return "fill"
+
+        def _apply_wallpaper(self, image_path: str) -> None:
+            layout = self._selected_layout_key()
+            try:
+                write_wallpaper_config(image_path, layout)
+            except OSError as exc:
+                self.toast_overlay.add_toast(
+                    Adw.Toast.new(f"Failed to save wallpaper: {exc}")
+                )
+                return
+            self.current_path = os.path.realpath(image_path)
+            self.current_layout = layout
+            self.toast_overlay.add_toast(
+                Adw.Toast.new(f"Wallpaper applied: {os.path.basename(image_path)}")
+            )
+
+        def _on_layout_changed(self, *_args) -> None:
+            if self.current_path and os.path.isfile(self.current_path):
+                self._apply_wallpaper(self.current_path)
+
+        def _on_tile_activated(self, _flowbox, child) -> None:
+            path = getattr(child, "amelia_image_path", "")
+            if path and os.path.isfile(path):
+                self._apply_wallpaper(path)
+
+        def _on_browse_clicked(self, _btn) -> None:
+            dialog = Gtk.FileDialog(title="Choose Wallpaper Image")
+            img_filter = Gtk.FileFilter()
+            img_filter.set_name("Images (PNG, JPEG, WebP, BMP)")
+            for pattern in ("*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp"):
+                img_filter.add_pattern(pattern)
+                img_filter.add_pattern(pattern.upper())
+            filters = Gio.ListStore.new(Gtk.FileFilter)
+            filters.append(img_filter)
+            dialog.set_filters(filters)
+            dialog.set_default_filter(img_filter)
+
+            pictures = os.path.join(os.path.expanduser("~"), "Pictures")
+            if os.path.isdir(pictures):
+                dialog.set_initial_folder(Gio.File.new_for_path(pictures))
+            dialog.open(self, None, self._on_file_dialog_done)
+
+        def _on_file_dialog_done(self, dialog, result) -> None:
+            try:
+                gfile = dialog.open_finish(result)
+            except GLib.Error:
+                return
+            if gfile is None:
+                return
+            path = gfile.get_path()
+            if path and os.path.isfile(path):
+                self._apply_wallpaper(path)
+                self._append_tile_async(path, prepend=True)
+
+        def _start_thumbnail_scan(self) -> None:
+            paths = discover_wallpapers(self.current_path)
+            if not paths:
+                self.status_label.set_label(
+                    "No wallpapers found in ~/Pictures or /usr/share/backgrounds. "
+                    "Click Choose Image… to pick any image."
+                )
+                return
+
+            def worker() -> None:
+                for path in paths:
+                    pixbuf = self._load_thumb(path)
+                    if pixbuf is not None:
+                        GLib.idle_add(self._add_tile_widget, path, pixbuf, False)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def _append_tile_async(self, path: str, prepend: bool = False) -> None:
+            def worker() -> None:
+                pixbuf = self._load_thumb(path)
+                if pixbuf is not None:
+                    GLib.idle_add(self._add_tile_widget, path, pixbuf, prepend)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        @staticmethod
+        def _load_thumb(path: str):
+            try:
+                return GdkPixbuf.Pixbuf.new_from_file_at_scale(path, 240, 150, True)
+            except GLib.Error:
+                return None
+
+        def _add_tile_widget(self, path: str, pixbuf, prepend: bool) -> bool:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            box.add_css_class("card")
+            box.set_margin_top(4)
+            box.set_margin_bottom(4)
+            box.set_margin_start(4)
+            box.set_margin_end(4)
+
+            texture = Gdk.Texture.new_for_pixbuf(pixbuf)
+            picture = Gtk.Picture.new_for_paintable(texture)
+            picture.set_size_request(180, 112)
+            picture.set_content_fit(Gtk.ContentFit.COVER)
+            box.append(picture)
+
+            name_lbl = Gtk.Label(label=os.path.basename(path))
+            name_lbl.set_ellipsize(3)  # Pango.EllipsizeMode.END
+            name_lbl.set_max_width_chars(20)
+            name_lbl.set_margin_bottom(6)
+            name_lbl.set_margin_start(8)
+            name_lbl.set_margin_end(8)
+            box.append(name_lbl)
+
+            child = Gtk.FlowBoxChild()
+            child.set_child(box)
+            child.amelia_image_path = path
+            if prepend:
+                self.flowbox.insert(child, 0)
+            else:
+                self.flowbox.append(child)
+            if self.current_path and os.path.realpath(path) == self.current_path:
+                self.flowbox.select_child(child)
+            return False
+
+    class WallpaperApp(Adw.Application):
+        def __init__(self) -> None:
+            super().__init__(application_id="org.amelia.WallpaperPicker")
+
+        def do_activate(self) -> None:
+            win = self.get_active_window()
+            if not win:
+                win = WallpaperWindow(self)
+            win.present()
+
+    app = WallpaperApp()
+    return app.run(sys.argv)
+
+
+def main() -> int:
+    try:
+        return run_gtk4_app()
+    except Exception:
+        return run_zenity_fallback()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

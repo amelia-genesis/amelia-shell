@@ -1783,6 +1783,11 @@ void CaptureModeController::LaunchRecordingServiceAndStartRecording(
   drive_fs_quota_delegate_receiver_.reset();
 
   recording_service_remote_ = delegate_->LaunchRecordingService();
+  if (!recording_service_remote_.is_bound()) {
+    LOG(WARNING) << "RecordingService is unavailable; aborting video capture.";
+    OnRecordingServiceDisconnected();
+    return;
+  }
   recording_service_remote_.set_disconnect_handler(
       base::BindOnce(&CaptureModeController::OnRecordingServiceDisconnected,
                      weak_ptr_factory_.GetWeakPtr()));

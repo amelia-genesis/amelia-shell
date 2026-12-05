@@ -38,6 +38,12 @@ class AmeliaAppListClient final : public ash::AppListClient,
   void Initialize(ash::AppListControllerImpl* controller);
   void LaunchById(const std::string& id);
 
+  const DesktopAppEntry* FindEntryById(const std::string& id) const;
+  const std::vector<DesktopAppEntry>& entries() const {
+    return ordered_entries_;
+  }
+  gfx::ImageSkia GetIconById(const std::string& id) const;
+
   // ash::AppListClient:
   void OnAppListControllerDestroyed() override;
   std::vector<ash::AppListSearchControlCategory> GetToggleableCategories()

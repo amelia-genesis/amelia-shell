@@ -874,7 +874,7 @@ bool FocusModeController::IsFocusTrayBubbleVisible() const {
 }
 
 bool FocusModeController::MaybeCreateMediaWidget() {
-  if (media_widget_ ||
+  if (media_widget_ || !AshWebViewFactory::Get() ||
       focus_mode_sounds_controller_->selected_playlist().empty()) {
     return false;
   }

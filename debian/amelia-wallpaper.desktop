@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Wallpaper & Style
+GenericName=Desktop Wallpaper Picker
+Comment=Choose your desktop wallpaper and update Material You colors
+Exec=amelia-wallpaper-picker
+Icon=preferences-desktop-wallpaper
+Terminal=false
+Categories=Settings;DesktopSettings;
+Keywords=wallpaper;background;theme;personalization;style;
+StartupNotify=true
