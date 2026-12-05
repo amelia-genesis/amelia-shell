@@ -1,3 +1,14 @@
+amelia-shell (0.1.0-10) testing; urgency=medium
+
+  * Register in-process AmeliaDiscardableMemoryAllocator with
+    base::DiscardableMemoryAllocator::SetInstance() so Skia blur mask cache
+    and cc raster worker threads do not SIGSEGV on menus, Screen Capture, or
+    Quick Settings power/dialog shadows.
+  * Update AmeliaThemeSync foot color export to use [colors-dark]/[colors-light]
+    for foot 1.28+ compatibility.
+
+ -- Limorina <limorina@users.noreply.github.com>  Sat, 05 Dec 2026 20:17:00 +0700
+
 amelia-shell (0.1.0-9) testing; urgency=medium
 
   * Fix immediate App Drawer SIGSEGV by implementing AmeliaUserEducationDelegate

@@ -2,7 +2,9 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <atomic>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <optional>
@@ -55,8 +57,12 @@
 #include "base/i18n/language_tag.h"
 #include "base/logging.h"
 #include "base/logging/logging_settings.h"
+#include "base/memory/discardable_memory.h"
+#include "base/memory/discardable_memory_allocator.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/trace_event/memory_allocator_dump.h"
+#include "base/trace_event/process_memory_dump.h"
 #include "base/memory_coordinator/dummy_memory_consumer_registry.h"
 #include "base/memory_coordinator/memory_consumer_registry.h"
 #include "base/message_loop/message_pump_type.h"
@@ -979,6 +985,77 @@ class AmeliaSyncServiceProvider final : public ash::SyncServiceProvider {
   }
 };
 
+// In-process discardable memory allocator required by Skia's software blur
+// mask cache and cc's image decode cache on worker raster threads.
+class AmeliaDiscardableMemory final : public base::DiscardableMemory {
+ public:
+  AmeliaDiscardableMemory(size_t size, std::atomic<size_t>* total_bytes)
+      : size_(size),
+        data_(std::make_unique<uint8_t[]>(size)),
+        total_bytes_(total_bytes) {
+    if (size_ > 0) {
+      std::memset(data_.get(), 0, size_);
+    }
+    total_bytes_->fetch_add(size_, std::memory_order_relaxed);
+  }
+  ~AmeliaDiscardableMemory() override {
+    if (data_) {
+      total_bytes_->fetch_sub(size_, std::memory_order_relaxed);
+    }
+  }
+
+  bool Lock() override {
+    if (!data_ || discarded_) {
+      return false;
+    }
+    is_locked_ = true;
+    return true;
+  }
+  void Unlock() override { is_locked_ = false; }
+  void* data() const override { return is_locked_ ? data_.get() : nullptr; }
+  void DiscardForTesting() override {
+    if (!is_locked_ && data_) {
+      discarded_ = true;
+      data_.reset();
+      total_bytes_->fetch_sub(size_, std::memory_order_relaxed);
+    }
+  }
+  base::trace_event::MemoryAllocatorDump* CreateMemoryAllocatorDump(
+      const char* name,
+      base::trace_event::ProcessMemoryDump* pmd) const override {
+    auto* dump = pmd->CreateAllocatorDump(name);
+    dump->AddScalar(base::trace_event::MemoryAllocatorDump::kNameSize,
+                    base::trace_event::MemoryAllocatorDump::kUnitsBytes,
+                    data_ ? size_ : 0);
+    return dump;
+  }
+
+ private:
+  size_t size_;
+  std::unique_ptr<uint8_t[]> data_;
+  raw_ptr<std::atomic<size_t>> total_bytes_;
+  bool is_locked_ = true;
+  bool discarded_ = false;
+};
+
+class AmeliaDiscardableMemoryAllocator final
+    : public base::DiscardableMemoryAllocator {
+ public:
+  std::unique_ptr<base::DiscardableMemory> AllocateLockedDiscardableMemory(
+      base::ByteSize size) override {
+    return std::make_unique<AmeliaDiscardableMemory>(
+        static_cast<size_t>(size.InBytes()), &total_bytes_);
+  }
+  base::ByteSize GetAllocatedSize() const override {
+    return base::ByteSize(
+        static_cast<uint64_t>(total_bytes_.load(std::memory_order_relaxed)));
+  }
+  void ReleaseFreeMemory() override {}
+
+ private:
+  std::atomic<size_t> total_bytes_{0};
+};
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -993,6 +1070,10 @@ int main(int argc, char** argv) {
       logging::LOG_TO_SYSTEM_DEBUG_LOG | logging::LOG_TO_STDERR;
   logging::InitLogging(log_settings);
   base::debug::EnableInProcessStackDumping();
+
+  auto discardable_allocator =
+      std::make_unique<AmeliaDiscardableMemoryAllocator>();
+  base::DiscardableMemoryAllocator::SetInstance(discardable_allocator.get());
 
   base::FeatureList::InitInstance(
       cmd->GetSwitchValueASCII("enable-features"),
@@ -1276,6 +1357,8 @@ int main(int argc, char** argv) {
   session_manager.reset();
   user_manager->Destroy();
   user_manager.reset();
+  base::DiscardableMemoryAllocator::SetInstance(nullptr);
+  discardable_allocator.reset();
 
   return 0;
 }
