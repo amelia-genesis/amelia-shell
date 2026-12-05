@@ -79,7 +79,7 @@ executable("amelia_shell") {
   deps = [
     ":amelia_shell_100_percent",
     "//ash",
-    "//ash/app_list/model",
+    "//ash/app_list/model:app_list_model",
     "//ash/constants",
     "//ash/keyboard/ui",
     "//ash/public/cpp",
