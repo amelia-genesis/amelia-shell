@@ -162,6 +162,18 @@ std::vector<std::string> GetXdgDataDirs(base::Environment* env) {
       dirs.push_back(std::move(dir));
     }
   }
+  if (std::optional<std::string> home = env->GetVar("HOME");
+      home && !home->empty()) {
+    std::string user_flatpak =
+        base::FilePath(*home).Append(".local/share/flatpak/exports/share").value();
+    if (std::find(dirs.begin(), dirs.end(), user_flatpak) == dirs.end()) {
+      dirs.push_back(std::move(user_flatpak));
+    }
+  }
+  const std::string sys_flatpak = "/var/lib/flatpak/exports/share";
+  if (std::find(dirs.begin(), dirs.end(), sys_flatpak) == dirs.end()) {
+    dirs.push_back(sys_flatpak);
+  }
   return dirs;
 }
 

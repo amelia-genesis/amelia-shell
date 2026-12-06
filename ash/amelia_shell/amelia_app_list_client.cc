@@ -24,12 +24,22 @@
 #include "ash/app_list/model/app_list_item_list.h"
 #include "ash/app_list/model/search/search_result.h"
 #include "ash/public/cpp/app_menu_constants.h"
+#include "ash/public/cpp/notification_utils.h"
 #include "ash/public/cpp/shelf_model.h"
+#include "ash/resources/vector_icons/vector_icons.h"
+#include "base/environment.h"
 #include "base/files/file_util.h"
+#include "base/functional/bind.h"
 #include "base/i18n/case_conversion.h"
+#include "base/json/json_reader.h"
+#include "base/path_service.h"
+#include "base/process/kill.h"
+#include "base/process/launch.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/time/time.h"
+#include "base/values.h"
 #include "cc/paint/paint_flags.h"
 #include "components/sync/model/string_ordinal.h"
 #include "third_party/skia/include/core/SkBitmap.h"
@@ -45,6 +55,7 @@
 #include "ui/gfx/geometry/size.h"
 #include "ui/gfx/image/image.h"
 #include "ui/menus/simple_menu_model.h"
+#include "ui/message_center/message_center.h"
 
 namespace ash::amelia {
 namespace {
@@ -226,35 +237,353 @@ class AmeliaSearchResult final : public ash::SearchResult {
   raw_ptr<AmeliaAppListClient> client_;
 };
 
+class AmeliaStoreSearchResult final : public ash::SearchResult {
+ public:
+  AmeliaStoreSearchResult(AmeliaAppListClient* client,
+                          const std::string& app_id,
+                          const std::string& name,
+                          const std::string& summary,
+                          double score)
+      : client_(client), store_app_id_(app_id) {
+    set_id("store:" + app_id);
+    SetTitle(base::UTF8ToUTF16(name));
+    SetDetails(summary.empty()
+                   ? u"Install from Amelia Store"
+                   : base::UTF8ToUTF16(summary + " • Amelia Store"));
+    set_display_type(ash::SearchResultDisplayType::kList);
+    set_result_type(ash::AppListSearchResultType::kPlayStoreApp);
+    set_category(ash::AppListSearchResultCategory::kApps);
+    set_display_score(score);
+    SetIcon(ash::SearchResultIconInfo(
+        ui::ImageModel::FromVectorIcon(ash::kHoldingSpaceDownloadIcon,
+                                       SK_ColorWHITE, 32),
+        kAppIconDimension, ash::SearchResultIconShape::kCircle,
+        /*is_placeholder=*/false));
+  }
+
+  ~AmeliaStoreSearchResult() override = default;
+
+  void Open(int event_flags) override {
+    if (client_) {
+      client_->OpenInStore(store_app_id_);
+    }
+  }
+
+ private:
+  raw_ptr<AmeliaAppListClient> client_;
+  std::string store_app_id_;
+};
+
+gfx::ImageSkia CreatePromiseFallbackIcon(const std::string& app_id,
+                                         const std::string& name,
+                                         const std::string& icon_path_str) {
+  if (!icon_path_str.empty()) {
+    base::FilePath icon_path(icon_path_str);
+    if (base::PathExists(icon_path)) {
+#if defined(AMELIA_USE_GDK_PIXBUF)
+      SkBitmap bmp = DecodeIconViaGdkPixbuf(icon_path, 64);
+      if (!bmp.drawsNothing()) {
+        return gfx::ImageSkia::CreateFrom1xBitmap(bmp);
+      }
+#endif
+    }
+  }
+  DesktopAppEntry tmp;
+  tmp.desktop_id = app_id;
+  tmp.name = name.empty() ? "App" : name;
+  return CreateFallbackAppIcon(tmp);
+}
+
+void PostStoreNotification(const std::string& id,
+                           const std::u16string& title,
+                           const std::u16string& message) {
+  auto* mc = message_center::MessageCenter::Get();
+  if (!mc) {
+    return;
+  }
+  auto notification = ash::CreateSystemNotificationPtr(
+      message_center::NOTIFICATION_TYPE_SIMPLE, "amelia-store:" + id, title,
+      message, u"Amelia Store", GURL(),
+      message_center::NotifierId(message_center::NotifierType::SYSTEM_COMPONENT,
+                                 "amelia-store",
+                                 ash::NotificationCatalogName::kNone),
+      message_center::RichNotificationData(),
+      base::MakeRefCounted<message_center::NotificationDelegate>(),
+      ash::kDefaultAppIcon,
+      message_center::SystemNotificationWarningLevel::NORMAL);
+  mc->AddNotification(std::move(notification));
+}
+
 }  // namespace
 
 AmeliaAppListClient::AmeliaAppListClient() = default;
 AmeliaAppListClient::~AmeliaAppListClient() = default;
 
-void AmeliaAppListClient::Initialize(ash::AppListControllerImpl* controller) {
+void AmeliaAppListClient::Initialize(ash::AppListControllerImpl* controller,
+                                     const base::FilePath& config_dir) {
   controller_ = controller;
-  ordered_entries_ = LoadDesktopAppEntries();
-  const std::vector<base::FilePath> icon_dirs = GetXdgIconSearchDirs();
-
-  syncer::StringOrdinal pos = syncer::StringOrdinal::CreateInitialOrdinal();
-  for (const DesktopAppEntry& entry : ordered_entries_) {
-    entries_by_id_.emplace(entry.desktop_id, entry);
-    gfx::ImageSkia icon = LoadOrCreateAppIcon(entry, icon_dirs);
-    icons_by_id_.emplace(entry.desktop_id, icon);
-
-    auto item = std::make_unique<ash::AppListItem>(entry.desktop_id);
-    item->SetDefaultIconAndColor(icon, ash::IconColor(),
-                                 /*is_placeholder_icon=*/false);
-    ash::AppListItem* added = model_.AddItem(std::move(item));
-    model_.SetItemPosition(added, pos);
-    model_.SetItemName(added, entry.name);
-    pos = pos.CreateAfter();
+  config_dir_ = config_dir;
+  next_ordinal_ = syncer::StringOrdinal::CreateInitialOrdinal();
+  if (!config_dir_.empty()) {
+    installs_file_ = config_dir_.Append("installs.json");
   }
+  std::unique_ptr<base::Environment> env = base::Environment::Create();
+  if (auto cache_home = env->GetVar("XDG_CACHE_HOME");
+      cache_home && !cache_home->empty()) {
+    store_index_file_ =
+        base::FilePath(*cache_home).Append("amelia-shell/store-index.json");
+  } else {
+    base::FilePath home;
+    if (base::PathService::Get(base::DIR_HOME, &home)) {
+      store_index_file_ =
+          home.Append(".cache/amelia-shell/store-index.json");
+    }
+  }
+
+  SyncDesktopEntries();
 
   if (controller_) {
     controller_->SetActiveModel(
         /*profile_id=*/0, &model_, &search_model_,
         ash::AppListModelProvider::Get()->quick_app_access_model());
+  }
+
+  for (const base::FilePath& app_dir : GetXdgApplicationDirs()) {
+    if (!base::DirectoryExists(app_dir)) {
+      continue;
+    }
+    auto watcher = std::make_unique<base::FilePathWatcher>();
+    if (watcher->Watch(
+            app_dir, base::FilePathWatcher::Type::kNonRecursive,
+            base::BindRepeating(&AmeliaAppListClient::OnWatchedDirChanged,
+                                weak_factory_.GetWeakPtr()))) {
+      app_dir_watchers_.push_back(std::move(watcher));
+    }
+  }
+
+  if (!config_dir_.empty() && base::DirectoryExists(config_dir_)) {
+    config_watcher_ = std::make_unique<base::FilePathWatcher>();
+    if (!config_watcher_->Watch(
+            config_dir_, base::FilePathWatcher::Type::kNonRecursive,
+            base::BindRepeating(&AmeliaAppListClient::OnConfigDirChanged,
+                                weak_factory_.GetWeakPtr()))) {
+      config_watcher_.reset();
+    } else {
+      SyncInstallsFromConfig();
+    }
+  }
+}
+
+void AmeliaAppListClient::SyncDesktopEntries() {
+  ordered_entries_ = LoadDesktopAppEntries();
+  const std::vector<base::FilePath> icon_dirs = GetXdgIconSearchDirs();
+
+  std::unordered_set<std::string> new_ids;
+  new_ids.reserve(ordered_entries_.size());
+  for (const DesktopAppEntry& entry : ordered_entries_) {
+    new_ids.insert(entry.desktop_id);
+  }
+
+  // Remove uninstalled entries (keep active promise items).
+  std::vector<std::string> to_remove;
+  for (const auto& [id, _] : entries_by_id_) {
+    if (!new_ids.contains(id) && !promise_item_ids_.contains(id)) {
+      to_remove.push_back(id);
+    }
+  }
+  for (const std::string& id : to_remove) {
+    entries_by_id_.erase(id);
+    icons_by_id_.erase(id);
+    model_.DeleteItem(id);
+  }
+
+  for (const DesktopAppEntry& entry : ordered_entries_) {
+    const bool exists = entries_by_id_.contains(entry.desktop_id);
+    entries_by_id_[entry.desktop_id] = entry;
+    if (!exists) {
+      gfx::ImageSkia icon = LoadOrCreateAppIcon(entry, icon_dirs);
+      icons_by_id_[entry.desktop_id] = icon;
+
+      auto item = std::make_unique<ash::AppListItem>(entry.desktop_id);
+      item->SetDefaultIconAndColor(icon, ash::IconColor(),
+                                   /*is_placeholder_icon=*/false);
+      ash::AppListItem* added = model_.AddItem(std::move(item));
+      model_.SetItemPosition(added, next_ordinal_);
+      model_.SetItemName(added, entry.name);
+      next_ordinal_ = next_ordinal_.CreateAfter();
+    }
+  }
+}
+
+void AmeliaAppListClient::ScheduleDesktopReload() {
+  reload_timer_.Start(
+      FROM_HERE, base::Milliseconds(400),
+      base::BindOnce(&AmeliaAppListClient::SyncDesktopEntries,
+                     weak_factory_.GetWeakPtr()));
+}
+
+void AmeliaAppListClient::OnWatchedDirChanged(const base::FilePath& path,
+                                              bool error) {
+  if (!error) {
+    ScheduleDesktopReload();
+  }
+}
+
+void AmeliaAppListClient::OnConfigDirChanged(const base::FilePath& path,
+                                             bool error) {
+  if (!error) {
+    SyncInstallsFromConfig();
+  }
+}
+
+void AmeliaAppListClient::SyncInstallsFromConfig() {
+  if (installs_file_.empty() || !base::PathExists(installs_file_)) {
+    return;
+  }
+  std::string content;
+  if (!base::ReadFileToString(installs_file_, &content)) {
+    return;
+  }
+  std::optional<base::DictValue> root = base::JSONReader::ReadDict(content);
+  if (!root) {
+    return;
+  }
+  const base::ListValue* items = root->FindList("items");
+  if (!items) {
+    return;
+  }
+
+  std::unordered_set<std::string> active_promise_ids;
+  bool any_finished = false;
+
+  for (const base::Value& entry_val : *items) {
+    const base::DictValue* dict = entry_val.GetIfDict();
+    if (!dict) {
+      continue;
+    }
+    const std::string* app_id = dict->FindString("id");
+    const std::string* status = dict->FindString("status");
+    if (!app_id || app_id->empty() || !status) {
+      continue;
+    }
+    const std::string* name_ptr = dict->FindString("name");
+    const std::string app_name = name_ptr && !name_ptr->empty() ? *name_ptr : *app_id;
+    const std::string* icon_ptr = dict->FindString("icon_path");
+    const double progress = dict->FindDouble("progress").value_or(0.0);
+    const std::string promise_id = "promise:" + *app_id;
+
+    if (*status == "pending" || *status == "installing") {
+      active_promise_ids.insert(promise_id);
+      promise_item_ids_.insert(promise_id);
+      ash::AppListItem* existing = model_.FindItem(promise_id);
+      if (!existing) {
+        auto item = std::make_unique<ash::AppListItem>(promise_id);
+        gfx::ImageSkia icon = CreatePromiseFallbackIcon(
+            *app_id, app_name, icon_ptr ? *icon_ptr : std::string());
+        item->SetDefaultIconAndColor(icon, ash::IconColor(),
+                                     /*is_placeholder_icon=*/false);
+        item->SetAppStatus(*status == "pending" ? ash::AppStatus::kPending
+                                                : ash::AppStatus::kInstalling);
+        item->SetProgress(static_cast<float>(std::clamp(progress, 0.0, 1.0)));
+        existing = model_.AddItem(std::move(item));
+        model_.SetItemPosition(existing, next_ordinal_);
+        model_.SetItemName(existing, app_name);
+        next_ordinal_ = next_ordinal_.CreateAfter();
+      } else {
+        existing->SetAppStatus(*status == "pending"
+                                   ? ash::AppStatus::kPending
+                                   : ash::AppStatus::kInstalling);
+        existing->SetProgress(
+            static_cast<float>(std::clamp(progress, 0.0, 1.0)));
+      }
+    } else if (*status == "ready") {
+      any_finished = true;
+      if (notified_installs_.insert(*app_id).second) {
+        PostStoreNotification(
+            *app_id, u"Installed " + base::UTF8ToUTF16(app_name),
+            u"Ready to launch from the App Drawer.");
+      }
+    } else if (*status == "error") {
+      if (notified_installs_.insert(*app_id + ":err").second) {
+        PostStoreNotification(
+            *app_id + ":err",
+            u"Failed to install " + base::UTF8ToUTF16(app_name),
+            u"Check Amelia Store for details.");
+      }
+    }
+  }
+
+  std::vector<std::string> stale;
+  for (const std::string& pid : promise_item_ids_) {
+    if (!active_promise_ids.contains(pid)) {
+      stale.push_back(pid);
+    }
+  }
+  for (const std::string& pid : stale) {
+    promise_item_ids_.erase(pid);
+    model_.DeleteItem(pid);
+  }
+
+  if (any_finished) {
+    ScheduleDesktopReload();
+  }
+}
+
+void AmeliaAppListClient::LoadStoreIndexIfNeeded() {
+  if (store_index_file_.empty() || !base::PathExists(store_index_file_)) {
+    return;
+  }
+  base::File::Info info;
+  if (!base::GetFileInfo(store_index_file_, &info) ||
+      info.last_modified == store_index_mtime_) {
+    return;
+  }
+  std::string content;
+  if (!base::ReadFileToString(store_index_file_, &content)) {
+    return;
+  }
+  std::optional<base::DictValue> root = base::JSONReader::ReadDict(content);
+  if (!root) {
+    return;
+  }
+  const base::ListValue* apps = root->FindList("apps");
+  if (!apps) {
+    return;
+  }
+  store_index_.clear();
+  for (const base::Value& v : *apps) {
+    const base::DictValue* d = v.GetIfDict();
+    if (!d) {
+      continue;
+    }
+    const std::string* id = d->FindString("id");
+    const std::string* name = d->FindString("name");
+    if (!id || !name || id->empty() || name->empty()) {
+      continue;
+    }
+    const std::string* summary = d->FindString("summary");
+    store_index_.push_back(
+        {*id, *name, summary ? *summary : std::string()});
+  }
+  store_index_mtime_ = info.last_modified;
+}
+
+void AmeliaAppListClient::OpenInStore(const std::string& store_app_id) {
+  std::unique_ptr<base::Environment> env = base::Environment::Create();
+  std::string path_env =
+      env->GetVar("PATH").value_or("/usr/local/bin:/usr/bin:/bin");
+  if (IsExecutableAvailable("amelia-store", path_env)) {
+    base::LaunchOptions opts;
+    opts.new_process_group = true;
+    base::Process p = base::LaunchProcess(
+        std::vector<std::string>{"amelia-store", "--app=" + store_app_id},
+        opts);
+    if (p.IsValid()) {
+      base::EnsureProcessGetsReaped(std::move(p));
+    }
+  }
+  if (controller_) {
+    controller_->DismissAppList();
   }
 }
 
@@ -351,6 +680,24 @@ void AmeliaAppListClient::StartSearch(const std::u16string& trimmed_query) {
         icon_it != icons_by_id_.end() ? icon_it->second : gfx::ImageSkia();
     results.push_back(std::make_unique<AmeliaSearchResult>(
         this, *match.entry, icon, match.score));
+  }
+
+  LoadStoreIndexIfNeeded();
+  size_t store_matches = 0;
+  for (const StoreIndexEntry& app : store_index_) {
+    if (store_matches >= 5 || results.size() >= kMaxSearchResults) {
+      break;
+    }
+    if (entries_by_id_.contains(app.id + ".desktop")) {
+      continue;
+    }
+    const std::u16string name_lower =
+        base::i18n::ToLower(base::UTF8ToUTF16(app.name));
+    if (name_lower.find(query_lower) != std::u16string::npos) {
+      results.push_back(std::make_unique<AmeliaStoreSearchResult>(
+          this, app.id, app.name, app.summary, 0.35));
+      ++store_matches;
+    }
   }
 
   search_model_.PublishResults(std::move(results),

@@ -97,14 +97,18 @@ Depends:
  xwayland
 Recommends:
  adwaita-icon-theme,
+ amelia-store,
+ appstream,
  blueman,
  desktop-base,
+ flatpak,
  foot,
  gnome-calculator,
  gnome-system-monitor,
  loupe,
  nautilus,
  network-manager-applet,
+ packagekit,
  papirus-icon-theme,
  pavucontrol,
  pipewire-pulse,

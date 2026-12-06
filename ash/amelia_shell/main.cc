@@ -1262,7 +1262,7 @@ int main(int argc, char** argv) {
   shell->session_controller()->SetSessionInfo(session_info);
   session_manager->SetSessionState(session_manager::SessionState::ACTIVE);
   shell->session_controller()->NotifyFirstSessionReady();
-  app_list_client->Initialize(shell->app_list_controller());
+  app_list_client->Initialize(shell->app_list_controller(), user_data_dir);
   shelf_controller->Initialize(app_list_client.get(), user_data_dir);
   wallpaper_manager->Initialize(shell->wallpaper_controller(), account_id,
                                 user_data_dir);

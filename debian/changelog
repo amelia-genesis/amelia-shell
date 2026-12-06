@@ -1,3 +1,14 @@
+amelia-shell (0.1.0-11) testing; urgency=medium
+
+  * Add Flatpak XDG data dirs to AmeliaDesktopEntry and FilePathWatcher
+    hot-reload to AmeliaAppListClient.
+  * Add installs.json Promise App progress bridge, store-index.json launcher
+    search integration, and OpenInStore() launch hook.
+  * Pin amelia-store.desktop in default shelf pins and add amelia-store,
+    appstream, flatpak, packagekit to debian/control Recommends.
+
+ -- Limorina <limorina@users.noreply.github.com>  Sun, 06 Dec 2026 07:16:00 +0700
+
 amelia-shell (0.1.0-10) testing; urgency=medium
 
   * Register in-process AmeliaDiscardableMemoryAllocator with

@@ -6,8 +6,10 @@
 #define ASH_AMELIA_SHELL_AMELIA_APP_LIST_CLIENT_H_
 
 #include <map>
+#include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "ash/amelia_shell/amelia_desktop_entry.h"
@@ -16,8 +18,13 @@
 #include "ash/public/cpp/app_list/app_list_client.h"
 #include "ash/public/cpp/app_list/app_list_model_delegate.h"
 #include "ash/public/cpp/app_list/app_list_types.h"
+#include "base/files/file_path.h"
+#include "base/files/file_path_watcher.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
+#include "base/timer/timer.h"
+#include "components/sync/model/string_ordinal.h"
 #include "ui/gfx/image/image_skia.h"
 
 namespace ash {
@@ -35,8 +42,10 @@ class AmeliaAppListClient final : public ash::AppListClient,
   ~AmeliaAppListClient() override;
 
   // Scans desktop applications and binds active models to |controller|.
-  void Initialize(ash::AppListControllerImpl* controller);
+  void Initialize(ash::AppListControllerImpl* controller,
+                  const base::FilePath& config_dir = base::FilePath());
   void LaunchById(const std::string& id);
+  void OpenInStore(const std::string& store_app_id);
 
   const DesktopAppEntry* FindEntryById(const std::string& id) const;
   const std::vector<DesktopAppEntry>& entries() const {
@@ -102,13 +111,38 @@ class AmeliaAppListClient final : public ash::AppListClient,
   void RequestCommitTemporarySortOrder() override;
 
  private:
+  struct StoreIndexEntry {
+    std::string id;
+    std::string name;
+    std::string summary;
+  };
+
+  void SyncDesktopEntries();
+  void ScheduleDesktopReload();
+  void OnWatchedDirChanged(const base::FilePath& path, bool error);
+  void OnConfigDirChanged(const base::FilePath& path, bool error);
+  void SyncInstallsFromConfig();
+  void LoadStoreIndexIfNeeded();
+
   raw_ptr<ash::AppListControllerImpl> controller_ = nullptr;
   ash::AppListModel model_{this};
   ash::SearchModel search_model_;
+  base::FilePath config_dir_;
+  base::FilePath installs_file_;
+  base::FilePath store_index_file_;
+  base::Time store_index_mtime_;
   std::vector<DesktopAppEntry> ordered_entries_;
   std::unordered_map<std::string, DesktopAppEntry> entries_by_id_;
   std::unordered_map<std::string, gfx::ImageSkia> icons_by_id_;
+  std::unordered_set<std::string> promise_item_ids_;
+  std::unordered_set<std::string> notified_installs_;
+  std::vector<StoreIndexEntry> store_index_;
+  std::vector<std::unique_ptr<base::FilePathWatcher>> app_dir_watchers_;
+  std::unique_ptr<base::FilePathWatcher> config_watcher_;
+  base::OneShotTimer reload_timer_;
+  syncer::StringOrdinal next_ordinal_;
   int next_folder_id_ = 1;
+  base::WeakPtrFactory<AmeliaAppListClient> weak_factory_{this};
 };
 
 }  // namespace ash::amelia

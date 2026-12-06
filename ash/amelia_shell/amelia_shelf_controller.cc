@@ -228,6 +228,8 @@ void AmeliaShelfController::LoadOrPopulateDefaultPins() {
       "Alacritty.desktop", "alacritty.desktop"};
   constexpr std::array<std::string_view, 1> kWallpaperCandidates = {
       "amelia-wallpaper.desktop"};
+  constexpr std::array<std::string_view, 1> kStoreCandidates = {
+      "amelia-store.desktop"};
   constexpr std::array<std::string_view, 3> kMonitorCandidates = {
       "org.gnome.SystemMonitor.desktop", "gnome-system-monitor.desktop",
       "xfce4-taskmanager.desktop"};
@@ -239,6 +241,7 @@ void AmeliaShelfController::LoadOrPopulateDefaultPins() {
            FindFirstInstalledDesktopId(app_list_client_, kBrowserCandidates),
            FindFirstInstalledDesktopId(app_list_client_, kFilesCandidates),
            FindFirstInstalledDesktopId(app_list_client_, kTerminalCandidates),
+           FindFirstInstalledDesktopId(app_list_client_, kStoreCandidates),
            FindFirstInstalledDesktopId(app_list_client_, kWallpaperCandidates),
            FindFirstInstalledDesktopId(app_list_client_, kMonitorCandidates),
            FindFirstInstalledDesktopId(app_list_client_, kSettingsCandidates),
