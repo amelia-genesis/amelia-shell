@@ -1,0 +1,58 @@
+# Copyright 2026 The Amelia Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("//build/config/ozone.gni")
+import("//build/config/ui.gni")
+
+assert(is_chromeos)
+
+executable("amelia_store_ui") {
+  output_name = "amelia-store-ui"
+
+  sources = [
+    "//ash/amelia_shell/amelia_context_factory.cc",
+    "//ash/amelia_shell/amelia_context_factory.h",
+    "main.cc",
+    "store_client.cc",
+    "store_client.h",
+    "store_window.cc",
+    "store_window.h",
+  ]
+
+  deps = [
+    "//ash",
+    "//ash/constants",
+    "//ash/resources/vector_icons",
+    "//ash/style",
+    "//base",
+    "//base:i18n",
+    "//cc",
+    "//components/viz/common",
+    "//components/viz/host",
+    "//gpu/command_buffer/client",
+    "//gpu/command_buffer/client:gles2_implementation",
+    "//gpu/command_buffer/client:raster",
+    "//gpu/command_buffer/common",
+    "//gpu/command_buffer/service",
+    "//gpu/command_buffer/service:gles2",
+    "//gpu/config",
+    "//gpu/ipc/service",
+    "//mojo/core/embedder",
+    "//skia",
+    "//third_party/icu:icudata",
+    "//ui/aura",
+    "//ui/base",
+    "//ui/chromeos/styles:cros_tokens_color_mappings",
+    "//ui/color",
+    "//ui/compositor",
+    "//ui/display",
+    "//ui/events",
+    "//ui/gfx",
+    "//ui/gfx/codec",
+    "//ui/gl",
+    "//ui/gl/init",
+    "//ui/ozone",
+    "//ui/views",
+  ]
+}

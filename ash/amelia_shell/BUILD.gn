@@ -164,6 +164,8 @@ executable("amelia_shell") {
     "//url",
   ]
 
+  data_deps = [ "//ash/amelia_store:amelia_store_ui" ]
+
   defines = [ "AMELIA_USE_GDK_PIXBUF=1" ]
   configs += [
     ":amelia_gdk_pixbuf",

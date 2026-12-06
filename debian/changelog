@@ -1,3 +1,11 @@
+amelia-shell (0.1.0-12) testing; urgency=medium
+
+  * Add standalone ChromeOS-MD3-native C++ Views Store UI (amelia-store-ui)
+    under ash/amelia_store/ using ash/style, ash/resources/vector_icons,
+    cros_tokens, and JSON-RPC IPC to amelia-stored.
+
+ -- Limorina <limorina@users.noreply.github.com>  Sun, 06 Dec 2026 10:45:00 +0700
+
 amelia-shell (0.1.0-11) testing; urgency=medium
 
   * Add Flatpak XDG data dirs to AmeliaDesktopEntry and FilePathWatcher
