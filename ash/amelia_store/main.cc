@@ -9,6 +9,7 @@
 #include "ash/amelia_shell/amelia_context_factory.h"
 #include "ash/amelia_store/store_window.h"
 #include "ash/constants/ash_paths.h"
+#include "ash/style/ash_color_mixer.h"
 #include "ash/style/ash_color_provider_source.h"
 #include "ash/style/typography.h"
 #include "base/at_exit.h"
@@ -30,6 +31,7 @@
 #include "ui/aura/window_tree_host_observer.h"
 #include "ui/base/resource/resource_bundle.h"
 #include "ui/base/ui_base_paths.h"
+#include "ui/color/color_provider_manager.h"
 #include "ui/display/display.h"
 #include "ui/display/screen.h"
 #include "ui/display/screen_base.h"
@@ -132,6 +134,11 @@ int main(int argc, char* argv[]) {
   auto context_factory = std::make_unique<ash::amelia::AmeliaContextFactory>();
   context_factory->Initialize();
   env->set_context_factory(context_factory.get());
+
+  ui::ColorProviderManager::Get().AppendColorProviderInitializer(
+      base::BindRepeating(ash::AddCrosStylesColorMixer));
+  ui::ColorProviderManager::Get().AppendColorProviderInitializer(
+      base::BindRepeating(ash::AddAshColorMixer));
 
   auto color_provider_source = std::make_unique<ash::AshColorProviderSource>();
   auto views_delegate = std::make_unique<StoreViewsDelegate>();

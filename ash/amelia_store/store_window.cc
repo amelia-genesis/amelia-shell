@@ -60,8 +60,9 @@ class MonogramAvatarView : public views::View {
     const float radius = size_ * 0.24f;
     canvas->DrawRoundRect(gfx::RectF(GetLocalBounds()), radius, flags);
 
-    const gfx::FontList& font = ash::TypographyProvider::Get()->ResolveFont(
-        ash::TypographyToken::kCrosTitle1);
+    const gfx::FontList& font =
+        ash::TypographyProvider::Get()->ResolveTypographyToken(
+            ash::TypographyToken::kCrosTitle1);
     const SkColor fg =
         GetColorProvider()->GetColor(cros_tokens::kCrosSysOnPrimaryContainer);
     canvas->DrawStringRectWithFlags(
