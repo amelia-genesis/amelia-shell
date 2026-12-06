@@ -36,9 +36,9 @@ namespace {
 
 base::FilePath GetSocketPath() {
   std::unique_ptr<base::Environment> env = base::Environment::Create();
-  std::string xdg_cache;
-  if (env->GetVar("XDG_CACHE_HOME", &xdg_cache) && !xdg_cache.empty()) {
-    return base::FilePath(xdg_cache).Append("amelia-shell/store.sock");
+  std::optional<std::string> xdg_cache = env->GetVar("XDG_CACHE_HOME");
+  if (xdg_cache && !xdg_cache->empty()) {
+    return base::FilePath(*xdg_cache).Append("amelia-shell/store.sock");
   }
   base::FilePath home;
   if (base::PathService::Get(base::DIR_HOME, &home)) {
@@ -131,7 +131,8 @@ std::optional<base::DictValue> CallRpc(const std::string& method,
     while ((nl = buf.find('\n')) != std::string::npos) {
       std::string resp_line = buf.substr(0, nl);
       buf.erase(0, nl + 1);
-      auto parsed = base::JSONReader::ReadDict(resp_line);
+      auto parsed = base::JSONReader::ReadDict(
+          resp_line, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
       if (parsed && parsed->FindInt("id") == 1) {
         close(fd);
         return parsed;
