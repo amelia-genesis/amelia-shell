@@ -23,14 +23,24 @@
 #include "base/threading/thread.h"
 #include "mojo/core/embedder/embedder.h"
 #include "mojo/core/embedder/scoped_ipc_support.h"
+#include "ui/aura/client/focus_client.h"
 #include "ui/aura/env.h"
+#include "ui/aura/window.h"
+#include "ui/aura/window_tree_host.h"
+#include "ui/aura/window_tree_host_observer.h"
 #include "ui/base/resource/resource_bundle.h"
 #include "ui/base/ui_base_paths.h"
+#include "ui/display/display.h"
+#include "ui/display/screen.h"
+#include "ui/display/screen_base.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/ozone/public/ozone_platform.h"
+#include "ui/platform_window/platform_window_init_properties.h"
 #include "ui/views/views_delegate.h"
-#include "ui/views/widget/desktop_aura/desktop_screen.h"
 #include "ui/views/widget/widget.h"
+#include "ui/wm/core/base_focus_rules.h"
+#include "ui/wm/core/focus_controller.h"
+#include "ui/wm/core/wm_state.h"
 
 namespace {
 
@@ -38,6 +48,27 @@ class StoreViewsDelegate final : public views::ViewsDelegate {
  public:
   StoreViewsDelegate() = default;
   ~StoreViewsDelegate() override = default;
+};
+
+class StoreFocusRules final : public wm::BaseFocusRules {
+ public:
+  StoreFocusRules() = default;
+  ~StoreFocusRules() override = default;
+  bool SupportsChildActivation(const aura::Window* window) const override {
+    return true;
+  }
+};
+
+class HostCloseObserver final : public aura::WindowTreeHostObserver {
+ public:
+  explicit HostCloseObserver(base::RepeatingClosure quit)
+      : quit_(std::move(quit)) {}
+  void OnHostCloseRequested(aura::WindowTreeHost* host) override {
+    quit_.Run();
+  }
+
+ private:
+  base::RepeatingClosure quit_;
 };
 
 base::FilePath ResolvePakPath() {
@@ -89,31 +120,50 @@ int main(int argc, char* argv[]) {
   ozone_params.single_process = true;
   ui::OzonePlatform::InitializeForUI(ozone_params);
 
+  auto wm_state = std::make_unique<wm::WMState>();
+  auto screen = std::make_unique<display::ScreenBase>();
+  screen->display_list().AddDisplay(
+      display::Display(1, gfx::Rect(0, 0, 1920, 1080)),
+      display::DisplayList::Type::PRIMARY);
+  display::Screen::SetScreenInstance(screen.get());
+
   auto env = aura::Env::CreateInstance();
   auto context_factory = std::make_unique<ash::amelia::AmeliaContextFactory>();
   context_factory->Initialize();
   env->set_context_factory(context_factory.get());
 
-  auto screen = views::CreateDesktopScreen();
   auto color_provider_source = std::make_unique<ash::AshColorProviderSource>();
   auto views_delegate = std::make_unique<StoreViewsDelegate>();
+
+  ui::PlatformWindowInitProperties win_props(gfx::Rect(120, 80, 1160, 740));
+  auto host = aura::WindowTreeHost::Create(std::move(win_props));
+  host->InitHost();
+
+  auto focus_controller =
+      std::make_unique<wm::FocusController>(new StoreFocusRules());
+  aura::client::SetFocusClient(host->window(), focus_controller.get());
+  wm::SetActivationClient(host->window(), focus_controller.get());
+  host->window()->AddPreTargetHandler(focus_controller.get());
+  host->Show();
 
   std::string initial_app_id = cmd->GetSwitchValueASCII("app");
   auto* delegate = new ash::amelia_store::AmeliaStoreView(initial_app_id);
 
   base::RunLoop run_loop;
+  HostCloseObserver close_observer(run_loop.QuitClosure());
+  host->AddObserver(&close_observer);
+
   views::Widget* widget = new views::Widget();
   views::Widget::InitParams params(
       views::Widget::InitParams::NATIVE_WIDGET_OWNS_WIDGET,
-      views::Widget::InitParams::TYPE_WINDOW);
+      views::Widget::InitParams::TYPE_WINDOW_FRAMELESS);
   params.delegate = delegate;
-  params.bounds = gfx::Rect(120, 80, 1160, 740);
+  params.parent = host->window();
+  params.bounds = gfx::Rect(0, 0, 1160, 740);
   widget->Init(std::move(params));
-
-  base::RepeatingClosure quit = run_loop.QuitClosure();
-  delegate->RegisterWindowClosingCallback(quit);
   widget->Show();
 
   run_loop.Run();
+  host->RemoveObserver(&close_observer);
   return 0;
 }

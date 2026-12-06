@@ -87,7 +87,7 @@ class ClickableCard : public views::Button {
 std::unique_ptr<views::View> MakeSectionHeader(const std::u16string& title) {
   auto lbl = std::make_unique<views::Label>(title);
   lbl->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-  lbl->SetEnabledColorId(cros_tokens::kCrosSysOnSurface);
+  lbl->SetEnabledColor(cros_tokens::kCrosSysOnSurface);
   ash::TypographyProvider::Get()->StyleLabel(
       ash::TypographyToken::kCrosTitle2, *lbl);
   return lbl;
@@ -103,7 +103,7 @@ AmeliaStoreView::AmeliaStoreView(std::string initial_app_id)
   SetCanMaximize(true);
   SetCanMinimize(true);
   SetHasWindowSizeControls(true);
-  SetBackground(views::CreateThemedSolidBackground(cros_tokens::kCrosSysAppBase));
+  SetBackground(views::CreateSolidBackground(cros_tokens::kCrosSysAppBase));
   BuildLayout();
   ReloadCatalog(/*force_refresh=*/false);
 }
@@ -148,17 +148,18 @@ void AmeliaStoreView::BuildLayout() {
   rail_box_->SetInsideBorderInsets(gfx::Insets::VH(16, 10));
   rail_box_->SetPreferredSize(gfx::Size(88, 0));
   rail_box_->SetBackground(
-      views::CreateThemedSolidBackground(cros_tokens::kCrosSysAppBaseShaded));
+      views::CreateSolidBackground(cros_tokens::kCrosSysAppBaseShaded));
 
   auto add_rail_btn = [&](NavSection sec, const gfx::VectorIcon& icon,
                           const std::u16string& label) {
     auto* btn = rail_box_->AddChildView(std::make_unique<ash::IconButton>(
         base::BindRepeating(&AmeliaStoreView::SelectNavSection,
                             base::Unretained(this), sec),
-        ash::IconButton::Type::kLarge, &icon, label, /*is_togglable=*/true));
+        ash::IconButton::Type::kLarge, &icon, label, /*is_togglable=*/true,
+        /*has_border=*/false));
     btn->SetTooltipText(label);
     auto* cap = rail_box_->AddChildView(std::make_unique<views::Label>(label));
-    cap->SetEnabledColorId(cros_tokens::kCrosSysOnSurfaceVariant);
+    cap->SetEnabledColor(cros_tokens::kCrosSysOnSurfaceVariant);
     ash::TypographyProvider::Get()->StyleLabel(
         ash::TypographyToken::kCrosAnnotation1, *cap);
   };
@@ -203,7 +204,7 @@ void AmeliaStoreView::BuildLayout() {
           base::BindRepeating(&AmeliaStoreView::ReloadCatalog,
                               base::Unretained(this), true),
           ash::IconButton::Type::kMedium, &ash::kBrightnessUpRefreshIcon,
-          u"Refresh catalog"));
+          u"Refresh catalog", /*is_togglable=*/false, /*has_border=*/false));
   refresh_btn->SetTooltipText(u"Refresh catalog");
 
   // Sub-tabs (For you / Popular / Productivity / Media / Developer)
@@ -232,7 +233,7 @@ void AmeliaStoreView::BuildLayout() {
       std::make_unique<views::Label>(u"Loading multi-distro catalog…"));
   status_label_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
   status_label_->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(4, 20)));
-  status_label_->SetEnabledColorId(cros_tokens::kCrosSysOnSurfaceVariant);
+  status_label_->SetEnabledColor(cros_tokens::kCrosSysOnSurfaceVariant);
   ash::TypographyProvider::Get()->StyleLabel(
       ash::TypographyToken::kCrosBody2, *status_label_);
 
@@ -388,7 +389,7 @@ void AmeliaStoreView::RenderFeed() {
   if (filtered.empty()) {
     auto* empty = feed_box_->AddChildView(std::make_unique<views::Label>(
         u"No matching apps in the selected source or category."));
-    empty->SetEnabledColorId(cros_tokens::kCrosSysOnSurfaceVariant);
+    empty->SetEnabledColor(cros_tokens::kCrosSysOnSurfaceVariant);
     ash::TypographyProvider::Get()->StyleLabel(
         ash::TypographyToken::kCrosBody1, *empty);
     return;
@@ -500,7 +501,7 @@ std::unique_ptr<views::View> AmeliaStoreView::MakeBannerCard(
   auto* art = container->AddChildView(std::make_unique<views::View>());
   art->SetLayoutManager(std::make_unique<views::FillLayout>());
   art->SetPreferredSize(gfx::Size(310, 158));
-  art->SetBackground(views::CreateThemedRoundedRectBackground(
+  art->SetBackground(views::CreateRoundedRectBackground(
       cros_tokens::kCrosSysSecondaryContainer, 16));
 
   if (!app.screenshots.empty()) {
@@ -543,14 +544,14 @@ std::unique_ptr<views::View> AmeliaStoreView::MakeBannerCard(
   auto* title =
       txt->AddChildView(std::make_unique<views::Label>(base::UTF8ToUTF16(app.name)));
   title->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-  title->SetEnabledColorId(cros_tokens::kCrosSysOnSurface);
+  title->SetEnabledColor(cros_tokens::kCrosSysOnSurface);
   ash::TypographyProvider::Get()->StyleLabel(
       ash::TypographyToken::kCrosButton2, *title);
 
   auto* sub = txt->AddChildView(
       std::make_unique<views::Label>(base::UTF8ToUTF16(app.summary)));
   sub->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-  sub->SetEnabledColorId(cros_tokens::kCrosSysOnSurfaceVariant);
+  sub->SetEnabledColor(cros_tokens::kCrosSysOnSurfaceVariant);
   ash::TypographyProvider::Get()->StyleLabel(
       ash::TypographyToken::kCrosAnnotation1, *sub);
 
@@ -572,7 +573,7 @@ std::unique_ptr<views::View> AmeliaStoreView::MakeIconCard(
   auto* title =
       box->AddChildView(std::make_unique<views::Label>(base::UTF8ToUTF16(app.name)));
   title->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-  title->SetEnabledColorId(cros_tokens::kCrosSysOnSurface);
+  title->SetEnabledColor(cros_tokens::kCrosSysOnSurface);
   ash::TypographyProvider::Get()->StyleLabel(
       ash::TypographyToken::kCrosButton2, *title);
 
@@ -581,7 +582,7 @@ std::unique_ptr<views::View> AmeliaStoreView::MakeIconCard(
   auto* meta =
       box->AddChildView(std::make_unique<views::Label>(base::UTF8ToUTF16(badge)));
   meta->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-  meta->SetEnabledColorId(cros_tokens::kCrosSysPrimary);
+  meta->SetEnabledColor(cros_tokens::kCrosSysPrimary);
   ash::TypographyProvider::Get()->StyleLabel(
       ash::TypographyToken::kCrosAnnotation1, *meta);
 
@@ -596,7 +597,7 @@ void AmeliaStoreView::ShowDetail(const StoreAppEntry& app) {
   page->SetInsideBorderInsets(gfx::Insets::VH(20, 28));
   page->SetBetweenChildSpacing(18);
   page->SetBackground(
-      views::CreateThemedSolidBackground(cros_tokens::kCrosSysAppBase));
+      views::CreateSolidBackground(cros_tokens::kCrosSysAppBase));
 
   auto* nav = page->AddChildView(std::make_unique<views::BoxLayoutView>());
   nav->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
@@ -605,7 +606,8 @@ void AmeliaStoreView::ShowDetail(const StoreAppEntry& app) {
   nav->AddChildView(std::make_unique<ash::IconButton>(
       base::BindRepeating(&AmeliaStoreView::CloseDetail,
                           base::Unretained(this)),
-      ash::IconButton::Type::kMedium, &ash::kEcheArrowBackIcon, u"Back"));
+      ash::IconButton::Type::kMedium, &ash::kEcheArrowBackIcon, u"Back",
+      /*is_togglable=*/false, /*has_border=*/false));
   nav->AddChildView(MakeSectionHeader(base::UTF8ToUTF16(app.name)));
 
   auto* hdr = page->AddChildView(std::make_unique<views::BoxLayoutView>());
@@ -623,7 +625,7 @@ void AmeliaStoreView::ShowDetail(const StoreAppEntry& app) {
       base::UTF8ToUTF16((app.developer.empty() ? "Linux App" : app.developer) +
                         " • " + base::ToUpperASCII(app.source))));
   dev->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-  dev->SetEnabledColorId(cros_tokens::kCrosSysOnSurfaceVariant);
+  dev->SetEnabledColor(cros_tokens::kCrosSysOnSurfaceVariant);
   ash::TypographyProvider::Get()->StyleLabel(
       ash::TypographyToken::kCrosBody2, *dev);
 
@@ -631,7 +633,7 @@ void AmeliaStoreView::ShowDetail(const StoreAppEntry& app) {
       std::make_unique<views::Label>(base::UTF8ToUTF16(app.summary)));
   sum->SetHorizontalAlignment(gfx::ALIGN_LEFT);
   sum->SetMultiLine(true);
-  sum->SetEnabledColorId(cros_tokens::kCrosSysOnSurface);
+  sum->SetEnabledColor(cros_tokens::kCrosSysOnSurface);
   ash::TypographyProvider::Get()->StyleLabel(
       ash::TypographyToken::kCrosBody1, *sum);
 
@@ -709,7 +711,7 @@ void AmeliaStoreView::ShowDetail(const StoreAppEntry& app) {
       base::UTF8ToUTF16(app.description.empty() ? app.summary : app.description)));
   desc->SetHorizontalAlignment(gfx::ALIGN_LEFT);
   desc->SetMultiLine(true);
-  desc->SetEnabledColorId(cros_tokens::kCrosSysOnSurfaceVariant);
+  desc->SetEnabledColor(cros_tokens::kCrosSysOnSurfaceVariant);
   ash::TypographyProvider::Get()->StyleLabel(
       ash::TypographyToken::kCrosBody1, *desc);
 

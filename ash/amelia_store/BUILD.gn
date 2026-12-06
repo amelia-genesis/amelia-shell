@@ -53,6 +53,9 @@ executable("amelia_store_ui") {
     "//ui/gl",
     "//ui/gl/init",
     "//ui/ozone",
+    "//ui/platform_window",
     "//ui/views",
+    "//ui/wm",
+    "//ui/wm/public",
   ]
 }
