@@ -8,9 +8,16 @@
 #include <GLES2/gl2extchromium.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstring>
 #include <utility>
 #include <vector>
+
+#include "base/memory/discardable_memory.h"
+#include "base/memory/discardable_memory_allocator.h"
+#include "base/trace_event/memory_allocator_dump.h"
+#include "base/trace_event/process_memory_dump.h"
 
 #include "base/command_line.h"
 #include "base/compiler_specific.h"
@@ -1521,5 +1528,91 @@ void AmeliaContextFactory::NotifyRendererBlockStateChanged(
     const std::vector<viz::FrameSinkId>& render_input_routers) {}
 
 void AmeliaContextFactory::RequestInputBack() {}
+
+class ScopedAmeliaDiscardableMemoryAllocator::Impl final
+    : public base::DiscardableMemoryAllocator {
+ public:
+  std::unique_ptr<base::DiscardableMemory> AllocateLockedDiscardableMemory(
+      base::ByteSize size) override;
+  base::ByteSize GetAllocatedSize() const override {
+    return base::ByteSize(
+        static_cast<uint64_t>(total_bytes_.load(std::memory_order_relaxed)));
+  }
+  void ReleaseFreeMemory() override {}
+
+ private:
+  std::atomic<size_t> total_bytes_{0};
+};
+
+namespace {
+
+class AmeliaDiscardableMemory final : public base::DiscardableMemory {
+ public:
+  AmeliaDiscardableMemory(size_t size, std::atomic<size_t>* total_bytes)
+      : size_(size),
+        data_(std::make_unique<uint8_t[]>(size)),
+        total_bytes_(total_bytes) {
+    if (size_ > 0) {
+      std::memset(data_.get(), 0, size_);
+    }
+    total_bytes_->fetch_add(size_, std::memory_order_relaxed);
+  }
+  ~AmeliaDiscardableMemory() override {
+    if (data_) {
+      total_bytes_->fetch_sub(size_, std::memory_order_relaxed);
+    }
+  }
+
+  bool Lock() override {
+    if (!data_ || discarded_) {
+      return false;
+    }
+    is_locked_ = true;
+    return true;
+  }
+  void Unlock() override { is_locked_ = false; }
+  void* data() const override { return is_locked_ ? data_.get() : nullptr; }
+  void DiscardForTesting() override {
+    if (!is_locked_ && data_) {
+      discarded_ = true;
+      data_.reset();
+      total_bytes_->fetch_sub(size_, std::memory_order_relaxed);
+    }
+  }
+  base::trace_event::MemoryAllocatorDump* CreateMemoryAllocatorDump(
+      const char* name,
+      base::trace_event::ProcessMemoryDump* pmd) const override {
+    auto* dump = pmd->CreateAllocatorDump(name);
+    dump->AddScalar(base::trace_event::MemoryAllocatorDump::kNameSize,
+                    base::trace_event::MemoryAllocatorDump::kUnitsBytes,
+                    data_ ? size_ : 0);
+    return dump;
+  }
+
+ private:
+  size_t size_;
+  std::unique_ptr<uint8_t[]> data_;
+  raw_ptr<std::atomic<size_t>> total_bytes_;
+  bool is_locked_ = true;
+  bool discarded_ = false;
+};
+
+}  // namespace
+
+std::unique_ptr<base::DiscardableMemory>
+ScopedAmeliaDiscardableMemoryAllocator::Impl::AllocateLockedDiscardableMemory(
+    base::ByteSize size) {
+  return std::make_unique<AmeliaDiscardableMemory>(
+      static_cast<size_t>(size.InBytes()), &total_bytes_);
+}
+
+ScopedAmeliaDiscardableMemoryAllocator::ScopedAmeliaDiscardableMemoryAllocator()
+    : impl_(std::make_unique<Impl>()) {
+  base::DiscardableMemoryAllocator::SetInstance(impl_.get());
+}
+
+ScopedAmeliaDiscardableMemoryAllocator::~ScopedAmeliaDiscardableMemoryAllocator() {
+  base::DiscardableMemoryAllocator::SetInstance(nullptr);
+}
 
 }  // namespace ash::amelia

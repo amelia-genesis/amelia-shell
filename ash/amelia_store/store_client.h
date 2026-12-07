@@ -12,6 +12,7 @@
 #include "base/memory/ref_counted.h"
 #include "base/memory/weak_ptr.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/task/task_runner.h"
 #include "ui/gfx/image/image_skia.h"
 
 namespace ash::amelia_store {
@@ -73,7 +74,8 @@ class StoreRpcClient {
   void LaunchApp(const std::string& app_id);
 
  private:
-  scoped_refptr<base::SequencedTaskRunner> worker_;
+  scoped_refptr<base::TaskRunner> read_worker_;
+  scoped_refptr<base::SequencedTaskRunner> op_worker_;
   base::WeakPtrFactory<StoreRpcClient> weak_factory_{this};
 };
 

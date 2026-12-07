@@ -7,6 +7,7 @@
 
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ash/amelia_store/store_client.h"
@@ -16,6 +17,7 @@
 #include "ui/views/widget/widget_delegate.h"
 
 namespace ash {
+class IconButton;
 class SystemTextfield;
 class TabSlider;
 }  // namespace ash
@@ -23,6 +25,7 @@ class TabSlider;
 namespace views {
 class BoxLayoutView;
 class Label;
+class ProgressBar;
 class ScrollView;
 }  // namespace views
 
@@ -62,6 +65,15 @@ class AmeliaStoreView : public views::WidgetDelegateView,
   void ShowDetail(const StoreAppEntry& app);
   void CloseDetail();
 
+  void FetchAndBindImage(const std::string& url,
+                         views::View* target,
+                         const gfx::Size& size);
+  void RunAppOperation(bool is_install,
+                       const std::string& app_id,
+                       views::View* action_btn,
+                       views::ProgressBar* prog,
+                       views::Label* status);
+
   std::unique_ptr<views::View> MakeBannerCard(const StoreAppEntry& app);
   std::unique_ptr<views::View> MakeIconCard(const StoreAppEntry& app);
   std::unique_ptr<views::View> MakeAppIcon(const StoreAppEntry& app, int size);
@@ -77,6 +89,7 @@ class AmeliaStoreView : public views::WidgetDelegateView,
   std::string search_query_;
 
   raw_ptr<views::BoxLayoutView> rail_box_ = nullptr;
+  std::vector<std::pair<NavSection, raw_ptr<ash::IconButton>>> rail_buttons_;
   raw_ptr<views::BoxLayoutView> header_box_ = nullptr;
   raw_ptr<ash::SystemTextfield> search_field_ = nullptr;
   raw_ptr<views::View> source_slider_host_ = nullptr;

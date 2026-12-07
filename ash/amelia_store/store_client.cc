@@ -19,6 +19,7 @@
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/path_service.h"
+#include "base/posix/eintr_wrapper.h"
 #include "base/process/launch.h"
 #include "base/strings/string_util.h"
 #include "base/task/bind_post_task.h"
@@ -110,7 +111,8 @@ std::optional<base::DictValue> CallRpc(const std::string& method,
 
   size_t written = 0;
   while (written < line.size()) {
-    ssize_t n = write(fd, line.data() + written, line.size() - written);
+    ssize_t n = HANDLE_EINTR(
+        write(fd, line.data() + written, line.size() - written));
     if (n <= 0) {
       close(fd);
       return std::nullopt;
@@ -122,7 +124,7 @@ std::optional<base::DictValue> CallRpc(const std::string& method,
   std::string buf;
   char chunk[4096];
   while (true) {
-    ssize_t n = read(fd, chunk, sizeof(chunk));
+    ssize_t n = HANDLE_EINTR(read(fd, chunk, sizeof(chunk)));
     if (n <= 0) {
       break;
     }
@@ -301,26 +303,28 @@ StoreCatalogResult& StoreCatalogResult::operator=(StoreCatalogResult&&) =
 StoreCatalogResult::~StoreCatalogResult() = default;
 
 StoreRpcClient::StoreRpcClient()
-    : worker_(base::ThreadPool::CreateSequencedTaskRunner(
+    : read_worker_(base::ThreadPool::CreateTaskRunner(
+          {base::MayBlock(), base::TaskPriority::USER_VISIBLE})),
+      op_worker_(base::ThreadPool::CreateSequencedTaskRunner(
           {base::MayBlock(), base::TaskPriority::USER_VISIBLE})) {}
 
 StoreRpcClient::~StoreRpcClient() = default;
 
 void StoreRpcClient::LoadCatalog(bool force_refresh, CatalogCallback callback) {
-  worker_->PostTaskAndReplyWithResult(
+  read_worker_->PostTaskAndReplyWithResult(
       FROM_HERE, base::BindOnce(&LoadCatalogOnWorker, force_refresh),
       std::move(callback));
 }
 
 void StoreRpcClient::FetchImage(const std::string& url,
                                 ImageCallback callback) {
-  worker_->PostTaskAndReplyWithResult(
+  read_worker_->PostTaskAndReplyWithResult(
       FROM_HERE, base::BindOnce(&FetchImageOnWorker, url), std::move(callback));
 }
 
 void StoreRpcClient::InstallApp(const std::string& app_id,
                                 OpCallback callback) {
-  worker_->PostTaskAndReplyWithResult(
+  op_worker_->PostTaskAndReplyWithResult(
       FROM_HERE, base::BindOnce(&RunAppOpOnWorker, "app.install", app_id),
       base::BindOnce(
           [](OpCallback cb, std::pair<bool, std::string> res) {
@@ -331,7 +335,7 @@ void StoreRpcClient::InstallApp(const std::string& app_id,
 
 void StoreRpcClient::UninstallApp(const std::string& app_id,
                                   OpCallback callback) {
-  worker_->PostTaskAndReplyWithResult(
+  op_worker_->PostTaskAndReplyWithResult(
       FROM_HERE, base::BindOnce(&RunAppOpOnWorker, "app.uninstall", app_id),
       base::BindOnce(
           [](OpCallback cb, std::pair<bool, std::string> res) {
@@ -341,14 +345,14 @@ void StoreRpcClient::UninstallApp(const std::string& app_id,
 }
 
 void StoreRpcClient::LaunchApp(const std::string& app_id) {
-  worker_->PostTask(FROM_HERE,
-                    base::BindOnce(
-                        [](std::string id) {
-                          base::DictValue params;
-                          params.Set("app_id", id);
-                          CallRpc("app.launch", std::move(params));
-                        },
-                        app_id));
+  op_worker_->PostTask(FROM_HERE,
+                       base::BindOnce(
+                           [](std::string id) {
+                             base::DictValue params;
+                             params.Set("app_id", id);
+                             CallRpc("app.launch", std::move(params));
+                           },
+                           app_id));
 }
 
 }  // namespace ash::amelia_store

@@ -68,7 +68,6 @@ Build-Depends:
  libxext-dev,
  libxfixes-dev,
  libxi-dev,
- libxkbcommon-dev,
  libxrandr-dev,
  libxrender-dev,
  libxshmfence-dev,

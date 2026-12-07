@@ -24,6 +24,7 @@ export GTK_ICON_THEME="${GTK_ICON_THEME:-Amelia-Icons}"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/amelia-shell"
 mkdir -p "$STATE_DIR"
 SESSION_LOG="$STATE_DIR/amelia-shell.log"
+[[ -f "$SESSION_LOG" ]] && mv -f "$SESSION_LOG" "$SESSION_LOG.old"
 
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 export XDG_RUNTIME_DIR="$RUNTIME_DIR"

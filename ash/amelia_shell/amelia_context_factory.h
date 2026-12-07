@@ -57,6 +57,20 @@ class CompositorRenderPass;
 
 namespace ash::amelia {
 
+class ScopedAmeliaDiscardableMemoryAllocator {
+ public:
+  ScopedAmeliaDiscardableMemoryAllocator();
+  ScopedAmeliaDiscardableMemoryAllocator(
+      const ScopedAmeliaDiscardableMemoryAllocator&) = delete;
+  ScopedAmeliaDiscardableMemoryAllocator& operator=(
+      const ScopedAmeliaDiscardableMemoryAllocator&) = delete;
+  ~ScopedAmeliaDiscardableMemoryAllocator();
+
+ private:
+  class Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
 // In-process ui::ContextFactory and lightweight software/Skia compositor
 // backing both Ash ui::Compositor (root) and Exo SurfaceTreeHost (child) sinks.
 // shortcut: software-rasterizes viz::CompositorFrames instead of full

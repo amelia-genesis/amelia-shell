@@ -2,6 +2,10 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <fcntl.h>
+#include <signal.h>
+#include <unistd.h>
+
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -985,76 +989,18 @@ class AmeliaSyncServiceProvider final : public ash::SyncServiceProvider {
   }
 };
 
-// In-process discardable memory allocator required by Skia's software blur
-// mask cache and cc's image decode cache on worker raster threads.
-class AmeliaDiscardableMemory final : public base::DiscardableMemory {
- public:
-  AmeliaDiscardableMemory(size_t size, std::atomic<size_t>* total_bytes)
-      : size_(size),
-        data_(std::make_unique<uint8_t[]>(size)),
-        total_bytes_(total_bytes) {
-    if (size_ > 0) {
-      std::memset(data_.get(), 0, size_);
-    }
-    total_bytes_->fetch_add(size_, std::memory_order_relaxed);
-  }
-  ~AmeliaDiscardableMemory() override {
-    if (data_) {
-      total_bytes_->fetch_sub(size_, std::memory_order_relaxed);
-    }
-  }
+// In-process discardable memory allocator is shared via
+// ScopedAmeliaDiscardableMemoryAllocator in amelia_context_factory.h.
 
-  bool Lock() override {
-    if (!data_ || discarded_) {
-      return false;
-    }
-    is_locked_ = true;
-    return true;
-  }
-  void Unlock() override { is_locked_ = false; }
-  void* data() const override { return is_locked_ ? data_.get() : nullptr; }
-  void DiscardForTesting() override {
-    if (!is_locked_ && data_) {
-      discarded_ = true;
-      data_.reset();
-      total_bytes_->fetch_sub(size_, std::memory_order_relaxed);
-    }
-  }
-  base::trace_event::MemoryAllocatorDump* CreateMemoryAllocatorDump(
-      const char* name,
-      base::trace_event::ProcessMemoryDump* pmd) const override {
-    auto* dump = pmd->CreateAllocatorDump(name);
-    dump->AddScalar(base::trace_event::MemoryAllocatorDump::kNameSize,
-                    base::trace_event::MemoryAllocatorDump::kUnitsBytes,
-                    data_ ? size_ : 0);
-    return dump;
-  }
+int g_signal_pipe_write_fd = -1;
 
- private:
-  size_t size_;
-  std::unique_ptr<uint8_t[]> data_;
-  raw_ptr<std::atomic<size_t>> total_bytes_;
-  bool is_locked_ = true;
-  bool discarded_ = false;
-};
-
-class AmeliaDiscardableMemoryAllocator final
-    : public base::DiscardableMemoryAllocator {
- public:
-  std::unique_ptr<base::DiscardableMemory> AllocateLockedDiscardableMemory(
-      base::ByteSize size) override {
-    return std::make_unique<AmeliaDiscardableMemory>(
-        static_cast<size_t>(size.InBytes()), &total_bytes_);
+void HandleTerminationSignal(int sig) {
+  if (g_signal_pipe_write_fd >= 0) {
+    char byte = static_cast<char>(sig);
+    ssize_t ignored = write(g_signal_pipe_write_fd, &byte, 1);
+    (void)ignored;
   }
-  base::ByteSize GetAllocatedSize() const override {
-    return base::ByteSize(
-        static_cast<uint64_t>(total_bytes_.load(std::memory_order_relaxed)));
-  }
-  void ReleaseFreeMemory() override {}
-
- private:
-  std::atomic<size_t> total_bytes_{0};
-};
+}
 
 }  // namespace
 
@@ -1071,9 +1017,7 @@ int main(int argc, char** argv) {
   logging::InitLogging(log_settings);
   base::debug::EnableInProcessStackDumping();
 
-  auto discardable_allocator =
-      std::make_unique<AmeliaDiscardableMemoryAllocator>();
-  base::DiscardableMemoryAllocator::SetInstance(discardable_allocator.get());
+  ash::amelia::ScopedAmeliaDiscardableMemoryAllocator discardable_allocator;
 
   base::FeatureList::InitInstance(
       cmd->GetSwitchValueASCII("enable-features"),
@@ -1154,6 +1098,8 @@ int main(int argc, char** argv) {
   auto user_prefs = CreateInMemoryPrefService(std::move(user_registry));
 
   base::RunLoop run_loop;
+  ui::OzonePlatform::GetInstance()->PostCreateMainMessageLoop(
+      run_loop.QuitWhenIdleClosure(), main_task_executor.task_runner());
 
   auto session_manager = std::make_unique<session_manager::SessionManager>(
       std::make_unique<AmeliaSessionManagerDelegate>(run_loop.QuitClosure()));
@@ -1300,7 +1246,38 @@ int main(int argc, char** argv) {
     }));
   }
 
+  int sig_pipe[2] = {-1, -1};
+  std::unique_ptr<base::FileDescriptorWatcher::Controller> sig_watcher;
+  if (pipe2(sig_pipe, O_NONBLOCK | O_CLOEXEC) == 0) {
+    g_signal_pipe_write_fd = sig_pipe[1];
+    struct sigaction sa{};
+    sa.sa_handler = &HandleTerminationSignal;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_RESTART;
+    sigaction(SIGTERM, &sa, nullptr);
+    sigaction(SIGINT, &sa, nullptr);
+    sig_watcher = base::FileDescriptorWatcher::WatchReadable(
+        sig_pipe[0],
+        base::BindRepeating(
+            [](int read_fd, base::RepeatingClosure quit) {
+              char buf[16];
+              while (read(read_fd, buf, sizeof(buf)) > 0) {
+              }
+              quit.Run();
+            },
+            sig_pipe[0], run_loop.QuitWhenIdleClosure()));
+  }
+
   run_loop.Run();
+
+  sig_watcher.reset();
+  g_signal_pipe_write_fd = -1;
+  if (sig_pipe[0] >= 0) {
+    close(sig_pipe[0]);
+  }
+  if (sig_pipe[1] >= 0) {
+    close(sig_pipe[1]);
+  }
 
   // Ordered teardown matching Ash ownership constraints.
   wayland_server.reset();
@@ -1357,8 +1334,7 @@ int main(int argc, char** argv) {
   session_manager.reset();
   user_manager->Destroy();
   user_manager.reset();
-  base::DiscardableMemoryAllocator::SetInstance(nullptr);
-  discardable_allocator.reset();
+  ui::OzonePlatform::GetInstance()->PostMainMessageLoopRun();
 
   return 0;
 }

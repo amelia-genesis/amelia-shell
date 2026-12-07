@@ -4,10 +4,6 @@
 
 #include "ash/amelia_shell/amelia_app_list_client.h"
 
-#if defined(AMELIA_USE_GDK_PIXBUF)
-#include <gdk-pixbuf/gdk-pixbuf.h>
-#endif
-
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -44,8 +40,6 @@
 #include "components/sync/model/string_ordinal.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkColor.h"
-#include "third_party/skia/include/core/SkImageInfo.h"
-#include "third_party/skia/include/core/SkPixmap.h"
 #include "ui/base/models/image_model.h"
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/codec/png_codec.h"
@@ -100,57 +94,16 @@ gfx::ImageSkia CreateFallbackAppIcon(const DesktopAppEntry& entry) {
   return gfx::ImageSkia::CreateFrom1xBitmap(canvas.GetBitmap());
 }
 
-#if defined(AMELIA_USE_GDK_PIXBUF)
-SkBitmap DecodeIconViaGdkPixbuf(const base::FilePath& icon_path,
-                                int target_size) {
-  GError* error = nullptr;
-  GdkPixbuf* pixbuf = gdk_pixbuf_new_from_file_at_scale(
-      icon_path.value().c_str(), target_size, target_size, TRUE, &error);
-  if (error) {
-    g_error_free(error);
-  }
-  if (!pixbuf) {
-    return SkBitmap();
-  }
-  if (!gdk_pixbuf_get_has_alpha(pixbuf)) {
-    GdkPixbuf* with_alpha = gdk_pixbuf_add_alpha(pixbuf, FALSE, 0, 0, 0);
-    g_object_unref(pixbuf);
-    pixbuf = with_alpha;
-  }
-  SkBitmap bmp;
-  if (pixbuf) {
-    const int w = gdk_pixbuf_get_width(pixbuf);
-    const int h = gdk_pixbuf_get_height(pixbuf);
-    const int rowstride = gdk_pixbuf_get_rowstride(pixbuf);
-    const guchar* pixels = gdk_pixbuf_get_pixels(pixbuf);
-    if (w > 0 && h > 0 && pixels) {
-      SkImageInfo src_info =
-          SkImageInfo::Make(w, h, kRGBA_8888_SkColorType, kUnpremul_SkAlphaType);
-      SkPixmap src_pixmap(src_info, pixels, rowstride);
-      bmp.allocN32Pixels(w, h);
-      if (src_pixmap.readPixels(bmp.pixmap())) {
-        bmp.setImmutable();
-      } else {
-        bmp.reset();
-      }
-    }
-    g_object_unref(pixbuf);
-  }
-  return bmp;
-}
-#endif
-
 gfx::ImageSkia LoadOrCreateAppIcon(
     const DesktopAppEntry& entry,
     const std::vector<base::FilePath>& search_dirs) {
   base::FilePath icon_path = ResolveDesktopIconPath(entry.icon, search_dirs);
   if (!icon_path.empty()) {
-#if defined(AMELIA_USE_GDK_PIXBUF)
-    SkBitmap gdk_bmp = DecodeIconViaGdkPixbuf(icon_path, 64);
+    SkBitmap gdk_bmp =
+        DecodeImageViaGdkPixbuf(icon_path, /*exact_size=*/64, /*max_dimension=*/0);
     if (!gdk_bmp.drawsNothing()) {
       return gfx::ImageSkia::CreateFrom1xBitmap(gdk_bmp);
     }
-#endif
     if (base::EndsWith(icon_path.value(), ".png",
                        base::CompareCase::INSENSITIVE_ASCII)) {
       if (std::optional<std::vector<uint8_t>> bytes =
@@ -280,12 +233,11 @@ gfx::ImageSkia CreatePromiseFallbackIcon(const std::string& app_id,
   if (!icon_path_str.empty()) {
     base::FilePath icon_path(icon_path_str);
     if (base::PathExists(icon_path)) {
-#if defined(AMELIA_USE_GDK_PIXBUF)
-      SkBitmap bmp = DecodeIconViaGdkPixbuf(icon_path, 64);
+      SkBitmap bmp = DecodeImageViaGdkPixbuf(icon_path, /*exact_size=*/64,
+                                             /*max_dimension=*/0);
       if (!bmp.drawsNothing()) {
         return gfx::ImageSkia::CreateFrom1xBitmap(bmp);
       }
-#endif
     }
   }
   DesktopAppEntry tmp;

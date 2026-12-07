@@ -37,6 +37,7 @@
 #include "ui/views/layout/fill_layout.h"
 #include "ui/views/layout/flex_layout.h"
 #include "ui/views/layout/flex_layout_types.h"
+#include "ui/views/view_tracker.h"
 #include "ui/views/widget/widget.h"
 
 namespace ash::amelia_store {
@@ -159,6 +160,8 @@ void AmeliaStoreView::BuildLayout() {
         ash::IconButton::Type::kLarge, &icon, label, /*is_togglable=*/true,
         /*has_border=*/false));
     btn->SetTooltipText(label);
+    btn->SetToggled(sec == nav_section_);
+    rail_buttons_.emplace_back(sec, btn);
     auto* cap = rail_box_->AddChildView(std::make_unique<views::Label>(label));
     cap->SetEnabledColor(cros_tokens::kCrosSysOnSurfaceVariant);
     ash::TypographyProvider::Get()->StyleLabel(
@@ -316,6 +319,9 @@ void AmeliaStoreView::OnCatalogLoaded(StoreCatalogResult result) {
 
 void AmeliaStoreView::SelectNavSection(NavSection section) {
   nav_section_ = section;
+  for (const auto& [sec, btn] : rail_buttons_) {
+    btn->SetToggled(sec == section);
+  }
   CloseDetail();
   RenderFeed();
 }
@@ -454,6 +460,78 @@ void AmeliaStoreView::RenderFeed() {
   }
 }
 
+void AmeliaStoreView::FetchAndBindImage(const std::string& url,
+                                        views::View* target,
+                                        const gfx::Size& size) {
+  auto tracker = std::make_unique<views::ViewTracker>(target);
+  client_->FetchImage(
+      url,
+      base::BindOnce(
+          [](base::WeakPtr<AmeliaStoreView> self,
+             std::unique_ptr<views::ViewTracker> view_tracker, gfx::Size sz,
+             gfx::ImageSkia img) {
+            views::View* v = view_tracker->view();
+            if (!self || !v || img.isNull()) {
+              return;
+            }
+            gfx::ImageSkia scaled =
+                gfx::ImageSkiaOperations::CreateResizedImage(
+                    img, skia::ImageOperations::RESIZE_GOOD, sz);
+            v->RemoveAllChildViews();
+            auto iv = std::make_unique<views::ImageView>();
+            iv->SetImage(ui::ImageModel::FromImageSkia(scaled));
+            iv->SetImageSize(sz);
+            v->AddChildView(std::move(iv));
+          },
+          weak_factory_.GetWeakPtr(), std::move(tracker), size));
+}
+
+void AmeliaStoreView::RunAppOperation(bool is_install,
+                                      const std::string& app_id,
+                                      views::View* action_btn,
+                                      views::ProgressBar* prog,
+                                      views::Label* status) {
+  action_btn->SetEnabled(false);
+  prog->SetVisible(true);
+  prog->SetValue(-1);
+  status->SetVisible(false);
+
+  auto btn_tracker = std::make_unique<views::ViewTracker>(action_btn);
+  auto prog_tracker = std::make_unique<views::ViewTracker>(prog);
+  auto status_tracker = std::make_unique<views::ViewTracker>(status);
+
+  auto cb = base::BindOnce(
+      [](base::WeakPtr<AmeliaStoreView> w,
+         std::unique_ptr<views::ViewTracker> bt,
+         std::unique_ptr<views::ViewTracker> pt,
+         std::unique_ptr<views::ViewTracker> st, bool ok, std::string msg) {
+        if (!w) {
+          return;
+        }
+        if (views::View* b = bt->view()) {
+          b->SetEnabled(true);
+        }
+        if (views::View* p = pt->view()) {
+          p->SetVisible(false);
+        }
+        if (views::View* l = st->view()) {
+          static_cast<views::Label*>(l)->SetText(base::UTF8ToUTF16(msg));
+          l->SetVisible(true);
+        }
+        if (ok) {
+          w->ReloadCatalog(false);
+        }
+      },
+      weak_factory_.GetWeakPtr(), std::move(btn_tracker),
+      std::move(prog_tracker), std::move(status_tracker));
+
+  if (is_install) {
+    client_->InstallApp(app_id, std::move(cb));
+  } else {
+    client_->UninstallApp(app_id, std::move(cb));
+  }
+}
+
 std::unique_ptr<views::View> AmeliaStoreView::MakeAppIcon(
     const StoreAppEntry& app,
     int size) {
@@ -465,26 +543,7 @@ std::unique_ptr<views::View> AmeliaStoreView::MakeAppIcon(
       std::make_unique<MonogramAvatarView>(base::UTF8ToUTF16(app.name), size));
 
   if (!app.icon_url.empty()) {
-    views::View* holder_ptr = holder.get();
-    client_->FetchImage(
-        app.icon_url,
-        base::BindOnce(
-            [](base::WeakPtr<AmeliaStoreView> self, views::View* target,
-               int sz, gfx::ImageSkia img) {
-              if (!self || img.isNull()) {
-                return;
-              }
-              gfx::ImageSkia scaled =
-                  gfx::ImageSkiaOperations::CreateResizedImage(
-                      img, skia::ImageOperations::RESIZE_GOOD,
-                      gfx::Size(sz, sz));
-              target->RemoveAllChildViews();
-              auto iv = std::make_unique<views::ImageView>();
-              iv->SetImage(ui::ImageModel::FromImageSkia(scaled));
-              iv->SetImageSize(gfx::Size(sz, sz));
-              target->AddChildView(std::move(iv));
-            },
-            weak_factory_.GetWeakPtr(), holder_ptr, size));
+    FetchAndBindImage(app.icon_url, holder.get(), gfx::Size(size, size));
   }
   return holder;
 }
@@ -506,25 +565,7 @@ std::unique_ptr<views::View> AmeliaStoreView::MakeBannerCard(
       cros_tokens::kCrosSysSecondaryContainer, 16));
 
   if (!app.screenshots.empty()) {
-    client_->FetchImage(
-        app.screenshots[0],
-        base::BindOnce(
-            [](base::WeakPtr<AmeliaStoreView> self, views::View* target,
-               gfx::ImageSkia img) {
-              if (!self || img.isNull()) {
-                return;
-              }
-              gfx::ImageSkia scaled =
-                  gfx::ImageSkiaOperations::CreateResizedImage(
-                      img, skia::ImageOperations::RESIZE_GOOD,
-                      gfx::Size(310, 158));
-              target->RemoveAllChildViews();
-              auto iv = std::make_unique<views::ImageView>();
-              iv->SetImage(ui::ImageModel::FromImageSkia(scaled));
-              iv->SetImageSize(gfx::Size(310, 158));
-              target->AddChildView(std::move(iv));
-            },
-            weak_factory_.GetWeakPtr(), art));
+    FetchAndBindImage(app.screenshots[0], art, gfx::Size(310, 158));
   } else {
     art->AddChildView(MakeAppIcon(app, 64));
   }
@@ -592,13 +633,18 @@ std::unique_ptr<views::View> AmeliaStoreView::MakeIconCard(
 
 void AmeliaStoreView::ShowDetail(const StoreAppEntry& app) {
   detail_container_->RemoveAllChildViews();
-  auto* page = detail_container_->AddChildView(
-      std::make_unique<views::BoxLayoutView>());
-  page->SetOrientation(views::BoxLayout::Orientation::kVertical);
-  page->SetInsideBorderInsets(gfx::Insets::VH(20, 28));
-  page->SetBetweenChildSpacing(18);
-  page->SetBackground(
+  auto* scroll =
+      detail_container_->AddChildView(std::make_unique<views::ScrollView>());
+  scroll->SetHorizontalScrollBarMode(
+      views::ScrollView::ScrollBarMode::kDisabled);
+  scroll->SetBackground(
       views::CreateSolidBackground(cros_tokens::kCrosSysAppBase));
+
+  auto page_owner = std::make_unique<views::BoxLayoutView>();
+  page_owner->SetOrientation(views::BoxLayout::Orientation::kVertical);
+  page_owner->SetInsideBorderInsets(gfx::Insets::VH(20, 28));
+  page_owner->SetBetweenChildSpacing(18);
+  auto* page = scroll->SetContents(std::move(page_owner));
 
   auto* nav = page->AddChildView(std::make_unique<views::BoxLayoutView>());
   nav->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
@@ -654,58 +700,20 @@ void AmeliaStoreView::ShowDetail(const StoreAppEntry& app) {
         base::BindRepeating(&StoreRpcClient::LaunchApp,
                             base::Unretained(client_.get()), app.app_id),
         u"Open", ash::PillButton::Type::kPrimaryLargeWithoutIcon));
-    actions->AddChildView(std::make_unique<ash::PillButton>(
-        base::BindRepeating(
-            [](AmeliaStoreView* self, std::string id, views::ProgressBar* p,
-               views::Label* st) {
-              p->SetVisible(true);
-              p->SetValue(-1);
-              self->client_->UninstallApp(
-                  id, base::BindOnce(
-                          [](base::WeakPtr<AmeliaStoreView> w,
-                             views::ProgressBar* pb, views::Label* lbl, bool ok,
-                             std::string msg) {
-                            if (!w) {
-                              return;
-                            }
-                            pb->SetVisible(false);
-                            lbl->SetText(base::UTF8ToUTF16(msg));
-                            lbl->SetVisible(true);
-                            if (ok) {
-                              w->ReloadCatalog(false);
-                            }
-                          },
-                          self->weak_factory_.GetWeakPtr(), p, st));
-            },
-            base::Unretained(this), app.app_id, prog, status),
-        u"Uninstall", ash::PillButton::Type::kAlertLargeWithoutIcon));
+    auto* uninstall_btn = actions->AddChildView(std::make_unique<ash::PillButton>(
+        views::Button::PressedCallback(), u"Uninstall",
+        ash::PillButton::Type::kAlertLargeWithoutIcon));
+    uninstall_btn->SetCallback(base::BindRepeating(
+        &AmeliaStoreView::RunAppOperation, base::Unretained(this),
+        /*is_install=*/false, app.app_id, uninstall_btn, prog, status));
   } else {
-    actions->AddChildView(std::make_unique<ash::PillButton>(
-        base::BindRepeating(
-            [](AmeliaStoreView* self, std::string id, views::ProgressBar* p,
-               views::Label* st) {
-              p->SetVisible(true);
-              p->SetValue(-1);
-              self->client_->InstallApp(
-                  id, base::BindOnce(
-                          [](base::WeakPtr<AmeliaStoreView> w,
-                             views::ProgressBar* pb, views::Label* lbl, bool ok,
-                             std::string msg) {
-                            if (!w) {
-                              return;
-                            }
-                            pb->SetVisible(false);
-                            lbl->SetText(base::UTF8ToUTF16(msg));
-                            lbl->SetVisible(true);
-                            if (ok) {
-                              w->ReloadCatalog(false);
-                            }
-                          },
-                          self->weak_factory_.GetWeakPtr(), p, st));
-            },
-            base::Unretained(this), app.app_id, prog, status),
+    auto* install_btn = actions->AddChildView(std::make_unique<ash::PillButton>(
+        views::Button::PressedCallback(),
         base::UTF8ToUTF16("Install (" + base::ToUpperASCII(app.source) + ")"),
         ash::PillButton::Type::kPrimaryLargeWithoutIcon));
+    install_btn->SetCallback(base::BindRepeating(
+        &AmeliaStoreView::RunAppOperation, base::Unretained(this),
+        /*is_install=*/true, app.app_id, install_btn, prog, status));
   }
 
   auto* desc = page->AddChildView(std::make_unique<views::Label>(

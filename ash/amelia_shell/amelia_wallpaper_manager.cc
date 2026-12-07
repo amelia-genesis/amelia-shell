@@ -4,10 +4,6 @@
 
 #include "ash/amelia_shell/amelia_wallpaper_manager.h"
 
-#if defined(AMELIA_USE_GDK_PIXBUF)
-#include <gdk-pixbuf/gdk-pixbuf.h>
-#endif
-
 #include <array>
 #include <optional>
 #include <string>
@@ -29,8 +25,6 @@
 #include "base/strings/string_util.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkColor.h"
-#include "third_party/skia/include/core/SkImageInfo.h"
-#include "third_party/skia/include/core/SkPixmap.h"
 #include "ui/gfx/codec/jpeg_codec.h"
 #include "ui/gfx/codec/png_codec.h"
 
@@ -76,55 +70,7 @@ SkBitmap DecodeWallpaperBitmap(const base::FilePath& path) {
     }
   }
 
-#if defined(AMELIA_USE_GDK_PIXBUF)
-  GError* error = nullptr;
-  GdkPixbuf* pixbuf = gdk_pixbuf_new_from_file(path.value().c_str(), &error);
-  if (error) {
-    g_error_free(error);
-  }
-  if (!pixbuf) {
-    return SkBitmap();
-  }
-  const int orig_w = gdk_pixbuf_get_width(pixbuf);
-  const int orig_h = gdk_pixbuf_get_height(pixbuf);
-  if (orig_w > kMaxWallpaperDimension || orig_h > kMaxWallpaperDimension) {
-    double scale = std::min(static_cast<double>(kMaxWallpaperDimension) / orig_w,
-                            static_cast<double>(kMaxWallpaperDimension) / orig_h);
-    int dst_w = std::max(1, static_cast<int>(orig_w * scale));
-    int dst_h = std::max(1, static_cast<int>(orig_h * scale));
-    GdkPixbuf* scaled =
-        gdk_pixbuf_scale_simple(pixbuf, dst_w, dst_h, GDK_INTERP_BILINEAR);
-    g_object_unref(pixbuf);
-    pixbuf = scaled;
-  }
-  if (pixbuf && !gdk_pixbuf_get_has_alpha(pixbuf)) {
-    GdkPixbuf* with_alpha = gdk_pixbuf_add_alpha(pixbuf, FALSE, 0, 0, 0);
-    g_object_unref(pixbuf);
-    pixbuf = with_alpha;
-  }
-  SkBitmap bmp;
-  if (pixbuf) {
-    const int w = gdk_pixbuf_get_width(pixbuf);
-    const int h = gdk_pixbuf_get_height(pixbuf);
-    const int rowstride = gdk_pixbuf_get_rowstride(pixbuf);
-    const guchar* pixels = gdk_pixbuf_get_pixels(pixbuf);
-    if (w > 0 && h > 0 && pixels) {
-      SkImageInfo src_info =
-          SkImageInfo::Make(w, h, kRGBA_8888_SkColorType, kUnpremul_SkAlphaType);
-      SkPixmap src_pixmap(src_info, pixels, rowstride);
-      bmp.allocN32Pixels(w, h);
-      if (src_pixmap.readPixels(bmp.pixmap())) {
-        bmp.setImmutable();
-      } else {
-        bmp.reset();
-      }
-    }
-    g_object_unref(pixbuf);
-  }
-  return bmp;
-#else
-  return SkBitmap();
-#endif
+  return DecodeImageViaGdkPixbuf(path, /*exact_size=*/0, kMaxWallpaperDimension);
 }
 
 struct WallpaperConfig {

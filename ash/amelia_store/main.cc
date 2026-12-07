@@ -92,6 +92,8 @@ int main(int argc, char* argv[]) {
   base::CommandLine::Init(argc, argv);
   base::CommandLine* cmd = base::CommandLine::ForCurrentProcess();
 
+  ash::amelia::ScopedAmeliaDiscardableMemoryAllocator discardable_allocator;
+
   mojo::core::InitFeatures();
   mojo::core::Init();
 
@@ -122,6 +124,10 @@ int main(int argc, char* argv[]) {
   ui::OzonePlatform::InitParams ozone_params;
   ozone_params.single_process = true;
   ui::OzonePlatform::InitializeForUI(ozone_params);
+
+  base::RunLoop run_loop;
+  ui::OzonePlatform::GetInstance()->PostCreateMainMessageLoop(
+      run_loop.QuitWhenIdleClosure(), main_task_executor.task_runner());
 
   auto wm_state = std::make_unique<wm::WMState>();
   auto screen = std::make_unique<display::ScreenBase>();
@@ -157,7 +163,6 @@ int main(int argc, char* argv[]) {
   std::string initial_app_id = cmd->GetSwitchValueASCII("app");
   auto* delegate = new ash::amelia_store::AmeliaStoreView(initial_app_id);
 
-  base::RunLoop run_loop;
   HostCloseObserver close_observer(run_loop.QuitClosure());
   host->AddObserver(&close_observer);
 
@@ -173,5 +178,6 @@ int main(int argc, char* argv[]) {
 
   run_loop.Run();
   host->RemoveObserver(&close_observer);
+  ui::OzonePlatform::GetInstance()->PostMainMessageLoopRun();
   return 0;
 }

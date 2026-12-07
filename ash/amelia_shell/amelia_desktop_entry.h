@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "base/files/file_path.h"
+#include "third_party/skia/include/core/SkBitmap.h"
 
 namespace ash::amelia {
 
@@ -81,6 +82,13 @@ std::vector<DesktopAppEntry> LoadDesktopAppEntries();
 
 // Launches |entry| as a detached background process.
 bool LaunchDesktopApp(const DesktopAppEntry& entry);
+
+// Decodes an image file via GdkPixbuf into an immutable SkBitmap.
+// If |exact_size| > 0, scales to fit |exact_size|x|exact_size|; otherwise
+// downscales only if either dimension exceeds |max_dimension|.
+SkBitmap DecodeImageViaGdkPixbuf(const base::FilePath& path,
+                                 int exact_size,
+                                 int max_dimension);
 
 }  // namespace ash::amelia
 
