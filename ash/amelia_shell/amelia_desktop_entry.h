@@ -13,6 +13,10 @@
 #include "base/files/file_path.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 
+namespace base {
+struct LaunchOptions;
+}
+
 namespace ash::amelia {
 
 struct DesktopAppEntry {
@@ -79,6 +83,12 @@ base::FilePath ResolveDesktopIconPath(
 // Scans XDG application directories and returns visible, launchable entries
 // sorted by display name.
 std::vector<DesktopAppEntry> LoadDesktopAppEntries();
+
+// Populates WAYLAND_DISPLAY / DISPLAY on |options| from
+// AMELIA_CHILD_WAYLAND_DISPLAY / AMELIA_CHILD_DISPLAY (or the active Exo
+// Wayland socket if WAYLAND_DISPLAY is unset) so child GUI apps connect to
+// Amelia Shell's compositor instead of an outer desktop or an empty display.
+void ApplySessionDisplayEnv(base::LaunchOptions* options);
 
 // Launches |entry| as a detached background process.
 bool LaunchDesktopApp(const DesktopAppEntry& entry);

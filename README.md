@@ -4,22 +4,99 @@ Standalone desktop shell & Wayland compositor for **Amelia Linux** (Debian Testi
 
 ## Architecture & Scope
 
-- **Included**: `ash/`, `chromeos/ash/`, `components/exo/` (+ Wayland server), `ui/{aura,compositor,views,ozone,display,events,gl}`, `skia/`, `cc/`, `gpu/`, `net/`, `media/`, `base/`, `mojo/`, `services/`, and required `third_party/` dependencies (~36.9k source files, ~561 MB uncompressed).
-- **Root GN Target**: `//:default` -> `//ash:ash` + `//components/exo/wayland:wayland`.
-- **Excluded binary toolchains** (fetched via `scripts/fetch-toolchains.sh`): Clang/LLD 24, Rust/Crubit, `llvm-libclang`, `node`, `jdk`, `cpython3`, `esbuild`, `tsc`, `closure_compiler`.
+- **Included**: `ash/` (including the standalone `//ash/amelia_shell:amelia_shell` entry binary and `//ash/amelia_store:amelia_store_ui`), `chromeos/ash/`, `components/exo/` (+ Wayland server), `ui/{aura,compositor,views,ozone,display,events,gl}`, `skia/`, `cc/`, `gpu/`, `net/`, `media/`, `base/`, `mojo/`, `services/`, `third_party/sommelier`, `third_party/xdg-desktop-portal-ash`, and required `third_party/` dependencies.
+- **Root GN Target**: `//:default` -> `//ash:ash`, `//ash/amelia_shell:amelia_shell`, `//ash/amelia_shell:amelia_shell_100_percent`, `//components/exo/wayland:wayland` (plus helper binaries `sommelier` and `xdg-desktop-portal-ash` built via `scripts/ci-common.sh build-helpers`).
+- **Session Launcher**: `amelia-session` (`debian/bin/amelia-session`) starts `dbus-run-session` if needed, launches `amelia-shell` with the Exo Wayland server, bridges client apps through `sommelier` + `Xwayland`, updates D-Bus/systemd activation environments, and starts `xdg-desktop-portal-ash`.
+- **Excluded binary toolchains** (fetched via `scripts/fetch-toolchains.sh`): Clang/LLD 24, Rust/Crubit, `llvm-libclang`, `node`, `jdk`, `cpython3`, `esbuild`, `tsc`, `closure_compiler`, and Dawn Go.
 
-## Quick Start (Debian Testing / WSL2)
+## Installing & Adding to the Debian Login Screen
+
+The recommended way to run Amelia Shell on Debian Testing (`amd64`) is via the `.deb` package (either downloaded from the [Nightly GitHub Release](https://github.com/amelia-genesis/amelia-shell/releases/tag/nightly) or built locally below):
 
 ```bash
-# 1. Populate toolchains (either download via upstream scripts or link local Chromium checkout)
+sudo apt install ./amelia-shell_*_amd64.deb
+```
+
+Installing the `.deb` automatically installs:
+
+- `/usr/share/wayland-sessions/amelia-shell.desktop` — registers **Amelia Shell** as a desktop session on your display manager (**GDM3**, **SDDM**, **LightDM**, etc.) right alongside GNOME/KDE.
+- `/usr/bin/amelia-session` — session wrapper executed by the display manager.
+- `/usr/bin/amelia-shell`, `/usr/bin/sommelier`, `/usr/libexec/xdg-desktop-portal-ash`, and desktop portal / icon / wallpaper assets.
+
+Log out of your current desktop, select **Amelia Shell** from the login screen's session menu, and sign in.
+
+## Running Amelia Shell
+
+Always prefer launching through **`amelia-session`** rather than calling `./amelia-shell` directly. `amelia-shell` already runs in-process GPU single-process mode and auto-selects Ozone (`drm` on a bare VT/DM, `x11` when `DISPLAY` is set), so manual Chromium flags like `--in-process-gpu`, `--use-gl=angle`, `--use-angle=gles-egl`, or `--ash-host-window-bounds` on DRM are **not** required.
+
+### 1. From a Display Manager (GDM3 / SDDM / LightDM)
+
+Install the `.deb` package (see above) and select **Amelia Shell** on the Debian login screen.
+
+### 2. From a Bare-Metal TTY (No Display Manager)
+
+Switch to an unused virtual terminal (e.g. `Ctrl+Alt+F3`), log in, and run:
+
+```bash
+# If installed via .deb:
+amelia-session
+
+# Or directly from a local build tree (auto-detects out/Amelia or out/Default):
+./debian/bin/amelia-session
+```
+
+`amelia-session` automatically wraps itself in `dbus-run-session`, selects `--ozone-platform=drm` (using `libseat` via `systemd-logind` or `seatd`), and brings up Exo + `sommelier` + `Xwayland`.
+
+### 3. Nested Window Inside an Existing Desktop (Testing)
+
+From an existing X11 or Wayland desktop session:
+
+```bash
+# If installed via .deb:
+amelia-session --ozone-platform=x11 --ash-host-window-bounds=1280x720
+
+# Or directly from a local build tree:
+./debian/bin/amelia-session --ozone-platform=x11 --ash-host-window-bounds=1280x720
+```
+
+*(Note: `--ash-host-window-bounds` is intended for nested/windowed sessions; on bare-metal DRM, display modes are probed directly from KMS.)*
+
+### Logs, Overrides & Troubleshooting
+
+- **Session log**: `~/.local/state/amelia-shell/amelia-shell.log` (previous run saved to `amelia-shell.log.old`).
+- **Custom binary paths** (when running from a custom `out/` directory):
+  ```bash
+  AMELIA_SHELL_BIN=./out/Default/amelia-shell \
+  AMELIA_SOMMELIER_BIN=./out/Default/helpers/sommelier \
+  ./debian/bin/amelia-session
+  ```
+- **Useful environment flags**:
+  - `AMELIA_ENABLE_XWAYLAND=0` — disable Xwayland bridge.
+  - `AMELIA_XWAYLAND_GLAMOR=0` — disable Glamor GPU acceleration in Xwayland (useful if X11 apps render blank on older/virtual GPUs).
+  - `--amelia-fake-dbus` — pass to `amelia-session` to bypass PulseAudio/UPower D-Bus clients during headless/container testing.
+- **DRM / seat permissions on a bare TTY**: ensure either `systemd-logind` (default on Debian) or `seatd` is running (`sudo systemctl status seatd`), and if not using a DM, verify your user can access the active seat (`loginctl` / `video`, `render`, `input` groups).
+
+## Building from Source & Packaging `.deb` (Debian Testing)
+
+```bash
+# 1. Install Debian Testing build dependencies
+bash scripts/ci-common.sh install-deps
+
+# 2. Populate binary toolchains (or link a local Chromium checkout)
 ./scripts/fetch-toolchains.sh
 # or: ./scripts/fetch-toolchains.sh --link-local ~/chromium-ash-build/src
 
-# 2. Generate Ninja build graph
-gn gen out/Default --args="$(cat args.gn.amelia)"
+# 3. Generate Ninja build graph (defaults to OUT_DIR=out/Amelia)
+bash scripts/ci-common.sh configure-gn
+# or manually: ./buildtools/linux64/gn gen out/Default --args="$(tr -d '\r' < args.gn.amelia)"
 
-# 3. Build standalone Ash + Exo libraries
-ninja -j2 -C out/Default //:default
+# 4. Build Amelia Shell + helpers (sommelier, xdg-desktop-portal-ash)
+ninja -j"$(nproc)" -C out/Amelia default
+OUT_DIR=out/Amelia bash scripts/ci-common.sh build-helpers
+
+# 5. (Optional) Package as a Debian .deb and install for the login screen
+OUT_DIR=out/Amelia bash scripts/ci-common.sh package-deb
+sudo apt install ./dist/amelia-shell_*.deb
 ```
 
 ## Known Upstream Patch Roadmap
@@ -28,8 +105,7 @@ Amelia Shell inherits the `neo-lacros/aur-chromium-ash-de` Linux adaptation patc
 
 1. **Fix `0002` (Exo `text-input-v3` / `input-method-v2`)**: replace the 0-request stub interface definitions with real `wayland-scanner` generated protocol wiring so `cros-imed` / `fcitx5` and text input work reliably.
 2. **Fix `0003` (`libseat` DRM/evdev)**: hook `libseat_get_fd()` + `libseat_dispatch()` into the Ozone event loop and pass the `libseat_open_device` fd cleanly instead of discarding `raw_fd`.
-3. **Create `//ash/amelia_shell:amelia_shell` entry binary**: minimal standalone executable hosting `ash::Shell` + `exo::WaylandServerController` + `.desktop` app launcher (replacing `chrome/browser` dependencies).
-4. **Sever remaining non-UI heavy subtrees**: decouple transitive deps pulling `v8` (`ui/accessibility/platform -> gin`), `webrtc` (`services/network:cpp_p2p`), and `xnnpack`/`tflite` (`components/live_caption`).
+3. **Sever remaining non-UI heavy subtrees**: decouple transitive deps pulling `v8` (`ui/accessibility/platform -> gin`), `webrtc` (`services/network:cpp_p2p`), and `xnnpack`/`tflite` (`components/live_caption`).
 
 ## Licensing
 

@@ -527,6 +527,7 @@ void AmeliaAppListClient::OpenInStore(const std::string& store_app_id) {
   if (IsExecutableAvailable("amelia-store", path_env)) {
     base::LaunchOptions opts;
     opts.new_process_group = true;
+    ApplySessionDisplayEnv(&opts);
     base::Process p = base::LaunchProcess(
         std::vector<std::string>{"amelia-store", "--app=" + store_app_id},
         opts);

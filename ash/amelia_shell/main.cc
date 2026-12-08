@@ -169,6 +169,7 @@ void LaunchDetachedArgv(const std::vector<std::string>& argv) {
   base::LaunchOptions opts;
   opts.allow_new_privs = true;
   opts.new_process_group = true;
+  ash::amelia::ApplySessionDisplayEnv(&opts);
   base::Process proc = base::LaunchProcess(argv, opts);
   if (proc.IsValid()) {
     base::EnsureProcessGetsReaped(std::move(proc));

@@ -1,6 +1,36 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ "${1:-}" == "-h" ]] || [[ "${1:-}" == "--help" ]]; then
+  cat <<'EOF'
+Usage: amelia-session [amelia-shell flags...]
+
+Launches a complete Amelia Shell Wayland desktop session (D-Bus, Exo Wayland
+server, sommelier Wayland/Xwayland bridge, and xdg-desktop-portal-ash).
+
+Common modes:
+  Display manager (GDM3/SDDM/LightDM):
+    Install the amelia-shell .deb and select "Amelia Shell" at login.
+  Bare-metal TTY (DRM/KMS via libseat):
+    amelia-session
+  Nested window inside an existing desktop:
+    amelia-session --ozone-platform=x11 --ash-host-window-bounds=1280x720
+
+Environment overrides:
+  AMELIA_SHELL_BIN         Path to amelia-shell binary (auto-detected if unset)
+  AMELIA_SOMMELIER_BIN     Path to sommelier binary (auto-detected if unset)
+  AMELIA_PORTAL_BIN        Path to xdg-desktop-portal-ash binary
+  AMELIA_ENABLE_XWAYLAND   Set to 0 to disable Xwayland
+  AMELIA_XWAYLAND_GLAMOR   Set to 0 to disable Glamor acceleration in Xwayland
+  AMELIA_START_PORTALS     Set to 0 to skip restarting xdg-desktop-portal
+  AMELIA_SESSION_EXEC      Run a command inside the session and exit with its rc
+
+Session logs:
+  ${XDG_STATE_HOME:-$HOME/.local/state}/amelia-shell/amelia-shell.log
+EOF
+  exit 0
+fi
+
 # Ensure every session gets an isolated user D-Bus bus when started from a DM
 # or VT without dbus-run-session already active.
 if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]] && [[ "${1:-}" != "--amelia-dbus-started" ]]; then
@@ -10,6 +40,61 @@ if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]] && [[ "${1:-}" != "--amelia-dbus-sta
 fi
 if [[ "${1:-}" == "--amelia-dbus-started" ]]; then
   shift
+fi
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." 2>/dev/null && pwd || true)"
+
+resolve_shell_bin() {
+  if [[ -n "${AMELIA_SHELL_BIN:-}" ]]; then
+    echo "$AMELIA_SHELL_BIN"
+    return
+  fi
+  if command -v amelia-shell >/dev/null 2>&1; then
+    command -v amelia-shell
+    return
+  fi
+  local candidate
+  for candidate in \
+    "$REPO_ROOT/out/Amelia/amelia-shell" \
+    "$REPO_ROOT/out/Default/amelia-shell" \
+    "./out/Amelia/amelia-shell" \
+    "./out/Default/amelia-shell" \
+    "./amelia-shell"; do
+    if [[ -x "$candidate" ]]; then
+      echo "$candidate"
+      return
+    fi
+  done
+  echo "amelia-shell"
+}
+
+SHELL_BIN="$(resolve_shell_bin)"
+if [[ ! -x "$SHELL_BIN" ]] && ! command -v "$SHELL_BIN" >/dev/null 2>&1; then
+  echo "amelia-session: cannot find executable 'amelia-shell' (tried PATH and local out/{Amelia,Default}/amelia-shell)." >&2
+  echo "amelia-session: install the amelia-shell .deb package or set AMELIA_SHELL_BIN=/path/to/amelia-shell." >&2
+  exit 127
+fi
+SHELL_DIR="$(cd "$(dirname "$(command -v "$SHELL_BIN" 2>/dev/null || echo "$SHELL_BIN")")" && pwd)"
+
+if [[ -n "${AMELIA_SOMMELIER_BIN:-}" ]]; then
+  SOMMELIER_BIN="$AMELIA_SOMMELIER_BIN"
+elif command -v sommelier >/dev/null 2>&1; then
+  SOMMELIER_BIN="$(command -v sommelier)"
+elif [[ -x "$SHELL_DIR/helpers/sommelier" ]]; then
+  SOMMELIER_BIN="$SHELL_DIR/helpers/sommelier"
+else
+  SOMMELIER_BIN="sommelier"
+fi
+
+if [[ -n "${AMELIA_PORTAL_BIN:-}" ]]; then
+  PORTAL_ASH_BIN="$AMELIA_PORTAL_BIN"
+elif [[ -x /usr/libexec/xdg-desktop-portal-ash ]]; then
+  PORTAL_ASH_BIN="/usr/libexec/xdg-desktop-portal-ash"
+elif [[ -x "$SHELL_DIR/helpers/xdg-desktop-portal-ash" ]]; then
+  PORTAL_ASH_BIN="$SHELL_DIR/helpers/xdg-desktop-portal-ash"
+else
+  PORTAL_ASH_BIN="/usr/libexec/xdg-desktop-portal-ash"
 fi
 
 export XDG_SESSION_TYPE=wayland
@@ -26,7 +111,13 @@ mkdir -p "$STATE_DIR"
 SESSION_LOG="$STATE_DIR/amelia-shell.log"
 [[ -f "$SESSION_LOG" ]] && mv -f "$SESSION_LOG" "$SESSION_LOG.old"
 
-RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+if [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
+  RUNTIME_DIR="$XDG_RUNTIME_DIR"
+elif [[ -d "/run/user/$(id -u)" && -w "/run/user/$(id -u)" ]]; then
+  RUNTIME_DIR="/run/user/$(id -u)"
+else
+  RUNTIME_DIR="/tmp/amelia-runtime-$(id -u)"
+fi
 export XDG_RUNTIME_DIR="$RUNTIME_DIR"
 mkdir -p "$RUNTIME_DIR"
 chmod 700 "$RUNTIME_DIR" 2>/dev/null || true
@@ -70,9 +161,43 @@ pick_x11_display() {
 APP_WAYLAND="$(pick_wayland_socket)"
 APP_DISPLAY="$(pick_x11_display)"
 
-SOMMELIER_BIN="${AMELIA_SOMMELIER_BIN:-sommelier}"
-SHELL_BIN="${AMELIA_SHELL_BIN:-amelia-shell}"
-PORTAL_ASH_BIN="${AMELIA_PORTAL_BIN:-/usr/libexec/xdg-desktop-portal-ash}"
+HAS_SOMMELIER=0
+if command -v "$SOMMELIER_BIN" >/dev/null 2>&1 || [[ -x "$SOMMELIER_BIN" ]]; then
+  HAS_SOMMELIER=1
+fi
+
+if [[ "$HAS_SOMMELIER" == "1" ]]; then
+  CLIENT_WAYLAND="$APP_WAYLAND"
+else
+  CLIENT_WAYLAND="$EXO_SOCKET"
+fi
+CLIENT_DISPLAY=":$APP_DISPLAY"
+
+# Provide child display targets to amelia-shell so apps launched from the
+# drawer/shelf connect to Amelia's Wayland/Xwayland sockets (both on bare-metal
+# and when running nested inside an outer desktop).
+export AMELIA_CHILD_WAYLAND_DISPLAY="$CLIENT_WAYLAND"
+export AMELIA_CHILD_DISPLAY="$CLIENT_DISPLAY"
+
+OUTER_DISPLAY="${DISPLAY:-}"
+OUTER_WAYLAND="${WAYLAND_DISPLAY:-}"
+HAS_OZONE_FLAG=0
+for arg in "$@"; do
+  case "$arg" in
+    --ozone-platform|--ozone-platform=*) HAS_OZONE_FLAG=1 ;;
+  esac
+done
+
+SHELL_EXTRA_ARGS=()
+if [[ -z "$OUTER_DISPLAY" ]] && [[ -z "$OUTER_WAYLAND" ]]; then
+  # Bare-metal session (DM or TTY): explicitly select DRM so exporting
+  # WAYLAND_DISPLAY/DISPLAY for child apps does not confuse Ozone auto-detection.
+  if [[ "$HAS_OZONE_FLAG" == "0" ]]; then
+    SHELL_EXTRA_ARGS+=(--ozone-platform=drm)
+  fi
+  export WAYLAND_DISPLAY="$CLIENT_WAYLAND"
+  export DISPLAY="$CLIENT_DISPLAY"
+fi
 
 PIDS=()
 cleanup() {
@@ -93,6 +218,7 @@ cleanup() {
 trap cleanup EXIT INT TERM HUP
 
 "$SHELL_BIN" \
+  "${SHELL_EXTRA_ARGS[@]}" \
   --ash-enable-wayland-server \
   --wayland-server-socket="$EXO_SOCKET" \
   "$@" 2> >(tee -a "$SESSION_LOG" >&2) &
@@ -112,13 +238,14 @@ done
 
 if [[ ! -S "$RUNTIME_DIR/$EXO_SOCKET" ]]; then
   echo "amelia-session: timed out waiting for Exo Wayland socket $RUNTIME_DIR/$EXO_SOCKET" >&2
+  echo "amelia-session: check session log at $SESSION_LOG" >&2
   exit 1
 fi
 
-export WAYLAND_DISPLAY="$APP_WAYLAND"
-export DISPLAY=":$APP_DISPLAY"
+export WAYLAND_DISPLAY="$CLIENT_WAYLAND"
+export DISPLAY="$CLIENT_DISPLAY"
 
-if command -v "$SOMMELIER_BIN" >/dev/null 2>&1; then
+if [[ "$HAS_SOMMELIER" == "1" ]]; then
   "$SOMMELIER_BIN" \
     --parent \
     --noop-driver \
@@ -139,8 +266,6 @@ if command -v "$SOMMELIER_BIN" >/dev/null 2>&1; then
     "$SOMMELIER_BIN" "${XWAYLAND_ARGS[@]}" -- true &
     PIDS+=($!)
   fi
-else
-  export WAYLAND_DISPLAY="$EXO_SOCKET"
 fi
 
 if command -v dbus-update-activation-environment >/dev/null 2>&1 && [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then

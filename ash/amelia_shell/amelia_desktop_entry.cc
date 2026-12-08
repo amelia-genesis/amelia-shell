@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/command_line.h"
 #include "base/environment.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_path.h"
@@ -663,6 +664,28 @@ std::vector<DesktopAppEntry> LoadDesktopAppEntries() {
   return entries;
 }
 
+void ApplySessionDisplayEnv(base::LaunchOptions* options) {
+  if (!options) {
+    return;
+  }
+  std::unique_ptr<base::Environment> env = base::Environment::Create();
+  if (auto child_wayland = env->GetVar("AMELIA_CHILD_WAYLAND_DISPLAY");
+      child_wayland && !child_wayland->empty()) {
+    options->environment["WAYLAND_DISPLAY"] = *child_wayland;
+  } else if (auto cur_wayland = env->GetVar("WAYLAND_DISPLAY");
+             !cur_wayland || cur_wayland->empty()) {
+    std::string exo_socket =
+        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
+            "wayland-server-socket");
+    options->environment["WAYLAND_DISPLAY"] =
+        exo_socket.empty() ? "wayland-0" : exo_socket;
+  }
+  if (auto child_display = env->GetVar("AMELIA_CHILD_DISPLAY");
+      child_display && !child_display->empty()) {
+    options->environment["DISPLAY"] = *child_display;
+  }
+}
+
 bool LaunchDesktopApp(const DesktopAppEntry& entry) {
   std::unique_ptr<base::Environment> env = base::Environment::Create();
   const std::string path_env =
@@ -676,6 +699,7 @@ bool LaunchDesktopApp(const DesktopAppEntry& entry) {
 
   base::LaunchOptions options;
   options.new_process_group = true;
+  ApplySessionDisplayEnv(&options);
   if (!entry.working_dir.empty()) {
     base::FilePath wd(entry.working_dir);
     if (base::DirectoryExists(wd)) {

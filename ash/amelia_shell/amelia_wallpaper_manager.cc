@@ -207,6 +207,7 @@ void AmeliaWallpaperManager::OpenWallpaperPicker() {
 
   base::LaunchOptions opts;
   opts.new_process_group = true;
+  ApplySessionDisplayEnv(&opts);
   base::Process proc = base::LaunchProcess(argv, opts);
   if (proc.IsValid()) {
     base::EnsureProcessGetsReaped(std::move(proc));
