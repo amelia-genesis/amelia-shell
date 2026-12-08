@@ -19,6 +19,8 @@
 #include "base/functional/bind.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "ui/base/metadata/metadata_header_macros.h"
+#include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/image_model.h"
 #include "ui/chromeos/styles/cros_tokens_color_mappings.h"
 #include "ui/gfx/canvas.h"
@@ -35,8 +37,6 @@
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/layout/box_layout_view.h"
 #include "ui/views/layout/fill_layout.h"
-#include "ui/views/layout/flex_layout.h"
-#include "ui/views/layout/flex_layout_types.h"
 #include "ui/views/view_tracker.h"
 #include "ui/views/widget/widget.h"
 
@@ -46,6 +46,8 @@ namespace {
 
 // Paints an MD3 rounded monogram tile when no remote icon is cached yet.
 class MonogramAvatarView : public views::View {
+  METADATA_HEADER(MonogramAvatarView, views::View)
+
  public:
   MonogramAvatarView(const std::u16string& name, int size)
       : initial_(name.empty() ? u"A" : base::ToUpperASCII(name.substr(0, 1))),
@@ -76,8 +78,13 @@ class MonogramAvatarView : public views::View {
   int size_;
 };
 
+BEGIN_METADATA(MonogramAvatarView)
+END_METADATA
+
 // Clickable MD3 card wrapper that calls a closure on click.
 class ClickableCard : public views::Button {
+  METADATA_HEADER(ClickableCard, views::Button)
+
  public:
   explicit ClickableCard(PressedCallback callback)
       : views::Button(std::move(callback)) {
@@ -85,6 +92,9 @@ class ClickableCard : public views::Button {
     SetFocusBehavior(FocusBehavior::ACCESSIBLE_ONLY);
   }
 };
+
+BEGIN_METADATA(ClickableCard)
+END_METADATA
 
 std::unique_ptr<views::View> MakeSectionHeader(const std::u16string& title) {
   auto lbl = std::make_unique<views::Label>(title);
@@ -111,6 +121,18 @@ AmeliaStoreView::AmeliaStoreView(std::string initial_app_id)
 }
 
 AmeliaStoreView::~AmeliaStoreView() = default;
+
+views::Widget* AmeliaStoreView::GetWidget() {
+  return views::View::GetWidget();
+}
+
+const views::Widget* AmeliaStoreView::GetWidget() const {
+  return views::View::GetWidget();
+}
+
+views::View* AmeliaStoreView::GetContentsView() {
+  return this;
+}
 
 gfx::Size AmeliaStoreView::CalculatePreferredSize(
     const views::SizeBounds& available_size) const {
@@ -448,15 +470,22 @@ void AmeliaStoreView::RenderFeed() {
           : u"Search results (" +
                 base::UTF8ToUTF16(std::to_string(filtered.size())) + u")"));
 
-  auto* grid = feed_box_->AddChildView(std::make_unique<views::View>());
-  auto* flex = grid->SetLayoutManager(std::make_unique<views::FlexLayout>());
-  flex->SetOrientation(views::LayoutOrientation::kHorizontal);
-  flex->SetFlexWrap(views::FlexWrap::kWrap);
-  flex->SetDefault(views::kMarginsKey, gfx::Insets::VH(8, 8));
+  auto* grid =
+      feed_box_->AddChildView(std::make_unique<views::BoxLayoutView>());
+  grid->SetOrientation(views::BoxLayout::Orientation::kVertical);
+  grid->SetBetweenChildSpacing(16);
 
+  constexpr size_t kColumns = 6;
   size_t limit = std::min<size_t>(filtered.size(), 72);
+  views::BoxLayoutView* current_row = nullptr;
   for (size_t i = 0; i < limit; ++i) {
-    grid->AddChildView(MakeIconCard(*filtered[i]));
+    if (i % kColumns == 0) {
+      current_row =
+          grid->AddChildView(std::make_unique<views::BoxLayoutView>());
+      current_row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+      current_row->SetBetweenChildSpacing(16);
+    }
+    current_row->AddChildView(MakeIconCard(*filtered[i]));
   }
 }
 
@@ -732,5 +761,8 @@ void AmeliaStoreView::CloseDetail() {
   detail_container_->SetVisible(false);
   main_container_->SetVisible(true);
 }
+
+BEGIN_METADATA(AmeliaStoreView)
+END_METADATA
 
 }  // namespace ash::amelia_store

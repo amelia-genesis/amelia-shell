@@ -13,7 +13,9 @@
 #include "ash/amelia_store/store_client.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/views/controls/textfield/textfield_controller.h"
+#include "ui/views/view.h"
 #include "ui/views/widget/widget_delegate.h"
 
 namespace ash {
@@ -31,18 +33,26 @@ class ScrollView;
 
 namespace ash::amelia_store {
 
-class AmeliaStoreView : public views::WidgetDelegateView,
+class AmeliaStoreView : public views::WidgetDelegate,
+                        public views::View,
                         public views::TextfieldController {
+  METADATA_HEADER(AmeliaStoreView, views::View)
+
  public:
   explicit AmeliaStoreView(std::string initial_app_id = "");
   AmeliaStoreView(const AmeliaStoreView&) = delete;
   AmeliaStoreView& operator=(const AmeliaStoreView&) = delete;
   ~AmeliaStoreView() override;
 
-  // views::WidgetDelegateView:
+  // views::WidgetDelegate:
+  views::Widget* GetWidget() override;
+  const views::Widget* GetWidget() const override;
+  views::View* GetContentsView() override;
+  void WindowClosing() override;
+
+  // views::View:
   gfx::Size CalculatePreferredSize(
       const views::SizeBounds& available_size) const override;
-  void WindowClosing() override;
 
   // views::TextfieldController:
   void ContentsChanged(views::Textfield* sender,
