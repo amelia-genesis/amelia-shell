@@ -33,12 +33,16 @@ executable("amelia_store_ui") {
     "//gpu/command_buffer/client",
     "//gpu/command_buffer/client:gles2_implementation",
     "//gpu/command_buffer/client:raster",
+    "//gpu/command_buffer/client:raster_interface",
     "//gpu/command_buffer/common",
     "//gpu/command_buffer/service",
     "//gpu/command_buffer/service:gles2",
     "//gpu/config",
     "//gpu/ipc/service",
     "//mojo/core/embedder",
+    "//mojo/public/cpp/bindings",
+    "//services/viz/privileged/mojom/compositing",
+    "//services/viz/public/mojom",
     "//skia",
     "//third_party/icu:icudata",
     "//ui/accessibility",
@@ -46,6 +50,7 @@ executable("amelia_store_ui") {
     "//ui/base",
     "//ui/chromeos/styles:cros_tokens_color_mappings",
     "//ui/color",
+    "//ui/color:mixers",
     "//ui/compositor",
     "//ui/display",
     "//ui/events",
@@ -59,4 +64,12 @@ executable("amelia_store_ui") {
     "//ui/wm",
     "//ui/wm/public",
   ]
+
+  if (ozone_platform_x11) {
+    defines = [ "AMELIA_OZONE_X11=1" ]
+    deps += [
+      "//ui/base/x",
+      "//ui/gfx/x",
+    ]
+  }
 }
