@@ -17,8 +17,10 @@
 #include "ash/style/tab_slider_button.h"
 #include "ash/style/typography.h"
 #include "base/functional/bind.h"
+#include "base/location.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/time/time.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/image_model.h"
@@ -105,6 +107,18 @@ std::unique_ptr<views::View> MakeSectionHeader(const std::u16string& title) {
   return lbl;
 }
 
+void BindScaledImage(views::View* target,
+                     const gfx::Size& sz,
+                     const gfx::ImageSkia& img) {
+  gfx::ImageSkia scaled = gfx::ImageSkiaOperations::CreateResizedImage(
+      img, skia::ImageOperations::RESIZE_GOOD, sz);
+  target->RemoveAllChildViews();
+  auto iv = std::make_unique<views::ImageView>();
+  iv->SetImage(ui::ImageModel::FromImageSkia(scaled));
+  iv->SetImageSize(sz);
+  target->AddChildView(std::move(iv));
+}
+
 }  // namespace
 
 AmeliaStoreView::AmeliaStoreView(std::string initial_app_id)
@@ -149,7 +163,10 @@ void AmeliaStoreView::ContentsChanged(views::Textfield* sender,
                                       const std::u16string& new_contents) {
   if (sender == search_field_) {
     search_query_ = base::ToLowerASCII(base::UTF16ToUTF8(new_contents));
-    RenderFeed();
+    search_debounce_timer_.Start(
+        FROM_HERE, base::Milliseconds(150),
+        base::BindOnce(&AmeliaStoreView::RenderFeed,
+                       weak_factory_.GetWeakPtr()));
   }
 }
 
@@ -336,6 +353,13 @@ void AmeliaStoreView::OnCatalogLoaded(StoreCatalogResult result) {
         break;
       }
     }
+  } else if (detail_container_->GetVisible() && !active_detail_app_id_.empty()) {
+    for (const auto& a : apps_) {
+      if (a.app_id == active_detail_app_id_) {
+        ShowDetail(a);
+        break;
+      }
+    }
   }
 }
 
@@ -492,27 +516,29 @@ void AmeliaStoreView::RenderFeed() {
 void AmeliaStoreView::FetchAndBindImage(const std::string& url,
                                         views::View* target,
                                         const gfx::Size& size) {
+  if (auto it = image_cache_.find(url); it != image_cache_.end()) {
+    BindScaledImage(target, size, it->second);
+    return;
+  }
   auto tracker = std::make_unique<views::ViewTracker>(target);
   client_->FetchImage(
       url,
       base::BindOnce(
-          [](base::WeakPtr<AmeliaStoreView> self,
+          [](base::WeakPtr<AmeliaStoreView> self, std::string cache_url,
              std::unique_ptr<views::ViewTracker> view_tracker, gfx::Size sz,
              gfx::ImageSkia img) {
-            views::View* v = view_tracker->view();
-            if (!self || !v || img.isNull()) {
+            if (!self || img.isNull()) {
               return;
             }
-            gfx::ImageSkia scaled =
-                gfx::ImageSkiaOperations::CreateResizedImage(
-                    img, skia::ImageOperations::RESIZE_GOOD, sz);
-            v->RemoveAllChildViews();
-            auto iv = std::make_unique<views::ImageView>();
-            iv->SetImage(ui::ImageModel::FromImageSkia(scaled));
-            iv->SetImageSize(sz);
-            v->AddChildView(std::move(iv));
+            if (self->image_cache_.size() >= 512) {
+              self->image_cache_.clear();
+            }
+            self->image_cache_[cache_url] = img;
+            if (views::View* v = view_tracker->view()) {
+              BindScaledImage(v, sz, img);
+            }
           },
-          weak_factory_.GetWeakPtr(), std::move(tracker), size));
+          weak_factory_.GetWeakPtr(), url, std::move(tracker), size));
 }
 
 void AmeliaStoreView::RunAppOperation(bool is_install,
@@ -661,6 +687,7 @@ std::unique_ptr<views::View> AmeliaStoreView::MakeIconCard(
 }
 
 void AmeliaStoreView::ShowDetail(const StoreAppEntry& app) {
+  active_detail_app_id_ = app.app_id;
   detail_container_->RemoveAllChildViews();
   auto* scroll =
       detail_container_->AddChildView(std::make_unique<views::ScrollView>());
@@ -758,6 +785,7 @@ void AmeliaStoreView::ShowDetail(const StoreAppEntry& app) {
 }
 
 void AmeliaStoreView::CloseDetail() {
+  active_detail_app_id_.clear();
   detail_container_->SetVisible(false);
   main_container_->SetVisible(true);
 }

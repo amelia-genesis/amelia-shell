@@ -7,13 +7,16 @@
 
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "ash/amelia_store/store_client.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/timer/timer.h"
 #include "ui/base/metadata/metadata_header_macros.h"
+#include "ui/gfx/image/image_skia.h"
 #include "ui/views/controls/textfield/textfield_controller.h"
 #include "ui/views/view.h"
 #include "ui/views/widget/widget_delegate.h"
@@ -97,6 +100,9 @@ class AmeliaStoreView : public views::WidgetDelegate,
   std::string sub_tab_ = "For you";
   std::string source_filter_ = "all";
   std::string search_query_;
+  std::string active_detail_app_id_;
+  std::unordered_map<std::string, gfx::ImageSkia> image_cache_;
+  base::OneShotTimer search_debounce_timer_;
 
   raw_ptr<views::BoxLayoutView> rail_box_ = nullptr;
   std::vector<std::pair<NavSection, raw_ptr<ash::IconButton>>> rail_buttons_;

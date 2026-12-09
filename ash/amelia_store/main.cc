@@ -10,7 +10,6 @@
 #include "ash/amelia_store/store_window.h"
 #include "ash/constants/ash_paths.h"
 #include "ash/style/ash_color_mixer.h"
-#include "ash/style/ash_color_provider_source.h"
 #include "ash/style/typography.h"
 #include "base/at_exit.h"
 #include "base/command_line.h"
@@ -24,6 +23,7 @@
 #include "base/threading/thread.h"
 #include "mojo/core/embedder/embedder.h"
 #include "mojo/core/embedder/scoped_ipc_support.h"
+#include "ui/accessibility/platform/ax_platform.h"
 #include "ui/aura/client/focus_client.h"
 #include "ui/aura/env.h"
 #include "ui/aura/window.h"
@@ -38,6 +38,7 @@
 #include "ui/gfx/geometry/rect.h"
 #include "ui/ozone/public/ozone_platform.h"
 #include "ui/platform_window/platform_window_init_properties.h"
+#include "ui/views/layout/layout_provider.h"
 #include "ui/views/views_delegate.h"
 #include "ui/views/widget/widget.h"
 #include "ui/wm/core/base_focus_rules.h"
@@ -51,6 +52,11 @@ class StoreViewsDelegate final : public views::ViewsDelegate {
  public:
   StoreViewsDelegate() = default;
   ~StoreViewsDelegate() override = default;
+};
+
+class StoreAXPlatformDelegate final : public ui::AXPlatform::Delegate {
+ public:
+  ui::AXMode GetAccessibilityMode() override { return ui::AXMode(); }
 };
 
 class StoreFocusRules final : public wm::BaseFocusRules {
@@ -112,12 +118,11 @@ int main(int argc, char* argv[]) {
   ui::ResourceBundle::InitSharedInstanceWithPakPath(ResolvePakPath());
 
   if (!cmd->HasSwitch("ozone-platform")) {
-    const char* wayland_env = std::getenv("WAYLAND_DISPLAY");
     const char* x11_env = std::getenv("DISPLAY");
-    if (wayland_env && *wayland_env) {
-      cmd->AppendSwitchASCII("ozone-platform", "wayland");
-    } else if (x11_env && *x11_env) {
+    if (x11_env && *x11_env) {
       cmd->AppendSwitchASCII("ozone-platform", "x11");
+    } else {
+      cmd->AppendSwitchASCII("ozone-platform", "drm");
     }
   }
 
@@ -146,8 +151,10 @@ int main(int argc, char* argv[]) {
   ui::ColorProviderManager::Get().AppendColorProviderInitializer(
       base::BindRepeating(ash::AddAshColorMixer));
 
-  auto color_provider_source = std::make_unique<ash::AshColorProviderSource>();
   auto views_delegate = std::make_unique<StoreViewsDelegate>();
+  auto layout_provider = std::make_unique<views::LayoutProvider>();
+  StoreAXPlatformDelegate ax_platform_delegate;
+  auto ax_platform = std::make_unique<ui::AXPlatform>(ax_platform_delegate);
 
   ui::PlatformWindowInitProperties win_props(gfx::Rect(120, 80, 1160, 740));
   auto host = aura::WindowTreeHost::Create(std::move(win_props));
@@ -178,6 +185,21 @@ int main(int argc, char* argv[]) {
 
   run_loop.Run();
   host->RemoveObserver(&close_observer);
+  host->window()->RemovePreTargetHandler(focus_controller.get());
+  wm::SetActivationClient(host->window(), nullptr);
+  aura::client::SetFocusClient(host->window(), nullptr);
+  host.reset();
+  base::RunLoop().RunUntilIdle();
+  focus_controller.reset();
+  layout_provider.reset();
+  views_delegate.reset();
+  ax_platform.reset();
+  env->set_context_factory(nullptr);
+  context_factory.reset();
+  env.reset();
+  display::Screen::SetScreenInstance(nullptr);
+  screen.reset();
+  wm_state.reset();
   ui::OzonePlatform::GetInstance()->PostMainMessageLoopRun();
   return 0;
 }

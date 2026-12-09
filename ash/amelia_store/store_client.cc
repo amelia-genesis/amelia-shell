@@ -5,6 +5,7 @@
 #include "ash/amelia_store/store_client.h"
 
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -18,10 +19,13 @@
 #include "base/files/file_util.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
+#include "base/no_destructor.h"
 #include "base/path_service.h"
 #include "base/posix/eintr_wrapper.h"
+#include "base/process/kill.h"
 #include "base/process/launch.h"
 #include "base/strings/string_util.h"
+#include "base/synchronization/lock.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/thread_pool.h"
 #include "base/threading/platform_thread.h"
@@ -75,9 +79,22 @@ int ConnectOrSpawnDaemon() {
     return fd;
   }
 
+  // Serialize spawning so concurrent workers do not launch duplicate daemons.
+  static base::NoDestructor<base::Lock> spawn_lock;
+  base::AutoLock auto_lock(*spawn_lock);
+  fd = try_connect();
+  if (fd >= 0) {
+    return fd;
+  }
+
   // Spawn amelia-stored if not already running.
   base::LaunchOptions opts;
-  base::LaunchProcess(std::vector<std::string>{"amelia-stored"}, opts);
+  opts.new_process_group = true;
+  base::Process proc =
+      base::LaunchProcess(std::vector<std::string>{"amelia-stored"}, opts);
+  if (proc.IsValid()) {
+    base::EnsureProcessGetsReaped(std::move(proc));
+  }
 
   for (int i = 0; i < 20; ++i) {
     base::PlatformThread::Sleep(base::Milliseconds(100));
@@ -90,10 +107,18 @@ int ConnectOrSpawnDaemon() {
 }
 
 std::optional<base::DictValue> CallRpc(const std::string& method,
-                                       base::DictValue params) {
+                                       base::DictValue params,
+                                       int timeout_sec = 15) {
   int fd = ConnectOrSpawnDaemon();
   if (fd < 0) {
     return std::nullopt;
+  }
+
+  if (timeout_sec > 0) {
+    timeval tv{};
+    tv.tv_sec = timeout_sec;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
   }
 
   base::DictValue req;
@@ -268,7 +293,7 @@ std::pair<bool, std::string> RunAppOpOnWorker(std::string method,
                                               std::string app_id) {
   base::DictValue params;
   params.Set("app_id", app_id);
-  auto resp = CallRpc(method, std::move(params));
+  auto resp = CallRpc(method, std::move(params), /*timeout_sec=*/600);
   if (!resp) {
     return {false, "Failed to reach amelia-stored."};
   }

@@ -11,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -156,11 +157,9 @@ class AmeliaAppContextMenuModel final : public ui::SimpleMenuModel,
 
 class AmeliaSearchResult final : public ash::SearchResult {
  public:
-  AmeliaSearchResult(AmeliaAppListClient* client,
-                     const DesktopAppEntry& entry,
+  AmeliaSearchResult(const DesktopAppEntry& entry,
                      const gfx::ImageSkia& icon,
-                     double score)
-      : client_(client) {
+                     double score) {
     set_id(entry.desktop_id);
     SetTitle(base::UTF8ToUTF16(entry.name));
     if (!entry.generic_name.empty()) {
@@ -179,25 +178,14 @@ class AmeliaSearchResult final : public ash::SearchResult {
   }
 
   ~AmeliaSearchResult() override = default;
-
-  void Open(int event_flags) override {
-    if (client_) {
-      client_->LaunchById(id());
-    }
-  }
-
- private:
-  raw_ptr<AmeliaAppListClient> client_;
 };
 
 class AmeliaStoreSearchResult final : public ash::SearchResult {
  public:
-  AmeliaStoreSearchResult(AmeliaAppListClient* client,
-                          const std::string& app_id,
+  AmeliaStoreSearchResult(const std::string& app_id,
                           const std::string& name,
                           const std::string& summary,
-                          double score)
-      : client_(client), store_app_id_(app_id) {
+                          double score) {
     set_id("store:" + app_id);
     SetTitle(base::UTF8ToUTF16(name));
     SetDetails(summary.empty()
@@ -215,16 +203,6 @@ class AmeliaStoreSearchResult final : public ash::SearchResult {
   }
 
   ~AmeliaStoreSearchResult() override = default;
-
-  void Open(int event_flags) override {
-    if (client_) {
-      client_->OpenInStore(store_app_id_);
-    }
-  }
-
- private:
-  raw_ptr<AmeliaAppListClient> client_;
-  std::string store_app_id_;
 };
 
 gfx::ImageSkia CreatePromiseFallbackIcon(const std::string& app_id,
@@ -255,7 +233,7 @@ void PostStoreNotification(const std::string& id,
   }
   auto notification = ash::CreateSystemNotificationPtr(
       message_center::NOTIFICATION_TYPE_SIMPLE, "amelia-store:" + id, title,
-      message, u"Amelia Store", GURL(),
+      message, u"Amelia Store",
       message_center::NotifierId(message_center::NotifierType::SYSTEM_COMPONENT,
                                  "amelia-store",
                                  ash::NotificationCatalogName::kNone),
@@ -396,7 +374,8 @@ void AmeliaAppListClient::SyncInstallsFromConfig() {
   if (!base::ReadFileToString(installs_file_, &content)) {
     return;
   }
-  std::optional<base::DictValue> root = base::JSONReader::ReadDict(content);
+  std::optional<base::DictValue> root =
+      base::JSONReader::ReadDict(content, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
   if (!root) {
     return;
   }
@@ -494,7 +473,8 @@ void AmeliaAppListClient::LoadStoreIndexIfNeeded() {
   if (!base::ReadFileToString(store_index_file_, &content)) {
     return;
   }
-  std::optional<base::DictValue> root = base::JSONReader::ReadDict(content);
+  std::optional<base::DictValue> root =
+      base::JSONReader::ReadDict(content, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
   if (!root) {
     return;
   }
@@ -631,8 +611,8 @@ void AmeliaAppListClient::StartSearch(const std::u16string& trimmed_query) {
     auto icon_it = icons_by_id_.find(match.entry->desktop_id);
     gfx::ImageSkia icon =
         icon_it != icons_by_id_.end() ? icon_it->second : gfx::ImageSkia();
-    results.push_back(std::make_unique<AmeliaSearchResult>(
-        this, *match.entry, icon, match.score));
+    results.push_back(
+        std::make_unique<AmeliaSearchResult>(*match.entry, icon, match.score));
   }
 
   LoadStoreIndexIfNeeded();
@@ -648,7 +628,7 @@ void AmeliaAppListClient::StartSearch(const std::u16string& trimmed_query) {
         base::i18n::ToLower(base::UTF8ToUTF16(app.name));
     if (name_lower.find(query_lower) != std::u16string::npos) {
       results.push_back(std::make_unique<AmeliaStoreSearchResult>(
-          this, app.id, app.name, app.summary, 0.35));
+          app.id, app.name, app.summary, 0.35));
       ++store_matches;
     }
   }
@@ -665,6 +645,11 @@ void AmeliaAppListClient::OpenSearchResult(
     ash::AppListLaunchType launch_type,
     int suggestion_index,
     bool launch_as_default) {
+  constexpr std::string_view kStorePrefix = "store:";
+  if (base::StartsWith(result_id, kStorePrefix, base::CompareCase::SENSITIVE)) {
+    OpenInStore(result_id.substr(kStorePrefix.size()));
+    return;
+  }
   LaunchById(result_id);
 }
 

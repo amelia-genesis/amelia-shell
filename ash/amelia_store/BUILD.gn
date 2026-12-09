@@ -41,6 +41,7 @@ executable("amelia_store_ui") {
     "//mojo/core/embedder",
     "//skia",
     "//third_party/icu:icudata",
+    "//ui/accessibility",
     "//ui/aura",
     "//ui/base",
     "//ui/chromeos/styles:cros_tokens_color_mappings",
