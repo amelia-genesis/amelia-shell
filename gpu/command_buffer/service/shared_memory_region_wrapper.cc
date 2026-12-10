@@ -77,8 +77,26 @@ bool SharedMemoryRegionWrapper::Initialize(
     return false;
   }
 
-  std::optional<size_t> buffer_size =
-      viz::SharedMemorySizeForSharedImageFormat(format, size);
+  if (size.IsEmpty()) {
+    DLOG(ERROR) << "Invalid empty GMB size.";
+    return false;
+  }
+
+  std::optional<size_t> buffer_size;
+  if (format.is_single_plane()) {
+    std::optional<size_t> min_row_bytes =
+        viz::SharedMemoryRowSizeForSharedImageFormat(format, 0, size.width());
+    if (min_row_bytes) {
+      base::CheckedNumeric<size_t> checked_plane_size = handle.stride;
+      checked_plane_size *= static_cast<size_t>(size.height() - 1);
+      checked_plane_size += min_row_bytes.value();
+      if (checked_plane_size.IsValid()) {
+        buffer_size = checked_plane_size.ValueOrDie();
+      }
+    }
+  } else {
+    buffer_size = viz::SharedMemorySizeForSharedImageFormat(format, size);
+  }
   if (!buffer_size) {
     DLOG(ERROR) << "Invalid GMB size.";
     return false;
@@ -110,23 +128,26 @@ bool SharedMemoryRegionWrapper::Initialize(
   int num_planes = format.NumberOfPlanes();
   planes_.resize(num_planes);
 
-  // The offset/stride only make sense when GpuMemoryBufferHandle is for a
-  // single plane. Stride should be set as the expected stride for first plane
-  // and offset should always be zero.
-  DCHECK_EQ(static_cast<size_t>(handle.stride),
-            viz::SharedMemoryRowSizeForSharedImageFormat(format, /*plane=*/0,
-                                                         size.width())
-                .value());
-  DCHECK_EQ(handle.offset, 0u);
+  if (num_planes == 1) {
+    planes_[0].offset = memory_offset;
+    planes_[0].stride = handle.stride;
+  } else {
+    DCHECK_EQ(static_cast<size_t>(handle.stride),
+              viz::SharedMemoryRowSizeForSharedImageFormat(format, 0,
+                                                           size.width())
+                  .value());
+    DCHECK_EQ(handle.offset, 0u);
 
-  for (int plane_index = 0; plane_index < num_planes; ++plane_index) {
-    const size_t plane_offset =
-        viz::SharedMemoryOffsetForSharedImageFormat(format, plane_index, size);
+    for (int plane_index = 0; plane_index < num_planes; ++plane_index) {
+      const size_t plane_offset = viz::SharedMemoryOffsetForSharedImageFormat(
+          format, plane_index, size);
 
-    planes_[plane_index].offset = memory_offset + plane_offset;
-    planes_[plane_index].stride = viz::SharedMemoryRowSizeForSharedImageFormat(
-                                      format, plane_index, size.width())
-                                      .value();
+      planes_[plane_index].offset = memory_offset + plane_offset;
+      planes_[plane_index].stride =
+          viz::SharedMemoryRowSizeForSharedImageFormat(format, plane_index,
+                                                       size.width())
+              .value();
+    }
   }
 
   return true;

@@ -4,6 +4,7 @@ set -euo pipefail
 if [[ "${1:-}" == "-h" ]] || [[ "${1:-}" == "--help" ]]; then
   cat <<'EOF'
 Usage: amelia-session [amelia-shell flags...]
+       amelia-session --restore-gnome
 
 Launches a complete Amelia Shell Wayland desktop session (D-Bus, Exo Wayland
 server, sommelier Wayland/Xwayland bridge, and xdg-desktop-portal-ash).
@@ -13,8 +14,10 @@ Common modes:
     Install the amelia-shell .deb and select "Amelia Shell" at login.
   Bare-metal TTY (DRM/KMS via libseat):
     amelia-session
-  Nested window inside an existing desktop:
+  Nested window inside an existing desktop (fully isolated from host DE):
     amelia-session --ozone-platform=x11 --ash-host-window-bounds=1280x720
+  Clean legacy GTK/gsettings overrides from an older Amelia version:
+    amelia-session --restore-gnome
 
 Environment overrides:
   AMELIA_SHELL_BIN         Path to amelia-shell binary (auto-detected if unset)
@@ -31,15 +34,72 @@ EOF
   exit 0
 fi
 
-# Ensure every session gets an isolated user D-Bus bus when started from a DM
-# or VT without dbus-run-session already active.
-if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]] && [[ "${1:-}" != "--amelia-dbus-started" ]]; then
-  if command -v dbus-run-session >/dev/null 2>&1; then
-    exec dbus-run-session -- "$0" --amelia-dbus-started "$@"
+if [[ "${1:-}" == "--restore-gnome" ]]; then
+  CFG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+  for ver in gtk-3.0 gtk-4.0; do
+    rm -f "$CFG_HOME/$ver/amelia-md3.css"
+    if [[ -f "$CFG_HOME/$ver/gtk.css" ]] && grep -q 'amelia-md3\.css' "$CFG_HOME/$ver/gtk.css"; then
+      tmp="$(mktemp)"
+      grep -v 'amelia-md3\.css' "$CFG_HOME/$ver/gtk.css" > "$tmp" || true
+      if [[ -s "$tmp" ]]; then
+        mv "$tmp" "$CFG_HOME/$ver/gtk.css"
+      else
+        rm -f "$tmp" "$CFG_HOME/$ver/gtk.css"
+      fi
+    fi
+    if [[ -f "$CFG_HOME/$ver/settings.ini" ]] && grep -q '^gtk-icon-theme-name=Amelia-Icons' "$CFG_HOME/$ver/settings.ini"; then
+      rm -f "$CFG_HOME/$ver/settings.ini"
+    fi
+  done
+  rm -f "$CFG_HOME/foot/amelia-colors.ini"
+  if [[ -f "$CFG_HOME/foot/foot.ini" ]] && grep -q 'amelia-colors\.ini' "$CFG_HOME/foot/foot.ini"; then
+    rm -f "$CFG_HOME/foot/foot.ini"
   fi
+  if command -v gsettings >/dev/null 2>&1; then
+    cur_icon="$(env -u GSETTINGS_BACKEND gsettings get org.gnome.desktop.interface icon-theme 2>/dev/null || true)"
+    if [[ "$cur_icon" == "'Amelia-Icons'" ]] || [[ "$cur_icon" == "'Amelia-Icons-Dark'" ]]; then
+      env -u GSETTINGS_BACKEND gsettings reset org.gnome.desktop.interface icon-theme 2>/dev/null || true
+    fi
+    cur_font="$(env -u GSETTINGS_BACKEND gsettings get org.gnome.desktop.interface font-name 2>/dev/null || true)"
+    if [[ "$cur_font" == "'Roboto 10'" ]]; then
+      env -u GSETTINGS_BACKEND gsettings reset org.gnome.desktop.interface font-name 2>/dev/null || true
+    fi
+  fi
+  echo "amelia-session: restored GNOME GTK/gsettings state."
+  exit 0
 fi
-if [[ "${1:-}" == "--amelia-dbus-started" ]]; then
-  shift
+
+IS_NESTED=0
+if [[ -n "${DISPLAY:-}" ]] || [[ -n "${WAYLAND_DISPLAY:-}" ]] || [[ "${AMELIA_NESTED:-0}" == "1" ]]; then
+  IS_NESTED=1
+fi
+AMELIA_DBUS_STARTED=0
+FILTERED_ARGS=()
+for arg in "$@"; do
+  case "$arg" in
+    --amelia-dbus-started) AMELIA_DBUS_STARTED=1 ;;
+    --amelia-nested) IS_NESTED=1 ;;
+    --ozone-platform=x11)
+      IS_NESTED=1
+      FILTERED_ARGS+=("$arg")
+      ;;
+    *) FILTERED_ARGS+=("$arg") ;;
+  esac
+done
+if [[ ${#FILTERED_ARGS[@]} -gt 0 ]]; then
+  set -- "${FILTERED_ARGS[@]}"
+else
+  set --
+fi
+
+if [[ "$AMELIA_DBUS_STARTED" == "0" ]] && { [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]] || [[ "$IS_NESTED" == "1" ]]; }; then
+  if command -v dbus-run-session >/dev/null 2>&1; then
+    REEXEC_FLAGS=(--amelia-dbus-started)
+    if [[ "$IS_NESTED" == "1" ]]; then
+      REEXEC_FLAGS+=(--amelia-nested)
+    fi
+    exec dbus-run-session -- "$0" "${REEXEC_FLAGS[@]}" "$@"
+  fi
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -105,6 +165,13 @@ export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland;xcb}"
 export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-wayland,x11}"
 export CLUTTER_BACKEND="${CLUTTER_BACKEND:-wayland}"
 export GTK_ICON_THEME="${GTK_ICON_THEME:-Amelia-Icons}"
+AMELIA_DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/amelia-shell"
+case ":${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:" in
+  *":$AMELIA_DATA_DIR:"*) ;;
+  *) export XDG_DATA_DIRS="$AMELIA_DATA_DIR:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}" ;;
+esac
+export GTK_THEME="${AMELIA_GTK_THEME:-Amelia-MD3}"
+export GSETTINGS_BACKEND="keyfile"
 
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/amelia-shell"
 mkdir -p "$STATE_DIR"
@@ -189,7 +256,7 @@ for arg in "$@"; do
 done
 
 SHELL_EXTRA_ARGS=()
-if [[ -z "$OUTER_DISPLAY" ]] && [[ -z "$OUTER_WAYLAND" ]]; then
+if [[ "$IS_NESTED" == "0" ]]; then
   # Bare-metal session (DM or TTY): explicitly select DRM so exporting
   # WAYLAND_DISPLAY/DISPLAY for child apps does not confuse Ozone auto-detection.
   if [[ "$HAS_OZONE_FLAG" == "0" ]]; then
@@ -269,15 +336,24 @@ if [[ "$HAS_SOMMELIER" == "1" ]]; then
 fi
 
 if command -v dbus-update-activation-environment >/dev/null 2>&1 && [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
-  dbus-update-activation-environment --systemd \
-    DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP \
-    MOZ_ENABLE_WAYLAND QT_QPA_PLATFORM SDL_VIDEODRIVER CLUTTER_BACKEND 2>/dev/null || \
-  dbus-update-activation-environment \
-    DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP \
-    MOZ_ENABLE_WAYLAND QT_QPA_PLATFORM SDL_VIDEODRIVER CLUTTER_BACKEND 2>/dev/null || true
+  if [[ "$IS_NESTED" == "1" ]]; then
+    dbus-update-activation-environment \
+      DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP \
+      XDG_DATA_DIRS GTK_THEME GTK_ICON_THEME GSETTINGS_BACKEND \
+      MOZ_ENABLE_WAYLAND QT_QPA_PLATFORM SDL_VIDEODRIVER CLUTTER_BACKEND 2>/dev/null || true
+  else
+    dbus-update-activation-environment --systemd \
+      DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP \
+      XDG_DATA_DIRS GTK_THEME GTK_ICON_THEME GSETTINGS_BACKEND \
+      MOZ_ENABLE_WAYLAND QT_QPA_PLATFORM SDL_VIDEODRIVER CLUTTER_BACKEND 2>/dev/null || \
+    dbus-update-activation-environment \
+      DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP \
+      XDG_DATA_DIRS GTK_THEME GTK_ICON_THEME GSETTINGS_BACKEND \
+      MOZ_ENABLE_WAYLAND QT_QPA_PLATFORM SDL_VIDEODRIVER CLUTTER_BACKEND 2>/dev/null || true
+  fi
 fi
 
-if [[ "${AMELIA_START_PORTALS:-1}" != "0" ]] && [[ -x "$PORTAL_ASH_BIN" ]] && [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
+if [[ "$IS_NESTED" == "0" ]] && [[ "${AMELIA_START_PORTALS:-1}" != "0" ]] && [[ -x "$PORTAL_ASH_BIN" ]] && [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
   if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
     systemctl --user restart xdg-desktop-portal-ash.service xdg-desktop-portal.service 2>/dev/null || true
   fi

@@ -19,6 +19,7 @@
 #include "base/trace_event/memory_allocator_dump.h"
 #include "base/trace_event/process_memory_dump.h"
 
+#include "base/auto_reset.h"
 #include "base/command_line.h"
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
@@ -159,7 +160,9 @@ class AmeliaContextFactory::GpuControlImpl final : public gpu::GpuControl {
     return gl_capabilities_;
   }
   void SignalQuery(uint32_t query, base::OnceClosure callback) override {
-    // CommandBufferDirect executes commands synchronously on Flush().
+    if (owner_) {
+      owner_->FlushGpuWork();
+    }
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, std::move(callback));
   }
@@ -322,8 +325,12 @@ class AmeliaContextFactory::SoftwareContextSupport final
 class AmeliaContextFactory::SoftwareRasterInterface final
     : public gpu::raster::RasterInterface {
  public:
-  explicit SoftwareRasterInterface(gpu::CommandBufferId command_buffer_id)
-      : command_buffer_id_(command_buffer_id) {}
+  SoftwareRasterInterface(gpu::CommandBufferId command_buffer_id,
+                          gpu::SharedImageManager* shared_image_manager,
+                          gpu::MemoryTypeTracker* memory_tracker)
+      : command_buffer_id_(command_buffer_id),
+        shared_image_manager_(shared_image_manager),
+        memory_tracker_(memory_tracker) {}
 
   void GenSyncTokenCHROMIUM(GLbyte* sync_token) override {
     if (!sync_token) {
@@ -370,11 +377,44 @@ class AmeliaContextFactory::SoftwareRasterInterface final
                        GLint x,
                        GLint y,
                        GLsizei width,
-                       GLsizei height) override {}
+                       GLsizei height) override {
+    if (!shared_image_manager_ || !memory_tracker_ || width <= 0 ||
+        height <= 0) {
+      return;
+    }
+    auto src_rep =
+        shared_image_manager_->ProduceMemory(source_mailbox, memory_tracker_);
+    auto dst_rep =
+        shared_image_manager_->ProduceMemory(dest_mailbox, memory_tracker_);
+    if (!src_rep || !dst_rep) {
+      return;
+    }
+    auto src_access = src_rep->BeginScopedReadAccess();
+    auto dst_access = dst_rep->BeginScopedReadAccess();
+    if (!src_access || !dst_access) {
+      return;
+    }
+    SkPixmap src_sub;
+    SkPixmap dst_sub;
+    if (src_access->pixmap().extractSubset(
+            &src_sub, SkIRect::MakeXYWH(x, y, width, height)) &&
+        dst_access->pixmap().extractSubset(
+            &dst_sub, SkIRect::MakeXYWH(xoffset, yoffset, width, height))) {
+      SkPixmap dst_writable(dst_sub.info(), const_cast<void*>(dst_sub.addr()),
+                            dst_sub.rowBytes());
+      src_sub.readPixels(dst_writable, 0, 0);
+    }
+  }
   void CopySharedImage(const gpu::Mailbox& source_mailbox,
                        const gpu::Mailbox& dest_mailbox,
                        const gfx::Rect& source_rect,
-                       const gfx::Rect& dest_rect) override {}
+                       const gfx::Rect& dest_rect) override {
+    if (source_rect.size() == dest_rect.size()) {
+      CopySharedImage(source_mailbox, dest_mailbox, dest_rect.x(),
+                      dest_rect.y(), source_rect.x(), source_rect.y(),
+                      source_rect.width(), source_rect.height());
+    }
+  }
   void WritePixels(const gpu::Mailbox& dest_mailbox,
                    int dst_x_offset,
                    int dst_y_offset,
@@ -467,6 +507,8 @@ class AmeliaContextFactory::SoftwareRasterInterface final
 
  private:
   gpu::CommandBufferId command_buffer_id_;
+  raw_ptr<gpu::SharedImageManager> shared_image_manager_;
+  raw_ptr<gpu::MemoryTypeTracker> memory_tracker_;
   gpu::Capabilities capabilities_;
   uint64_t next_fence_sync_ = 0;
   GLuint next_query_id_ = 0;
@@ -932,8 +974,15 @@ AmeliaContextFactory::~AmeliaContextFactory() {
 }
 
 void AmeliaContextFactory::FlushGpuWork() {
+  if (flushing_gpu_work_) {
+    return;
+  }
+  base::AutoReset<bool> guard(&flushing_gpu_work_, true);
   if (sync_task_sequence_) {
     sync_task_sequence_->DrainPending();
+  }
+  if (raster_implementation_) {
+    raster_implementation_->Flush();
   }
 }
 
@@ -1051,7 +1100,8 @@ void AmeliaContextFactory::InitSharedMainThreadRasterContext() {
   // and ContextSupport non-null so Exo SurfaceTreeHost and Buffer never dereference null.
   software_context_support_ = std::make_unique<SoftwareContextSupport>();
   software_raster_interface_ = std::make_unique<SoftwareRasterInterface>(
-      gpu::DisplayCompositorMemoryAndTaskControllerOnGpu::NextCommandBufferId());
+      gpu::DisplayCompositorMemoryAndTaskControllerOnGpu::NextCommandBufferId(),
+      &shared_image_manager_, &memory_tracker_);
   raster_context_provider_ = base::MakeRefCounted<RasterContextProviderImpl>(
       shared_image_interface_, software_raster_interface_.get(),
       software_context_support_.get(), gpu_init_->gpu_feature_info(),
@@ -1162,9 +1212,10 @@ sk_sp<SkImage> AmeliaContextFactory::ResolveResourceImage(
   return nullptr;
 }
 
-void FulfillPassCopyRequests(viz::CompositorRenderPass& pass,
-                             SkCanvas* canvas,
-                             const gfx::Vector2d& surface_origin) {
+void AmeliaContextFactory::FulfillPassCopyRequests(
+    viz::CompositorRenderPass& pass,
+    SkCanvas* canvas,
+    const gfx::Vector2d& surface_origin) {
   if (pass.copy_requests.empty() || !canvas) {
     return;
   }
@@ -1225,6 +1276,42 @@ void FulfillPassCopyRequests(viz::CompositorRenderPass& pass,
         bitmap = cropped;
       }
       result_rect = sel;
+    }
+    if (request->result_destination() ==
+        viz::CopyOutputRequest::ResultDestination::kSharedImage) {
+      if (!shared_image_interface_) {
+        request->SendError(viz::CopyOutputResult::Error::kUnknown);
+        continue;
+      }
+      scoped_refptr<gpu::ClientSharedImage> shared_image =
+          shared_image_interface_->CreateSharedImageForSoftwareCompositor(
+              {viz::SinglePlaneFormat::kBGRA_8888, result_rect.size(),
+               gfx::ColorSpace::CreateSRGB(),
+               gpu::SHARED_IMAGE_USAGE_CPU_WRITE_ONLY, "AmeliaCopyOutput"});
+      bool copied = false;
+      if (shared_image) {
+        if (auto mapping = shared_image->Map()) {
+          SkPixmap dst = mapping->GetSkPixmapForPlane(0);
+          copied = bitmap.pixmap().readPixels(dst, 0, 0);
+        }
+      }
+      if (!shared_image || !copied) {
+        request->SendError(viz::CopyOutputResult::Error::kUnknown);
+        continue;
+      }
+      FlushGpuWork();
+      viz::ReleaseCallback release_callback = base::BindOnce(
+          [](scoped_refptr<gpu::ClientSharedImage> image,
+             const gpu::SyncToken& sync_token, bool) {
+            if (image) {
+              image->UpdateDestructionSyncToken(sync_token);
+            }
+          },
+          shared_image);
+      request->SendResult(std::make_unique<viz::CopyOutputSharedImageResult>(
+          viz::CopyOutputResult::Format::RGBA, result_rect,
+          std::move(shared_image), std::move(release_callback)));
+      continue;
     }
     request->SendResult(std::make_unique<viz::CopyOutputSkBitmapResult>(
         viz::CopyOutputResult::Format::RGBA, result_rect, std::move(bitmap)));

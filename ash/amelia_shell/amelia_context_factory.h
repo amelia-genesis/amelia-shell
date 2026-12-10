@@ -46,6 +46,10 @@ class RasterImplementation;
 }  // namespace raster
 }  // namespace gpu
 
+namespace gfx {
+class Vector2d;
+}
+
 namespace ui {
 class SurfaceOzoneCanvas;
 }
@@ -139,6 +143,9 @@ class AmeliaContextFactory final : public ui::ContextFactory,
                                const viz::TransferableResource*>& resources,
       SkCanvas* canvas,
       int depth);
+  void FulfillPassCopyRequests(viz::CompositorRenderPass& pass,
+                               SkCanvas* canvas,
+                               const gfx::Vector2d& surface_origin);
   void ScheduleRootRedraws();
 
   struct ChildSurfaceState {
@@ -244,6 +251,7 @@ class AmeliaContextFactory final : public ui::ContextFactory,
   std::unique_ptr<viz::DelayBasedBeginFrameSource> begin_frame_source_;
 
   uint32_t next_sink_id_ = 1;
+  bool flushing_gpu_work_ = false;
 
   std::unordered_map<viz::FrameSinkId, ChildSurfaceState, FrameSinkIdHash>
       child_surfaces_;

@@ -1976,7 +1976,7 @@ void Shell::InitializeDisplayManager() {
         TypecdClient::Get()->SetTypeCPortsUsingDisplays(port_nums);
       }));
 
-  if (!display_initialized) {
+  if (!display_initialized || display_manager_->GetNumDisplays() == 0) {
     display_manager_->InitDefaultDisplay();
   }
 

@@ -684,6 +684,27 @@ void ApplySessionDisplayEnv(base::LaunchOptions* options) {
       child_display && !child_display->empty()) {
     options->environment["DISPLAY"] = *child_display;
   }
+  options->environment["GSETTINGS_BACKEND"] = "keyfile";
+  if (auto gtk_theme = env->GetVar("GTK_THEME");
+      !gtk_theme || gtk_theme->empty()) {
+    options->environment["GTK_THEME"] = "Amelia-MD3";
+  }
+  std::string data_home = GetEnvOr(env.get(), "XDG_DATA_HOME", "");
+  if (data_home.empty()) {
+    std::string home = GetEnvOr(env.get(), "HOME", "");
+    if (!home.empty()) {
+      data_home = home + "/.local/share";
+    }
+  }
+  if (!data_home.empty()) {
+    const std::string amelia_data = data_home + "/amelia-shell";
+    const std::string cur_data_dirs =
+        GetEnvOr(env.get(), "XDG_DATA_DIRS", "/usr/local/share:/usr/share");
+    if ((":" + cur_data_dirs + ":").find(":" + amelia_data + ":") ==
+        std::string::npos) {
+      options->environment["XDG_DATA_DIRS"] = amelia_data + ":" + cur_data_dirs;
+    }
+  }
 }
 
 bool LaunchDesktopApp(const DesktopAppEntry& entry) {
@@ -695,6 +716,35 @@ bool LaunchDesktopApp(const DesktopAppEntry& entry) {
     LOG(WARNING) << "Desktop entry has empty launch command: "
                  << entry.desktop_id;
     return false;
+  }
+
+  if (base::FilePath(argv[0]).BaseName().value() == "foot") {
+    bool has_config_flag = false;
+    for (size_t i = 1; i < argv.size(); ++i) {
+      if (argv[i] == "-c" || argv[i] == "--config" ||
+          argv[i].starts_with("--config=")) {
+        has_config_flag = true;
+        break;
+      }
+    }
+    if (!has_config_flag) {
+      std::string cfg_home = GetEnvOr(env.get(), "XDG_CONFIG_HOME", "");
+      if (cfg_home.empty()) {
+        std::string home = GetEnvOr(env.get(), "HOME", "");
+        if (!home.empty()) {
+          cfg_home = home + "/.config";
+        }
+      }
+      if (!cfg_home.empty()) {
+        base::FilePath amelia_foot_ini = base::FilePath(cfg_home)
+                                             .Append("amelia-shell")
+                                             .Append("foot")
+                                             .Append("foot.ini");
+        if (base::PathExists(amelia_foot_ini)) {
+          argv.insert(argv.begin() + 1, "--config=" + amelia_foot_ini.value());
+        }
+      }
+    }
   }
 
   base::LaunchOptions options;
