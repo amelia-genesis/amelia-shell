@@ -12,3 +12,4 @@ treat_warnings_as_errors = false
 chrome_pgo_phase = 0
 use_libseat = true
 use_system_libffi = true
+use_system_minigbm = true
