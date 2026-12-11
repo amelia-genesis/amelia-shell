@@ -197,11 +197,17 @@ class AmeliaSettingsWindowView;
 views::Widget* g_settings_widget = nullptr;
 AmeliaSettingsWindowView* g_settings_view = nullptr;
 
-class AmeliaSettingsWindowView final : public views::WidgetDelegateView,
+class AmeliaSettingsWindowView final : public views::WidgetDelegate,
+                                       public views::View,
                                        public views::TextfieldController {
-  METADATA_HEADER(AmeliaSettingsWindowView, views::WidgetDelegateView)
+  METADATA_HEADER(AmeliaSettingsWindowView, views::View)
 
  public:
+  views::Widget* GetWidget() override { return views::View::GetWidget(); }
+  const views::Widget* GetWidget() const override {
+    return views::View::GetWidget();
+  }
+  views::View* GetContentsView() override { return this; }
   AmeliaSettingsWindowView(const PersonalizationCallbacks& callbacks,
                            const std::string& initial_section)
       : callbacks_(callbacks),

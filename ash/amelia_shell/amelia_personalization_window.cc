@@ -767,12 +767,16 @@ class AmeliaPersonalizationPanel final : public views::View,
 BEGIN_METADATA(AmeliaPersonalizationPanel)
 END_METADATA
 
-class AmeliaPersonalizationWindowDelegate final
-    : public views::WidgetDelegateView {
-  METADATA_HEADER(AmeliaPersonalizationWindowDelegate,
-                  views::WidgetDelegateView)
+class AmeliaPersonalizationWindowDelegate final : public views::WidgetDelegate,
+                                                  public views::View {
+  METADATA_HEADER(AmeliaPersonalizationWindowDelegate, views::View)
 
  public:
+  views::Widget* GetWidget() override { return views::View::GetWidget(); }
+  const views::Widget* GetWidget() const override {
+    return views::View::GetWidget();
+  }
+  views::View* GetContentsView() override { return this; }
   explicit AmeliaPersonalizationWindowDelegate(
       const PersonalizationCallbacks& callbacks) {
     SetTitle(u"Wallpaper & Style");

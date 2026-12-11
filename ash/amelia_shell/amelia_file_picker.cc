@@ -72,11 +72,17 @@ class FileRowButton : public views::Button {
 BEGIN_METADATA(FileRowButton)
 END_METADATA
 
-class AmeliaFilePickerView final : public views::WidgetDelegateView,
+class AmeliaFilePickerView final : public views::WidgetDelegate,
+                                   public views::View,
                                    public views::TextfieldController {
-  METADATA_HEADER(AmeliaFilePickerView, views::WidgetDelegateView)
+  METADATA_HEADER(AmeliaFilePickerView, views::View)
 
  public:
+  views::Widget* GetWidget() override { return views::View::GetWidget(); }
+  const views::Widget* GetWidget() const override {
+    return views::View::GetWidget();
+  }
+  views::View* GetContentsView() override { return this; }
   AmeliaFilePickerView(
       const AmeliaFilePickerOptions& options,
       base::OnceCallback<void(const base::FilePath&)> callback)
