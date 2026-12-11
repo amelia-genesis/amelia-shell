@@ -1375,7 +1375,7 @@ int main(int argc, char** argv) {
 
   const LinuxUserIdentity linux_user = ResolveLinuxUserIdentity();
   const AccountId account_id = AccountId::FromUserEmail(linux_user.email);
-  user_manager->EnsureUser(account_id, user_manager::UserType::kRegular, false);
+  user_manager->EnsureUser(account_id, user_manager::UserType::kRegular, true);
   session_manager->CreateSession(account_id, linux_user.user_hash, false,
                                  false);
 
