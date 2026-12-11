@@ -37,6 +37,8 @@ component("cpp") {
     "ambient/fake_ambient_backend_controller_impl.cc",
     "ambient/fake_ambient_backend_controller_impl.h",
     "ambient/weather_info.h",
+    "amelia_launcher_logo_registry.cc",
+    "amelia_launcher_logo_registry.h",
     "annotator/annotations_overlay_view.cc",
     "annotator/annotations_overlay_view.h",
     "annotator/annotator_controller_base.cc",

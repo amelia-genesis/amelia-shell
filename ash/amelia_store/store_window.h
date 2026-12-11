@@ -47,6 +47,8 @@ class AmeliaStoreView : public views::WidgetDelegate,
   AmeliaStoreView& operator=(const AmeliaStoreView&) = delete;
   ~AmeliaStoreView() override;
 
+  void OpenAppById(const std::string& app_id);
+
   // views::WidgetDelegate:
   views::Widget* GetWidget() override;
   const views::Widget* GetWidget() const override;

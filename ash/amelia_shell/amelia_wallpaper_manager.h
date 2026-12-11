@@ -11,6 +11,7 @@
 #include "ash/public/cpp/wallpaper/wallpaper_types.h"
 #include "base/files/file_path.h"
 #include "base/files/file_path_watcher.h"
+#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "components/account_id/account_id.h"
@@ -36,10 +37,9 @@ class AmeliaWallpaperManager final {
                   const base::FilePath& config_dir);
   void Shutdown();
 
-  // Re-reads wallpaper.conf (or system defaults) and applies the wallpaper.
   void ReloadFromConfig();
 
-  // Launches the standalone GTK4/Libadwaita wallpaper picker (or zenity).
+  void SetOpenPickerCallback(base::RepeatingClosure callback);
   void OpenWallpaperPicker();
 
   static gfx::ImageSkia CreateFallbackWallpaperImage();
@@ -58,6 +58,7 @@ class AmeliaWallpaperManager final {
   ash::WallpaperLayout last_applied_layout_ =
       ash::WALLPAPER_LAYOUT_CENTER_CROPPED;
   std::unique_ptr<base::FilePathWatcher> watcher_;
+  base::RepeatingClosure open_picker_callback_;
   base::WeakPtrFactory<AmeliaWallpaperManager> weak_factory_{this};
 };
 

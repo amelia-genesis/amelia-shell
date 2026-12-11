@@ -16,6 +16,7 @@ aggregate_vector_icons("ash_vector_icons") {
     "ai_image.icon",
     "ai_wand.icon",
     "always_show_shelf.icon",
+    "amelia_logo.icon",
     "app_compat_resizable.icon",
     "auto_hide.icon",
     "autoclick_close.icon",

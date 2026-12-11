@@ -500,16 +500,39 @@ void AmeliaAppListClient::LoadStoreIndexIfNeeded() {
   store_index_mtime_ = info.last_modified;
 }
 
+void AmeliaAppListClient::SetNativeAppLauncher(NativeAppLauncher launcher) {
+  native_app_launcher_ = std::move(launcher);
+}
+
+void AmeliaAppListClient::ReloadAppsAndIcons() {
+  SyncDesktopEntries();
+  const std::vector<base::FilePath> icon_dirs = GetXdgIconSearchDirs();
+  for (const DesktopAppEntry& entry : ordered_entries_) {
+    gfx::ImageSkia icon = LoadOrCreateAppIcon(entry, icon_dirs);
+    icons_by_id_[entry.desktop_id] = icon;
+    if (ash::AppListItem* existing = model_.FindItem(entry.desktop_id)) {
+      existing->SetDefaultIconAndColor(icon, ash::IconColor(), false);
+    }
+  }
+}
+
 void AmeliaAppListClient::OpenInStore(const std::string& store_app_id) {
+  if (native_app_launcher_ &&
+      native_app_launcher_.Run("amelia-store.desktop", store_app_id)) {
+    if (controller_) {
+      controller_->DismissAppList();
+    }
+    return;
+  }
   std::unique_ptr<base::Environment> env = base::Environment::Create();
   std::string path_env =
       env->GetVar("PATH").value_or("/usr/local/bin:/usr/bin:/bin");
-  if (IsExecutableAvailable("amelia-store", path_env)) {
+  if (IsExecutableAvailable("amelia-store-ui", path_env)) {
     base::LaunchOptions opts;
     opts.new_process_group = true;
     ApplySessionDisplayEnv(&opts);
     base::Process p = base::LaunchProcess(
-        std::vector<std::string>{"amelia-store", "--app=" + store_app_id},
+        std::vector<std::string>{"amelia-store-ui", "--app=" + store_app_id},
         opts);
     if (p.IsValid()) {
       base::EnsureProcessGetsReaped(std::move(p));
@@ -521,6 +544,12 @@ void AmeliaAppListClient::OpenInStore(const std::string& store_app_id) {
 }
 
 void AmeliaAppListClient::LaunchById(const std::string& id) {
+  if (native_app_launcher_ && native_app_launcher_.Run(id, std::string())) {
+    if (controller_) {
+      controller_->DismissAppList();
+    }
+    return;
+  }
   auto it = entries_by_id_.find(id);
   if (it != entries_by_id_.end()) {
     LaunchDesktopApp(it->second);

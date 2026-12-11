@@ -25,12 +25,14 @@
 #include "base/files/file_enumerator.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
+#include "base/json/json_reader.h"
 #include "base/logging.h"
 #include "base/process/kill.h"
 #include "base/process/launch.h"
 #include "base/strings/cstring_view.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
+#include "base/values.h"
 #include "third_party/skia/include/core/SkImageInfo.h"
 #include "third_party/skia/include/core/SkPixmap.h"
 
@@ -99,34 +101,70 @@ std::vector<std::string> SplitDesktopList(std::string_view value) {
                            base::SPLIT_WANT_NONEMPTY);
 }
 
-std::string NormalizeLocaleBase(std::string_view raw_locale) {
-  size_t cut = raw_locale.find_first_of(".@");
-  std::string_view base = raw_locale.substr(0, cut);
-  if (base == "C" || base == "POSIX") {
-    return "";
+struct ParsedLocale {
+  std::string lang;
+  std::string country;
+  std::string modifier;
+};
+
+ParsedLocale ParseLocaleSpec(std::string_view raw_locale) {
+  ParsedLocale out;
+  if (raw_locale.empty() || raw_locale == "C" || raw_locale == "POSIX") {
+    return out;
   }
-  return std::string(base);
+  size_t at_pos = raw_locale.find('@');
+  if (at_pos != std::string_view::npos) {
+    out.modifier = std::string(raw_locale.substr(at_pos + 1));
+    raw_locale = raw_locale.substr(0, at_pos);
+  }
+  size_t dot_pos = raw_locale.find('.');
+  if (dot_pos != std::string_view::npos) {
+    raw_locale = raw_locale.substr(0, dot_pos);
+  }
+  if (raw_locale == "C" || raw_locale == "POSIX") {
+    out.modifier.clear();
+    return out;
+  }
+  size_t sep = raw_locale.find('_');
+  if (sep != std::string_view::npos) {
+    out.lang = std::string(raw_locale.substr(0, sep));
+    out.country = std::string(raw_locale.substr(sep + 1));
+  } else {
+    out.lang = std::string(raw_locale);
+  }
+  return out;
 }
 
-int LocaleMatchRank(std::string_view key_locale, std::string_view active_locale) {
+int LocaleMatchRank(std::string_view key_locale,
+                    const ParsedLocale& active) {
   if (key_locale.empty()) {
     return 1;
   }
-  if (active_locale.empty()) {
+  if (active.lang.empty()) {
     return 0;
   }
-  size_t mod = key_locale.find('@');
-  std::string_view key_base = key_locale.substr(0, mod);
-  if (key_base == active_locale) {
+  ParsedLocale key = ParseLocaleSpec(key_locale);
+  if (key.lang.empty() || key.lang != active.lang) {
+    return 0;
+  }
+  if (!key.modifier.empty() && key.modifier != active.modifier) {
+    return 0;
+  }
+  if (!key.country.empty() && key.country != active.country) {
+    return 0;
+  }
+  const bool has_country = !key.country.empty();
+  const bool has_modifier = !key.modifier.empty();
+  if (has_country && has_modifier) {
+    return 5;
+  }
+  if (has_country) {
+    return 4;
+  }
+  if (has_modifier) {
     return 3;
   }
-  size_t sep = active_locale.find('_');
-  std::string_view lang =
-      sep == std::string_view::npos ? active_locale : active_locale.substr(0, sep);
-  if (!lang.empty() && key_base == lang) {
-    return 2;
-  }
-  return 0;
+  return 2;
 }
 
 void UpdateLocalizedField(std::string_view raw_val,
@@ -292,7 +330,7 @@ std::optional<DesktopAppEntry> ParseDesktopEntryContent(
   DesktopAppEntry entry;
   entry.desktop_id = std::string(desktop_id);
 
-  std::string active_locale = NormalizeLocaleBase(locale);
+  ParsedLocale active_locale = ParseLocaleSpec(locale);
   bool in_desktop_entry = false;
   bool seen_desktop_entry = false;
   int name_rank = 0;
@@ -528,12 +566,41 @@ std::vector<base::FilePath> GetXdgIconSearchDirs() {
     icon_roots.push_back(base::FilePath(data_dir).Append("icons"));
   }
 
-  std::vector<base::FilePath> search_dirs;
-  for (const base::FilePath& root : icon_roots) {
-    if (!base::DirectoryExists(root)) {
-      continue;
+  std::vector<std::string> ordered_themes;
+  std::string cfg_home = GetEnvOr(env.get(), "XDG_CONFIG_HOME", "");
+  if (cfg_home.empty()) {
+    std::string home = GetEnvOr(env.get(), "HOME", "");
+    if (!home.empty()) {
+      cfg_home = home + "/.config";
     }
-    for (std::string_view theme : kIconThemes) {
+  }
+  if (!cfg_home.empty()) {
+    base::FilePath state_file = base::FilePath(cfg_home)
+                                    .Append("amelia-shell")
+                                    .Append("settings-state.json");
+    std::string raw;
+    if (base::PathExists(state_file) &&
+        base::ReadFileToString(state_file, &raw)) {
+      if (std::optional<base::DictValue> dict =
+              base::JSONReader::ReadDict(raw, base::JSON_PARSE_RFC)) {
+        if (const std::string* theme =
+                dict->FindString("ash.personalization.icon_theme");
+            theme && !theme->empty()) {
+          ordered_themes.push_back(*theme);
+        }
+      }
+    }
+  }
+  for (std::string_view theme : kIconThemes) {
+    if (std::find(ordered_themes.begin(), ordered_themes.end(), theme) ==
+        ordered_themes.end()) {
+      ordered_themes.emplace_back(theme);
+    }
+  }
+
+  std::vector<base::FilePath> search_dirs;
+  for (const std::string& theme : ordered_themes) {
+    for (const base::FilePath& root : icon_roots) {
       base::FilePath theme_dir = root.Append(theme);
       if (!base::DirectoryExists(theme_dir)) {
         continue;
@@ -551,7 +618,11 @@ std::vector<base::FilePath> GetXdgIconSearchDirs() {
         }
       }
     }
-    search_dirs.push_back(root);
+  }
+  for (const base::FilePath& root : icon_roots) {
+    if (base::DirectoryExists(root)) {
+      search_dirs.push_back(root);
+    }
   }
   for (const std::string& data_dir : data_dirs) {
     base::FilePath pixmaps = base::FilePath(data_dir).Append("pixmaps");
@@ -703,6 +774,22 @@ void ApplySessionDisplayEnv(base::LaunchOptions* options) {
     if ((":" + cur_data_dirs + ":").find(":" + amelia_data + ":") ==
         std::string::npos) {
       options->environment["XDG_DATA_DIRS"] = amelia_data + ":" + cur_data_dirs;
+    }
+  }
+  std::string cfg_home = GetEnvOr(env.get(), "XDG_CONFIG_HOME", "");
+  if (cfg_home.empty()) {
+    std::string home = GetEnvOr(env.get(), "HOME", "");
+    if (!home.empty()) {
+      cfg_home = home + "/.config";
+    }
+  }
+  if (!cfg_home.empty()) {
+    base::FilePath fc_file = base::FilePath(cfg_home)
+                                 .Append("amelia-shell")
+                                 .Append("fontconfig")
+                                 .Append("fonts.conf");
+    if (base::PathExists(fc_file)) {
+      options->environment["FONTCONFIG_FILE"] = fc_file.value();
     }
   }
 }

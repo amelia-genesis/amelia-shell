@@ -18,6 +18,7 @@
 #include "ash/app_list/model/search/search_box_model.h"
 #include "ash/app_list/model/search/search_box_model_observer.h"
 #include "ash/ash_export.h"
+#include "ash/public/cpp/amelia_launcher_logo_registry.h"
 #include "ash/public/cpp/app_list/app_list_types.h"
 #include "ash/search_box/search_box_view_base.h"
 #include "base/memory/raw_ptr.h"
@@ -46,7 +47,8 @@ using QueryChangedCallback = base::RepeatingCallback<void()>;
 // contents and selection model of the Textfield.
 class ASH_EXPORT SearchBoxView : public SearchBoxViewBase,
                                  public AppListModelProvider::Observer,
-                                 public SearchBoxModelObserver {
+                                 public SearchBoxModelObserver,
+                                 public AmeliaLauncherLogoRegistry::Observer {
   METADATA_HEADER(SearchBoxView, SearchBoxViewBase)
 
  public:
@@ -255,6 +257,7 @@ class ASH_EXPORT SearchBoxView : public SearchBoxViewBase,
   void ShowGeminiButtonChanged() override;
   // Updates the visibility and the icon of the Sunfish-session button.
   void SunfishButtonVisibilityChanged() override;
+  void OnLauncherLogoChanged() override;
 
   // Updates the visibility of an IPH view.
   // If `can_show_iph` is false, delete the IPH view if it is visible.
@@ -339,6 +342,9 @@ class ASH_EXPORT SearchBoxView : public SearchBoxViewBase,
 
   base::ScopedObservation<SearchBoxModel, SearchBoxModelObserver>
       search_box_model_observer_{this};
+  base::ScopedObservation<AmeliaLauncherLogoRegistry,
+                          AmeliaLauncherLogoRegistry::Observer>
+      logo_observation_{this};
 
   base::WeakPtrFactory<SearchBoxView> weak_ptr_factory_{this};
 };

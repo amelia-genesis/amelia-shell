@@ -7,7 +7,9 @@
 #include <array>
 #include <cstddef>
 #include <optional>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "base/check_op.h"
 #include "base/containers/fixed_flat_map.h"
@@ -33,14 +35,16 @@ struct FontInfo {
   int line_height;
 };
 
-std::vector<std::string> FontNames(FontFamily family) {
-  // Fallback to the appropriate Noto Sans happens through the linux font
-  // fallback logic.
+std::vector<std::string> FontNames(FontFamily family,
+                                   const std::string& ui_font) {
+  const std::string active = ui_font.empty() ? "Roboto" : ui_font;
   switch (family) {
     case FontFamily::kGoogleSans:
-      return {"Roboto"};
     case FontFamily::kRoboto:
-      return {"Roboto"};
+      if (active == "Roboto") {
+        return {"Roboto"};
+      }
+      return {active, "Roboto"};
   }
 }
 
@@ -246,13 +250,32 @@ class TypographyProviderImpl : public TypographyProvider {
         font_list_cache_[std::to_underlying(converted_token)];
     if (!list.has_value()) {
       const FontInfo& info = LookupInfo(converted_token);
-      list.emplace(FontNames(info.family), info.style, info.size, info.weight);
+      list.emplace(FontNames(info.family, ui_font_family_), info.style,
+                   info.size, info.weight);
     }
     return *list;
   }
 
   int ResolveLineHeight(TypographyToken token) const override {
     return LookupInfo(ConvertToken(token)).line_height;
+  }
+
+  void SetUiFontFamilyImpl(const std::string& family) {
+    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+    const std::string normalized = family.empty() ? "Roboto" : family;
+    if (ui_font_family_ == normalized) {
+      return;
+    }
+    ui_font_family_ = normalized;
+    for (auto& entry : font_list_cache_) {
+      entry.reset();
+    }
+    gfx::FontList::SetDefaultFontDescription(ui_font_family_ + ", 12px");
+  }
+
+  std::string GetUiFontFamilyImpl() const {
+    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+    return ui_font_family_;
   }
 
  private:
@@ -285,18 +308,30 @@ class TypographyProviderImpl : public TypographyProvider {
 
   static constexpr size_t kNumTokens =
       std::to_underlying(TypographyToken::kMaxValue) + 1;
+  std::string ui_font_family_ = "Roboto";
   mutable std::array<std::optional<gfx::FontList>, kNumTokens> font_list_cache_
       GUARDED_BY_CONTEXT(sequence_checker_);
 
   SEQUENCE_CHECKER(sequence_checker_);
 };
 
-}  // namespace
-
-// static
-const TypographyProvider* TypographyProvider::Get() {
+TypographyProviderImpl* GetTypographyProviderMutable() {
   static base::NoDestructor<TypographyProviderImpl> typography_provider;
   return typography_provider.get();
+}
+
+}  // namespace
+
+const TypographyProvider* TypographyProvider::Get() {
+  return GetTypographyProviderMutable();
+}
+
+void TypographyProvider::SetUiFontFamily(const std::string& family) {
+  GetTypographyProviderMutable()->SetUiFontFamilyImpl(family);
+}
+
+std::string TypographyProvider::GetUiFontFamily() {
+  return GetTypographyProviderMutable()->GetUiFontFamilyImpl();
 }
 
 TypographyProvider::~TypographyProvider() = default;

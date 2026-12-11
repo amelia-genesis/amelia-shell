@@ -187,31 +187,17 @@ void AmeliaWallpaperManager::ReloadFromConfig() {
   }
 }
 
-void AmeliaWallpaperManager::OpenWallpaperPicker() {
-  std::unique_ptr<base::Environment> env = base::Environment::Create();
-  std::string path_env =
-      env->GetVar("PATH").value_or("/usr/local/bin:/usr/bin:/bin");
+void AmeliaWallpaperManager::SetOpenPickerCallback(
+    base::RepeatingClosure callback) {
+  open_picker_callback_ = std::move(callback);
+}
 
-  std::vector<std::string> argv;
-  if (IsExecutableAvailable("amelia-wallpaper-picker", path_env)) {
-    argv = {"amelia-wallpaper-picker"};
-  } else if (base::PathExists(
-                 base::FilePath("/usr/bin/amelia-wallpaper-picker"))) {
-    argv = {"/usr/bin/amelia-wallpaper-picker"};
-  } else if (IsExecutableAvailable("amelia-wallpaper", path_env)) {
-    argv = {"amelia-wallpaper", "picker"};
-  } else {
-    LOG(WARNING) << "amelia-wallpaper-picker not found in PATH.";
+void AmeliaWallpaperManager::OpenWallpaperPicker() {
+  if (open_picker_callback_) {
+    open_picker_callback_.Run();
     return;
   }
-
-  base::LaunchOptions opts;
-  opts.new_process_group = true;
-  ApplySessionDisplayEnv(&opts);
-  base::Process proc = base::LaunchProcess(argv, opts);
-  if (proc.IsValid()) {
-    base::EnsureProcessGetsReaped(std::move(proc));
-  }
+  LOG(WARNING) << "Native wallpaper picker callback is not configured.";
 }
 
 gfx::ImageSkia AmeliaWallpaperManager::CreateFallbackWallpaperImage() {

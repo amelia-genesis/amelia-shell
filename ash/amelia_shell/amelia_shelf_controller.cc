@@ -126,6 +126,24 @@ void AmeliaShelfController::Shutdown() {
   app_list_client_ = nullptr;
 }
 
+void AmeliaShelfController::RefreshIcons() {
+  if (!shelf_model_ || !app_list_client_) {
+    return;
+  }
+  const int count = shelf_model_->item_count();
+  for (int i = 0; i < count; ++i) {
+    ash::ShelfItem item = shelf_model_->items()[i];
+    if (item.id.app_id.empty()) {
+      continue;
+    }
+    gfx::ImageSkia updated_icon = app_list_client_->GetIconById(item.id.app_id);
+    if (!updated_icon.isNull()) {
+      item.image = updated_icon;
+      shelf_model_->Set(i, item);
+    }
+  }
+}
+
 std::unique_ptr<ash::ShelfItem> AmeliaShelfController::CreateShelfItemForApp(
     const ash::ShelfID& app_id,
     ash::ShelfItemStatus status,

@@ -11,6 +11,7 @@
 #include "ui/events/ozone/evdev/input_device_opener.h"
 
 #if defined(USE_LIBSEAT)
+#include "base/synchronization/lock.h"
 struct libseat;
 #endif
 
@@ -29,10 +30,9 @@ class COMPONENT_EXPORT(EVDEV) InputDeviceOpenerEvdev
   std::unique_ptr<EventConverterEvdev> OpenInputDevice(
       const OpenInputDeviceParams& params) override;
 
-  // Sets the libseat seat used by OpenInputDevice when USE_LIBSEAT is
-  // defined; not owned by this object.
 #if defined(USE_LIBSEAT)
-  static void SetLibseatSeat(struct libseat* seat) { libseat_seat_ = seat; }
+  static void SetLibseatSeat(struct libseat* seat);
+  static base::Lock& GetLibseatLock();
 
  private:
   static struct libseat* libseat_seat_;

@@ -11,14 +11,18 @@
 #include "ash/shell.h"
 #include "ash/style/color_util.h"
 #include "ash/style/dark_light_mode_controller_impl.h"
+#include "ash/style/typography.h"
 #include "base/environment.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
+#include "base/json/json_reader.h"
 #include "base/path_service.h"
 #include "base/process/kill.h"
 #include "base/process/launch.h"
+#include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/values.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/aura/window.h"
 #include "ui/chromeos/styles/cros_tokens_color_mappings.h"
@@ -89,6 +93,119 @@ base::FilePath GetXdgDataHome() {
   return base::FilePath("/tmp/.local/share");
 }
 
+std::string EscapeXml(const std::string& input) {
+  std::string out;
+  out.reserve(input.size());
+  for (char c : input) {
+    switch (c) {
+      case '&':
+        out += "&amp;";
+        break;
+      case '<':
+        out += "&lt;";
+        break;
+      case '>':
+        out += "&gt;";
+        break;
+      case '"':
+        out += "&quot;";
+        break;
+      case '\'':
+        out += "&apos;";
+        break;
+      default:
+        out.push_back(c);
+        break;
+    }
+  }
+  return out;
+}
+
+std::string EscapeCssString(const std::string& input) {
+  std::string out;
+  out.reserve(input.size());
+  for (char c : input) {
+    if (c == '"' || c == '\\') {
+      out.push_back('\\');
+    }
+    if (c != '\n' && c != '\r') {
+      out.push_back(c);
+    }
+  }
+  return out;
+}
+
+void ReadAmeliaThemePrefs(const base::FilePath& config_home,
+                          std::string* out_ui_font,
+                          std::string* out_icon_theme) {
+  base::FilePath state_path =
+      config_home.Append("amelia-shell").Append("settings-state.json");
+  std::string raw;
+  if (!base::PathExists(state_path) ||
+      !base::ReadFileToString(state_path, &raw)) {
+    return;
+  }
+  std::optional<base::DictValue> dict =
+      base::JSONReader::ReadDict(raw, base::JSON_PARSE_RFC);
+  if (!dict) {
+    return;
+  }
+  if (const std::string* font = dict->FindString("ash.personalization.ui_font");
+      font && !font->empty()) {
+    *out_ui_font = *font;
+  }
+  if (const std::string* icon =
+          dict->FindString("ash.personalization.icon_theme");
+      icon && !icon->empty()) {
+    *out_icon_theme = *icon;
+  }
+}
+
+void WriteIsolatedFontconfig(const base::FilePath& config_home,
+                             const std::string& ui_font) {
+  const std::string xml_font = EscapeXml(ui_font.empty() ? "Roboto" : ui_font);
+  const std::string fallback_roboto =
+      (ui_font == "Roboto" || ui_font.empty())
+          ? ""
+          : "      <family>Roboto</family>\n";
+  const std::string content =
+      "<?xml version=\"1.0\"?>\n"
+      "<!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\">\n"
+      "<fontconfig>\n"
+      "  <include ignore_missing=\"yes\">/etc/fonts/fonts.conf</include>\n"
+      "  <alias>\n"
+      "    <family>sans-serif</family>\n"
+      "    <prefer>\n"
+      "      <family>" + xml_font + "</family>\n" + fallback_roboto +
+      "    </prefer>\n"
+      "  </alias>\n"
+      "  <alias>\n"
+      "    <family>system-ui</family>\n"
+      "    <prefer>\n"
+      "      <family>" + xml_font + "</family>\n" + fallback_roboto +
+      "    </prefer>\n"
+      "  </alias>\n"
+      "  <match target=\"pattern\">\n"
+      "    <test name=\"family\" compare=\"eq\"><string>Noto Sans</string></test>\n"
+      "    <edit name=\"family\" mode=\"prepend\" binding=\"strong\"><string>" +
+      xml_font + "</string></edit>\n"
+      "  </match>\n"
+      "  <match target=\"pattern\">\n"
+      "    <test name=\"family\" compare=\"eq\"><string>Adwaita Sans</string></test>\n"
+      "    <edit name=\"family\" mode=\"prepend\" binding=\"strong\"><string>" +
+      xml_font + "</string></edit>\n"
+      "  </match>\n"
+      "  <match target=\"pattern\">\n"
+      "    <test name=\"family\" compare=\"eq\"><string>Cantarell</string></test>\n"
+      "    <edit name=\"family\" mode=\"prepend\" binding=\"strong\"><string>" +
+      xml_font + "</string></edit>\n"
+      "  </match>\n"
+      "</fontconfig>\n";
+  WriteAtomicFile(
+      config_home.Append("amelia-shell").Append("fontconfig").Append("fonts.conf"),
+      content);
+}
+
 }  // namespace
 
 AmeliaThemeSync::AmeliaThemeSync() = default;
@@ -128,6 +245,10 @@ void AmeliaThemeSync::Shutdown() {
     dark_light_controller_->RemoveObserver(this);
     dark_light_controller_ = nullptr;
   }
+}
+
+void AmeliaThemeSync::ForceSync() {
+  SyncNow();
 }
 
 void AmeliaThemeSync::OnColorProviderChanged() {
@@ -171,8 +292,13 @@ void AmeliaThemeSync::SyncNow() {
 
   const bool is_dark =
       dark_light_controller_ && dark_light_controller_->IsDarkModeEnabled();
-  const std::string icon_theme =
-      is_dark ? "Amelia-Icons-Dark" : "Amelia-Icons";
+  const base::FilePath config_home = GetXdgConfigHome();
+  std::string ui_font = "Roboto";
+  std::string icon_theme = is_dark ? "Amelia-Icons-Dark" : "Amelia-Icons";
+  ReadAmeliaThemePrefs(config_home, &ui_font, &icon_theme);
+  ash::TypographyProvider::SetUiFontFamily(ui_font);
+  WriteIsolatedFontconfig(config_home, ui_font);
+  const std::string css_font = EscapeCssString(ui_font);
 
   const SkColor primary = cp->GetColor(cros_tokens::kCrosSysPrimary);
   const SkColor on_primary = cp->GetColor(cros_tokens::kCrosSysOnPrimary);
@@ -195,7 +321,6 @@ void AmeliaThemeSync::SyncNow() {
   const SkColor positive = cp->GetColor(cros_tokens::kCrosSysPositive);
   const SkColor warning = cp->GetColor(cros_tokens::kCrosSysWarning);
 
-  const base::FilePath config_home = GetXdgConfigHome();
   const base::FilePath theme_dir = GetXdgDataHome()
                                        .Append("amelia-shell")
                                        .Append("themes")
@@ -209,7 +334,7 @@ void AmeliaThemeSync::SyncNow() {
                   "Encoding=UTF-8\n\n"
                   "[X-GNOME-Metatheme]\n"
                   "GtkTheme=Amelia-MD3\n"
-                  "IconTheme=Amelia-Icons\n");
+                  "IconTheme=" + icon_theme + "\n");
 
   const std::string gtk4_css = base::StringPrintf(
       "@import url(\"resource:///org/gtk/libgtk/theme/Default/%s\");\n"
@@ -239,6 +364,7 @@ void AmeliaThemeSync::SyncNow() {
       "@define-color dialog_fg_color %s;\n"
       "@define-color popover_bg_color %s;\n"
       "@define-color popover_fg_color %s;\n"
+      "* { font-family: \"%s\", \"Roboto\", sans-serif; }\n"
       "window, .background { border-radius: 12px; }\n"
       "button.suggested-action { border-radius: 9999px; }\n"
       "entry, searchbar entry { border-radius: 9999px; }\n",
@@ -255,7 +381,8 @@ void AmeliaThemeSync::SyncNow() {
       ToHexRgb(app_base_shaded).c_str(), ToHexRgb(on_surface_variant).c_str(),
       ToHexRgb(base_elevated).c_str(), ToHexRgb(on_surface).c_str(),
       ToHexRgb(base_elevated).c_str(), ToHexRgb(on_surface).c_str(),
-      ToHexRgb(base_elevated).c_str(), ToHexRgb(on_surface).c_str());
+      ToHexRgb(base_elevated).c_str(), ToHexRgb(on_surface).c_str(),
+      css_font.c_str());
 
   WriteAtomicFile(theme_dir.Append("gtk-4.0").Append("gtk.css"), gtk4_css);
 
@@ -270,6 +397,7 @@ void AmeliaThemeSync::SyncNow() {
       "@define-color insensitive_bg_color %s;\n"
       "@define-color insensitive_fg_color %s;\n"
       "@define-color borders %s;\n"
+      "* { font-family: \"%s\", \"Roboto\", sans-serif; }\n"
       "headerbar { background-color: %s; color: %s; }\n"
       "button { border-radius: 10px; }\n"
       "entry { border-radius: 10px; }\n",
@@ -279,8 +407,8 @@ void AmeliaThemeSync::SyncNow() {
       ToHexRgb(primary_container).c_str(),
       ToHexRgb(on_primary_container).c_str(),
       ToHexRgb(app_base_shaded).c_str(), ToHexRgb(on_surface_variant).c_str(),
-      ToHexRgb(app_base_shaded).c_str(), ToHexRgb(header).c_str(),
-      ToHexRgb(on_surface).c_str());
+      ToHexRgb(app_base_shaded).c_str(), css_font.c_str(),
+      ToHexRgb(header).c_str(), ToHexRgb(on_surface).c_str());
 
   WriteAtomicFile(theme_dir.Append("gtk-3.0").Append("gtk.css"), gtk3_css);
 
@@ -317,7 +445,9 @@ void AmeliaThemeSync::SyncNow() {
   RunIsolatedGSettings({"gsettings", "set", "org.gnome.desktop.interface",
                         "icon-theme", icon_theme});
   RunIsolatedGSettings({"gsettings", "set", "org.gnome.desktop.interface",
-                        "font-name", "Roboto 10"});
+                        "font-name", ui_font + " 10"});
+  RunIsolatedGSettings({"gsettings", "set", "org.gnome.desktop.interface",
+                        "document-font-name", ui_font + " 11"});
 }
 
 }  // namespace ash::amelia

@@ -22,8 +22,13 @@
 #include "ash/amelia_shell/amelia_context_factory.h"
 #include "ash/amelia_shell/amelia_desktop_entry.h"
 #include "ash/amelia_shell/amelia_power_client.h"
+#include "ash/amelia_shell/amelia_file_picker.h"
+#include "ash/amelia_shell/amelia_personalization_store.h"
+#include "ash/amelia_shell/amelia_personalization_window.h"
+#include "ash/amelia_shell/amelia_settings_window.h"
 #include "ash/amelia_shell/amelia_shelf_controller.h"
 #include "ash/amelia_shell/amelia_shell_delegate.h"
+#include "ash/amelia_shell/amelia_shell_ipc.h"
 #include "ash/amelia_shell/amelia_theme_sync.h"
 #include "ash/amelia_shell/amelia_wallpaper_manager.h"
 #include "ash/app_list/app_list_controller_impl.h"
@@ -38,12 +43,14 @@
 #include "ash/public/cpp/session/session_controller.h"
 #include "ash/public/cpp/session/session_controller_client.h"
 #include "ash/public/cpp/session/session_types.h"
+#include "ash/public/cpp/shelf_prefs.h"
 #include "ash/public/cpp/system_tray_client.h"
 #include "ash/public/cpp/wallpaper/wallpaper_controller.h"
 #include "ash/public/cpp/wallpaper/wallpaper_controller_client.h"
 #include "ash/session/session_controller_impl.h"
 #include "ash/shell.h"
 #include "ash/shell_init_params.h"
+#include "ash/style/typography.h"
 #include "ash/system/model/system_tray_model.h"
 #include "ash/wallpaper/wallpaper_controller_impl.h"
 #include "base/at_exit.h"
@@ -730,97 +737,87 @@ class AmeliaSystemTrayClient final : public ash::SystemTrayClient {
     wallpaper_manager_ = manager;
   }
 
-  void ShowSettings(int64_t display_id) override {
-    LaunchFirstAvailable({
-        {"gnome-control-center"},
-        {"xfce4-settings-manager"},
-        {"pavucontrol"},
-    });
+  void SetOpenSettingsCallback(
+      base::RepeatingCallback<void(const std::string&)> callback) {
+    open_settings_callback_ = std::move(callback);
   }
-  void ShowAccountSettings() override { ShowSettings(0); }
-  void ShowBluetoothSettings() override {
-    LaunchFirstAvailable({
-        {"blueman-manager"},
-        {"gnome-control-center", "bluetooth"},
-        {"ptyxis", "--", "bluetoothctl"},
-        {"foot", "-e", "bluetoothctl"},
-    });
+
+  void OpenNativeSection(const std::string& section) {
+    if (open_settings_callback_) {
+      open_settings_callback_.Run(section);
+    }
   }
+
+  void ShowSettings(int64_t display_id) override { OpenNativeSection(""); }
+  void ShowAccountSettings() override { OpenNativeSection("privacy"); }
+  void ShowBluetoothSettings() override { OpenNativeSection("bluetooth"); }
   void ShowBluetoothSettings(const std::string& device_id) override {
-    ShowBluetoothSettings();
+    OpenNativeSection("bluetooth");
   }
   void ShowBluetoothPairingDialog(
       std::optional<std::string_view> device_address) override {
-    ShowBluetoothSettings();
+    OpenNativeSection("bluetooth");
   }
-  void ShowDateSettings() override {
-    LaunchFirstAvailable({
-        {"gnome-control-center", "datetime"},
-        {"xfce4-settings-manager"},
-    });
-  }
-  void ShowSetTimeDialog() override { ShowDateSettings(); }
-  void ShowDisplaySettings() override {
-    LaunchFirstAvailable({
-        {"gnome-control-center", "display"},
-        {"xfce4-display-settings"},
-        {"xfce4-settings-manager"},
-    });
-  }
+  void ShowDateSettings() override { OpenNativeSection("system"); }
+  void ShowSetTimeDialog() override { OpenNativeSection("system"); }
+  void ShowDisplaySettings() override { OpenNativeSection("device"); }
   void ShowDarkModeSettings() override {
     if (wallpaper_manager_) {
       wallpaper_manager_->OpenWallpaperPicker();
+    } else {
+      OpenNativeSection("personalization");
     }
   }
-  void ShowStorageSettings() override { ShowSettings(0); }
-  void ShowPowerSettings() override {
-    LaunchFirstAvailable({
-        {"gnome-control-center", "power"},
-        {"xfce4-power-manager-settings"},
-        {"xfce4-settings-manager"},
-    });
+  void ShowStorageSettings() override { OpenNativeSection("system"); }
+  void ShowPowerSettings() override { OpenNativeSection("device"); }
+  void ShowPrivacyAndSecuritySettings() override {
+    OpenNativeSection("privacy");
   }
-  void ShowPrivacyAndSecuritySettings() override {}
-  void ShowPrivacyHubSettings() override {}
+  void ShowPrivacyHubSettings() override { OpenNativeSection("privacy"); }
   void ShowSpeakOnMuteDetectionSettings() override {}
-  void ShowSmartPrivacySettings() override {}
+  void ShowSmartPrivacySettings() override { OpenNativeSection("privacy"); }
   void ShowChromeSlow() override {}
-  void ShowIMESettings() override {}
-  void ShowConnectedDevicesSettings() override {}
-  void ShowTetherNetworkSettings() override {}
-  void ShowWifiSyncSettings() override {}
-  void ShowAboutChromeOS() override {}
-  void ShowAboutChromeOSDetails() override {}
-  void ShowAccessibilityHelp() override {}
-  void ShowAccessibilitySettings() override {}
-  void ShowColorCorrectionSettings() override {}
+  void ShowIMESettings() override { OpenNativeSection("system"); }
+  void ShowConnectedDevicesSettings() override {
+    OpenNativeSection("bluetooth");
+  }
+  void ShowTetherNetworkSettings() override { OpenNativeSection("network"); }
+  void ShowWifiSyncSettings() override { OpenNativeSection("network"); }
+  void ShowAboutChromeOS() override { OpenNativeSection("about"); }
+  void ShowAboutChromeOSDetails() override { OpenNativeSection("about"); }
+  void ShowAccessibilityHelp() override { OpenNativeSection("accessibility"); }
+  void ShowAccessibilitySettings() override {
+    OpenNativeSection("accessibility");
+  }
+  void ShowColorCorrectionSettings() override {
+    OpenNativeSection("accessibility");
+  }
   void ShowGestureEducationHelp() override {}
   void ShowPaletteHelp() override {}
-  void ShowPaletteSettings() override {}
-  void ShowEnterpriseInfo() override {}
+  void ShowPaletteSettings() override { OpenNativeSection("personalization"); }
+  void ShowEnterpriseInfo() override { OpenNativeSection("about"); }
   void ShowNetworkConfigure(const std::string& network_id) override {
-    ShowNetworkSettings(network_id);
+    OpenNativeSection("network");
   }
   void ShowNetworkCreate(const std::string& type) override {
-    ShowNetworkSettings(std::string());
+    OpenNativeSection("network");
   }
   void ShowSettingsCellularSetup(bool show_psim_flow) override {}
-  void ShowMobileDataSubpage() override {}
+  void ShowMobileDataSubpage() override { OpenNativeSection("network"); }
   void ShowSettingsSimUnlock() override {}
   void ShowApnSubpage(const std::string& network_id) override {}
-  void ShowThirdPartyVpnCreate(const std::string& extension_id) override {}
-  void ShowArcVpnCreate(const std::string& app_id) override {}
-  void ShowNetworkSettings(const std::string& network_id) override {
-    LaunchFirstAvailable({
-        {"nm-connection-editor"},
-        {"gnome-control-center", "network"},
-        {"ptyxis", "--", "nmtui"},
-        {"foot", "-e", "nmtui"},
-    });
+  void ShowThirdPartyVpnCreate(const std::string& extension_id) override {
+    OpenNativeSection("network");
   }
-  void ShowHotspotSubpage() override {}
+  void ShowArcVpnCreate(const std::string& app_id) override {
+    OpenNativeSection("network");
+  }
+  void ShowNetworkSettings(const std::string& network_id) override {
+    OpenNativeSection("network");
+  }
+  void ShowHotspotSubpage() override { OpenNativeSection("network"); }
   void ShowMultiDeviceSetup() override {}
-  void ShowFirmwareUpdate() override {}
+  void ShowFirmwareUpdate() override { OpenNativeSection("about"); }
   void SetLocaleAndExit(const std::string& locale_iso_code) override {}
   void ShowAccessCodeCastingDialog(
       AccessCodeCastDialogOpenLocation open_location) override {}
@@ -831,28 +828,28 @@ class AmeliaSystemTrayClient final : public ash::SystemTrayClient {
     opened_pwa = false;
   }
   void ShowVideoConference(const GURL& video_conference_url) override {}
-  void ShowChannelInfoAdditionalDetails() override {}
-  void ShowChannelInfoGiveFeedback() override {}
-  void ShowAudioSettings() override {
-    LaunchFirstAvailable({
-        {"pavucontrol"},
-        {"gnome-control-center", "sound"},
-    });
+  void ShowChannelInfoAdditionalDetails() override {
+    OpenNativeSection("about");
   }
-  void ShowEolInfoPage() override {}
+  void ShowChannelInfoGiveFeedback() override {}
+  void ShowAudioSettings() override { OpenNativeSection("device"); }
+  void ShowEolInfoPage() override { OpenNativeSection("about"); }
   bool IsUserFeedbackEnabled() override { return false; }
-  void ShowGraphicsTabletSettings() override {}
-  void ShowMouseSettings() override { ShowSettings(0); }
-  void ShowTouchpadSettings() override { ShowSettings(0); }
-  void ShowRemapKeysSubpage(int device_id) override {}
+  void ShowGraphicsTabletSettings() override { OpenNativeSection("device"); }
+  void ShowMouseSettings() override { OpenNativeSection("device"); }
+  void ShowTouchpadSettings() override { OpenNativeSection("device"); }
+  void ShowRemapKeysSubpage(int device_id) override {
+    OpenNativeSection("device");
+  }
   void ShowYouTubeMusicPremiumPage() override {}
   void ShowChromebookPerksYouTubePage() override {}
-  void ShowKeyboardSettings() override { ShowSettings(0); }
-  void ShowPointingStickSettings() override {}
+  void ShowKeyboardSettings() override { OpenNativeSection("device"); }
+  void ShowPointingStickSettings() override { OpenNativeSection("device"); }
   void ShowNearbyShareSettings() override {}
 
  private:
   raw_ptr<ash::amelia::AmeliaWallpaperManager> wallpaper_manager_ = nullptr;
+  base::RepeatingCallback<void(const std::string&)> open_settings_callback_;
 };
 
 class AmeliaSessionControllerClient final
@@ -1095,8 +1092,9 @@ int main(int argc, char** argv) {
   auto signin_prefs = CreateInMemoryPrefService(std::move(signin_registry));
 
   auto user_registry = base::MakeRefCounted<PrefRegistrySimple>();
-  ash::RegisterUserProfilePrefs(user_registry.get(), "US", /*for_test=*/true);
+  ash::RegisterUserProfilePrefs(user_registry.get(), "US", true);
   auto user_prefs = CreateInMemoryPrefService(std::move(user_registry));
+  ash::SetShowDeskButtonInShelfPref(user_prefs.get(), true);
 
   base::RunLoop run_loop;
   ui::OzonePlatform::GetInstance()->PostCreateMainMessageLoop(
@@ -1156,6 +1154,9 @@ int main(int argc, char** argv) {
       ash::system::StatisticsProvider::LoadingState::kFinished);
   audio::GlobalSoundsManager::Create(base::DoNothing());
   ash::LoginState::Initialize();
+  ash::TypographyProvider::SetUiFontFamily(
+      ash::amelia::GetAmeliaStringSetting("ash.personalization.ui_font",
+                                          "Roboto"));
 
   ash::ShellInitParams init_params;
   init_params.delegate = std::make_unique<ash::amelia::AmeliaShellDelegate>();
@@ -1214,12 +1215,81 @@ int main(int argc, char** argv) {
   wallpaper_manager->Initialize(shell->wallpaper_controller(), account_id,
                                 user_data_dir);
   theme_sync->Initialize();
+  ash::amelia::ApplyLauncherLogoFromSettings();
+
+  ash::amelia::PersonalizationCallbacks pers_callbacks;
+  pers_callbacks.account_id = account_id;
+  pers_callbacks.on_wallpaper_changed = base::BindRepeating(
+      &ash::amelia::AmeliaWallpaperManager::ReloadFromConfig,
+      base::Unretained(wallpaper_manager.get()));
+  pers_callbacks.on_icons_changed = base::BindRepeating(
+      [](ash::amelia::AmeliaAppListClient* app_list,
+         ash::amelia::AmeliaShelfController* shelf) {
+        if (app_list) {
+          app_list->ReloadAppsAndIcons();
+        }
+        if (shelf) {
+          shelf->RefreshIcons();
+        }
+      },
+      base::Unretained(app_list_client.get()),
+      base::Unretained(shelf_controller.get()));
+  pers_callbacks.on_theme_or_font_changed = base::BindRepeating(
+      &ash::amelia::AmeliaThemeSync::ForceSync,
+      base::Unretained(theme_sync.get()));
+
+  wallpaper_manager->SetOpenPickerCallback(base::BindRepeating(
+      &ash::amelia::ShowAmeliaPersonalizationWindow, pers_callbacks));
+  tray_client->SetOpenSettingsCallback(base::BindRepeating(
+      [](ash::amelia::PersonalizationCallbacks cb, const std::string& section) {
+        ash::amelia::ShowAmeliaSettingsWindow(cb, section);
+      },
+      pers_callbacks));
+  app_list_client->SetNativeAppLauncher(base::BindRepeating(
+      [](ash::amelia::PersonalizationCallbacks cb, const std::string& id,
+         const std::string& arg) {
+        if (id == "amelia-settings.desktop") {
+          ash::amelia::ShowAmeliaSettingsWindow(cb, arg);
+          return true;
+        }
+        if (id == "amelia-wallpaper.desktop") {
+          ash::amelia::ShowAmeliaPersonalizationWindow(cb);
+          return true;
+        }
+        if (id == "amelia-store.desktop") {
+          ash::amelia::ShowAmeliaStoreWindow(arg);
+          return true;
+        }
+        return false;
+      },
+      pers_callbacks));
+
+  ash::amelia::AmeliaShellIpc shell_ipc;
+  shell_ipc.Start(base::BindRepeating(
+      [](ash::amelia::PersonalizationCallbacks cb, const std::string& cmd) {
+        if (cmd == "open:wallpaper") {
+          ash::amelia::ShowAmeliaPersonalizationWindow(cb);
+        } else if (cmd == "open:settings") {
+          ash::amelia::ShowAmeliaSettingsWindow(cb);
+        } else if (cmd.starts_with("open:settings:")) {
+          ash::amelia::ShowAmeliaSettingsWindow(cb, cmd.substr(14));
+        } else if (cmd == "open:store") {
+          ash::amelia::ShowAmeliaStoreWindow();
+        } else if (cmd.starts_with("open:store:")) {
+          ash::amelia::ShowAmeliaStoreWindow(cmd.substr(11));
+        }
+      },
+      pers_callbacks));
 
   if (aura::Window* root = ash::Shell::GetPrimaryRootWindow()) {
     root->Show();
     if (aura::WindowTreeHost* host = root->GetHost()) {
       host->Show();
     }
+  }
+  if (auto* cursor_manager = shell->cursor_manager()) {
+    cursor_manager->SetCursor(ui::mojom::CursorType::kPointer);
+    cursor_manager->ShowCursor();
   }
 
   // Pick a non-conflicting Wayland socket when running nested under another
@@ -1272,6 +1342,7 @@ int main(int argc, char** argv) {
   run_loop.Run();
 
   sig_watcher.reset();
+  shell_ipc.Stop();
   g_signal_pipe_write_fd = -1;
   if (sig_pipe[0] >= 0) {
     close(sig_pipe[0]);

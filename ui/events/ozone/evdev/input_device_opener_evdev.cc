@@ -38,6 +38,7 @@
 #endif
 
 #if defined(USE_LIBSEAT)
+#include "base/no_destructor.h"
 extern "C" {
 #include <libseat.h>
 }
@@ -47,6 +48,16 @@ namespace ui {
 
 #if defined(USE_LIBSEAT)
 struct libseat* InputDeviceOpenerEvdev::libseat_seat_ = nullptr;
+
+base::Lock& InputDeviceOpenerEvdev::GetLibseatLock() {
+  static base::NoDestructor<base::Lock> lock;
+  return *lock;
+}
+
+void InputDeviceOpenerEvdev::SetLibseatSeat(struct libseat* seat) {
+  base::AutoLock auto_lock(GetLibseatLock());
+  libseat_seat_ = seat;
+}
 #endif
 
 namespace {
@@ -124,10 +135,16 @@ std::unique_ptr<EventConverterEvdev> InputDeviceOpenerEvdev::OpenInputDevice(
   TRACE_EVENT1("evdev", "OpenInputDevice", "path", path.value());
 
 #if defined(USE_LIBSEAT)
-  if (libseat_seat_) {
+  {
     int raw_fd = -1;
-    int dev_id =
-        libseat_open_device(libseat_seat_, path.value().c_str(), &raw_fd);
+    int dev_id = -1;
+    {
+      base::AutoLock auto_lock(GetLibseatLock());
+      if (libseat_seat_) {
+        dev_id =
+            libseat_open_device(libseat_seat_, path.value().c_str(), &raw_fd);
+      }
+    }
     if (dev_id >= 0 && raw_fd >= 0) {
       base::ScopedFD scoped_fd(raw_fd);
       unsigned int clk = CLOCK_MONOTONIC;

@@ -32,6 +32,7 @@ class AmeliaThemeSync final : public ui::ColorProviderSourceObserver,
 
   void Initialize();
   void Shutdown();
+  void ForceSync();
 
   // ui::ColorProviderSourceObserver:
   void OnColorProviderChanged() override;

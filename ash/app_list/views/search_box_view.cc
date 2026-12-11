@@ -79,6 +79,7 @@
 #include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/rounded_corners_f.h"
 #include "ui/gfx/image/image.h"
+#include "ui/gfx/image/image_skia_operations.h"
 #include "ui/gfx/image/image_util.h"
 #include "ui/gfx/paint_vector_icon.h"
 #include "ui/menus/simple_menu_model.h"
@@ -500,6 +501,7 @@ SearchBoxView::SearchBoxView(SearchBoxViewDelegate* delegate,
   SearchBoxModel* const search_box_model =
       model_provider->search_model()->search_box();
   search_box_model_observer_.Observe(search_box_model);
+  logo_observation_.Observe(AmeliaLauncherLogoRegistry::Get());
 
   // NOTE: Set `kHelpBubbleContextKey` before `views::kElementIdentifierKey`
   // in case registration causes a help bubble to be created synchronously.
@@ -1177,16 +1179,24 @@ void SearchBoxView::SunfishButtonPressed() {
   CaptureModeController::Get()->StartSunfishSession();
 }
 
+void SearchBoxView::OnLauncherLogoChanged() {
+  if (GetColorProvider()) {
+    UpdateSearchIcon();
+  }
+}
+
 void SearchBoxView::UpdateSearchIcon() {
-  const bool search_engine_is_google =
-      AppListModelProvider::Get()->search_model()->search_engine_is_google();
-  const gfx::VectorIcon& google_icon = is_search_box_active()
-                                           ? vector_icons::kGoogleColorIcon
-                                           : kGoogleBlackIcon;
-  const gfx::VectorIcon& icon =
-      search_engine_is_google ? google_icon : kSearchEngineNotGoogleIcon;
+  const int icon_size = GetSearchBoxIconSize();
+  const gfx::ImageSkia& custom =
+      AmeliaLauncherLogoRegistry::Get()->GetCustomLogo();
+  if (!custom.isNull()) {
+    SetSearchIconImage(gfx::ImageSkiaOperations::CreateResizedImage(
+        custom, skia::ImageOperations::RESIZE_GOOD,
+        gfx::Size(icon_size, icon_size)));
+    return;
+  }
   SetSearchIconImage(gfx::CreateVectorIcon(
-      icon, GetSearchBoxIconSize(),
+      kAmeliaLogoIcon, icon_size,
       GetColorProvider()->GetColor(kColorAshButtonIconColor)));
 }
 

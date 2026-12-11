@@ -5,6 +5,8 @@
 #ifndef ASH_STYLE_TYPOGRAPHY_H_
 #define ASH_STYLE_TYPOGRAPHY_H_
 
+#include <string>
+
 #include "ash/ash_export.h"
 #include "ui/gfx/font_list.h"
 
@@ -70,8 +72,9 @@ enum class ASH_EXPORT TypographyToken {
 
 class ASH_EXPORT TypographyProvider {
  public:
-  // Returns the global `TypographyProvider` for Ash.
   static const TypographyProvider* Get();
+  static void SetUiFontFamily(const std::string& family);
+  static std::string GetUiFontFamily();
 
   TypographyProvider() = default;
   virtual ~TypographyProvider();

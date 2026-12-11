@@ -14,6 +14,7 @@
 #include "ash/app_list/model/app_list_model.h"
 #include "ash/app_list/quick_app_access_model.h"
 #include "ash/ash_element_identifiers.h"
+#include "ash/public/cpp/amelia_launcher_logo_registry.h"
 #include "ash/public/cpp/ash_typography.h"
 #include "ash/public/cpp/shelf_config.h"
 #include "ash/public/cpp/shelf_types.h"
@@ -34,6 +35,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/user_metrics.h"
 #include "base/metrics/user_metrics_action.h"
+#include "base/scoped_observation.h"
 #include "base/time/time.h"
 #include "chromeos/constants/chromeos_features.h"
 #include "chromeos/resources/grit/chromeos_strings.h"
@@ -50,6 +52,7 @@
 #include "ui/events/devices/device_data_manager.h"
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/geometry/transform_util.h"
+#include "ui/gfx/image/image_skia_operations.h"
 #include "ui/gfx/scoped_canvas.h"
 #include "ui/views/animation/animation_builder.h"
 #include "ui/views/animation/flood_fill_ink_drop_ripple.h"
@@ -123,7 +126,9 @@ constexpr base::TimeDelta kQuickAppFadeOutDuration = base::Milliseconds(100);
 
 }  // namespace
 
-class HomeButton::ButtonImageView : public views::View {
+class HomeButton::ButtonImageView
+    : public views::View,
+      public AmeliaLauncherLogoRegistry::Observer {
   METADATA_HEADER(ButtonImageView, views::View)
 
  public:
@@ -132,6 +137,7 @@ class HomeButton::ButtonImageView : public views::View {
     SetCanProcessEventsWithinSubtree(false);
     SetPaintToLayer();
     layer()->SetFillsBoundsOpaquely(false);
+    logo_observation_.Observe(AmeliaLauncherLogoRegistry::Get());
     UpdateBackground();
     UpdateIconImageModel();
   }
@@ -140,6 +146,11 @@ class HomeButton::ButtonImageView : public views::View {
   ButtonImageView& operator=(const ButtonImageView&) = delete;
 
   ~ButtonImageView() override = default;
+
+  void OnLauncherLogoChanged() override {
+    UpdateIconImageModel();
+    SchedulePaint();
+  }
 
   // views::View:
   void OnPaint(gfx::Canvas* canvas) override {
@@ -259,18 +270,22 @@ class HomeButton::ButtonImageView : public views::View {
   }
 
   void UpdateIconImageModel() {
-    if (Shell::Get()->keyboard_capability()->GetMetaKeyToDisplay() ==
-        ui::mojom::MetaKey::kLauncherRefresh) {
-      image_model_ =
-          ui::ImageModel::FromVectorIcon(kCampbellHeroIcon, GetIconColorId());
+    const gfx::ImageSkia& custom =
+        AmeliaLauncherLogoRegistry::Get()->GetCustomLogo();
+    if (!custom.isNull()) {
+      gfx::ImageSkia resized = gfx::ImageSkiaOperations::CreateResizedImage(
+          custom, skia::ImageOperations::RESIZE_GOOD, gfx::Size(20, 20));
+      image_model_ = ui::ImageModel::FromImageSkia(resized);
     } else {
-      image_model_ = std::nullopt;
-      image_ = gfx::ImageSkia();
-      return;
+      image_model_ =
+          ui::ImageModel::FromVectorIcon(kAmeliaLogoIcon, GetIconColorId(), 20);
     }
 
     if (image_model_ && GetColorProvider()) {
       image_ = image_model_->Rasterize(GetColorProvider());
+    } else if (!custom.isNull()) {
+      image_ = gfx::ImageSkiaOperations::CreateResizedImage(
+          custom, skia::ImageOperations::RESIZE_GOOD, gfx::Size(20, 20));
     } else {
       image_ = gfx::ImageSkia();
     }
@@ -282,6 +297,9 @@ class HomeButton::ButtonImageView : public views::View {
   std::optional<ui::ImageModel> image_model_;
 
   bool toggled_ = false;
+  base::ScopedObservation<AmeliaLauncherLogoRegistry,
+                          AmeliaLauncherLogoRegistry::Observer>
+      logo_observation_{this};
 };
 
 BEGIN_METADATA(HomeButton, ButtonImageView)

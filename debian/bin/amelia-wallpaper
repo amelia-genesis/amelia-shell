@@ -51,18 +51,12 @@ case "$cmd" in
     fi
     ;;
   picker)
-    if command -v amelia-wallpaper-picker >/dev/null 2>&1; then
-      exec amelia-wallpaper-picker
-    elif [[ -x /usr/bin/amelia-wallpaper-picker ]]; then
-      exec /usr/bin/amelia-wallpaper-picker
-    elif command -v zenity >/dev/null 2>&1; then
-      selected="$(zenity --file-selection --title='Choose Wallpaper' \
-        --file-filter='Images | *.png *.jpg *.jpeg *.webp *.bmp' 2>/dev/null || true)"
-      if [[ -n "$selected" ]]; then
-        exec "$0" set "$selected" fill
-      fi
+    if command -v amelia-shell-ctl >/dev/null 2>&1; then
+      exec amelia-shell-ctl open:wallpaper
+    elif [[ -x /usr/bin/amelia-shell-ctl ]]; then
+      exec /usr/bin/amelia-shell-ctl open:wallpaper
     else
-      echo "amelia-wallpaper: no wallpaper picker installed." >&2
+      echo "amelia-wallpaper: amelia-shell-ctl is not installed." >&2
       exit 1
     fi
     ;;

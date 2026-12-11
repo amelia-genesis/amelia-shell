@@ -41,9 +41,13 @@ class AmeliaAppListClient final : public ash::AppListClient,
   AmeliaAppListClient& operator=(const AmeliaAppListClient&) = delete;
   ~AmeliaAppListClient() override;
 
-  // Scans desktop applications and binds active models to |controller|.
+  using NativeAppLauncher =
+      base::RepeatingCallback<bool(const std::string&, const std::string&)>;
+
   void Initialize(ash::AppListControllerImpl* controller,
                   const base::FilePath& config_dir = base::FilePath());
+  void SetNativeAppLauncher(NativeAppLauncher launcher);
+  void ReloadAppsAndIcons();
   void LaunchById(const std::string& id);
   void OpenInStore(const std::string& store_app_id);
 
@@ -142,6 +146,7 @@ class AmeliaAppListClient final : public ash::AppListClient,
   base::OneShotTimer reload_timer_;
   syncer::StringOrdinal next_ordinal_;
   int next_folder_id_ = 1;
+  NativeAppLauncher native_app_launcher_;
   base::WeakPtrFactory<AmeliaAppListClient> weak_factory_{this};
 };
 

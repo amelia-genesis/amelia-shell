@@ -7,13 +7,8 @@ import("//build/config/ui.gni")
 
 assert(is_chromeos)
 
-executable("amelia_store_ui") {
-  output_name = "amelia-store-ui"
-
+source_set("amelia_store_views") {
   sources = [
-    "//ash/amelia_shell/amelia_context_factory.cc",
-    "//ash/amelia_shell/amelia_context_factory.h",
-    "main.cc",
     "store_client.cc",
     "store_client.h",
     "store_window.cc",
@@ -21,6 +16,31 @@ executable("amelia_store_ui") {
   ]
 
   deps = [
+    "//ash",
+    "//ash/resources/vector_icons",
+    "//ash/style",
+    "//base",
+    "//skia",
+    "//ui/base",
+    "//ui/chromeos/styles:cros_tokens_color_mappings",
+    "//ui/color",
+    "//ui/gfx",
+    "//ui/gfx/codec",
+    "//ui/views",
+  ]
+}
+
+executable("amelia_store_ui") {
+  output_name = "amelia-store-ui"
+
+  sources = [
+    "//ash/amelia_shell/amelia_context_factory.cc",
+    "//ash/amelia_shell/amelia_context_factory.h",
+    "main.cc",
+  ]
+
+  deps = [
+    ":amelia_store_views",
     "//ash",
     "//ash/constants",
     "//ash/resources/vector_icons",

@@ -35,9 +35,10 @@ override_dh_auto_install:
 	install -m 0755 $(OUT_DIR)/amelia-store-ui debian/amelia-shell/usr/lib/amelia-shell/amelia-store-ui
 	ln -s ../lib/amelia-shell/amelia-store-ui debian/amelia-shell/usr/bin/amelia-store-ui
 	install -m 0755 debian/bin/amelia-session debian/amelia-shell/usr/bin/amelia-session
+	install -m 0755 debian/bin/amelia-shell-ctl debian/amelia-shell/usr/bin/amelia-shell-ctl
 	install -m 0755 debian/bin/amelia-wallpaper debian/amelia-shell/usr/bin/amelia-wallpaper
-	install -m 0755 debian/bin/amelia-wallpaper-picker debian/amelia-shell/usr/bin/amelia-wallpaper-picker
 	install -m 0644 debian/amelia-wallpaper.desktop debian/amelia-shell/usr/share/applications/amelia-wallpaper.desktop
+	install -m 0644 debian/amelia-settings.desktop debian/amelia-shell/usr/share/applications/amelia-settings.desktop
 	install -m 0644 debian/icons/Amelia-Icons/index.theme debian/amelia-shell/usr/share/icons/Amelia-Icons/index.theme
 	install -m 0644 debian/icons/Amelia-Icons-Dark/index.theme debian/amelia-shell/usr/share/icons/Amelia-Icons-Dark/index.theme
 	cp -a debian/icons/Amelia-Icons/scalable debian/amelia-shell/usr/share/icons/Amelia-Icons/

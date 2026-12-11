@@ -116,14 +116,14 @@ void DeskButtonWidgetDelegateView::Layout(PassKey) {
   gfx::Point container_origin;
   if (desk_button_widget_->IsHorizontalShelf()) {
     container_origin = gfx::Point(
-        widget_size.width() - kDeskButtonWidgetInsetsHorizontal.right() -
-            container_size.width(),
+        base::i18n::IsRTL()
+            ? widget_size.width() - kDeskButtonWidgetInsetsHorizontal.right() -
+                  container_size.width()
+            : kDeskButtonWidgetInsetsHorizontal.left(),
         kDeskButtonWidgetInsetsHorizontal.top());
   } else {
     container_origin = gfx::Point(kDeskButtonWidgetInsetsVertical.left(),
-                                  widget_size.height() -
-                                      kDeskButtonWidgetInsetsVertical.bottom() -
-                                      container_size.height());
+                                  kDeskButtonWidgetInsetsVertical.top());
   }
 
   desk_button_container_->SetBoundsRect({container_origin, container_size});
@@ -181,28 +181,19 @@ void DeskButtonWidget::CalculateTargetBounds() {
   gfx::Point widget_origin;
   gfx::Size widget_size;
 
-  // The position of this widget is always dependant on the hotseat widget.
+  const gfx::Rect nav_bounds = shelf_->navigation_widget()->GetTargetBounds();
   const gfx::Rect hotseat_bounds = shelf_->hotseat_widget()->GetTargetBounds();
-  const gfx::Insets shelf_padding =
-      shelf_->hotseat_widget()
-          ->scrollable_shelf_view()
-          ->CalculateMirroredEdgePadding(/*use_target_bounds=*/true);
-  const int app_icon_end_padding = ShelfConfig::Get()->GetAppIconEndPadding();
   const int max_length = GetMaxLength(IsHorizontalShelf());
 
   if (IsHorizontalShelf()) {
     widget_size = gfx::Size(max_length, hotseat_bounds.height());
     widget_origin = gfx::Point(
-        base::i18n::IsRTL() ? hotseat_bounds.right() - shelf_padding.right() -
-                                  app_icon_end_padding
-                            : hotseat_bounds.x() + shelf_padding.left() +
-                                  app_icon_end_padding - widget_size.width(),
+        base::i18n::IsRTL() ? nav_bounds.x() - widget_size.width()
+                            : nav_bounds.right(),
         hotseat_bounds.y());
   } else {
     widget_size = gfx::Size(hotseat_bounds.width(), max_length);
-    widget_origin = gfx::Point(hotseat_bounds.x(),
-                               hotseat_bounds.y() + shelf_padding.top() +
-                                   app_icon_end_padding - widget_size.height());
+    widget_origin = gfx::Point(hotseat_bounds.x(), nav_bounds.bottom());
   }
 
   target_bounds_ = gfx::Rect(widget_origin, widget_size);

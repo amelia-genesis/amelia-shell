@@ -31,6 +31,7 @@ class AmeliaShelfController final : public ash::ShelfModel::ShelfItemFactory,
   void Initialize(AmeliaAppListClient* app_list_client,
                   const base::FilePath& config_dir);
   void Shutdown();
+  void RefreshIcons();
 
   // ash::ShelfModel::ShelfItemFactory:
   std::unique_ptr<ash::ShelfItem> CreateShelfItemForApp(

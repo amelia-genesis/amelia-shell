@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 
 #include "base/containers/span.h"
 #include "base/logging.h"
@@ -82,13 +83,40 @@ EventConverterEvdevImpl::EventConverterEvdevImpl(
   microphone_mute_key_metrics_ = std::make_unique<MicrophoneMuteKeyMetrics>(
       input_device_, devinfo.HasKeyboard());
 #endif
-  // Converts unsigned long to uint64_t.
   const auto key_bits = devinfo.GetKeyBits();
   key_bits_.resize(EVDEV_BITS_TO_INT64(KEY_CNT));
   for (int i = 0; i < KEY_CNT; i++) {
     if (EvdevBitIsSet(key_bits, i)) {
       EvdevSetUint64Bit(key_bits_, i);
     }
+  }
+#ifdef REL_WHEEL_HI_RES
+  has_rel_wheel_hi_res_ = devinfo.HasRelEvent(REL_WHEEL_HI_RES);
+#endif
+#ifdef REL_HWHEEL_HI_RES
+  has_rel_hwheel_hi_res_ = devinfo.HasRelEvent(REL_HWHEEL_HI_RES);
+#endif
+  if (has_touchpad_) {
+    touchpad_mt_ = devinfo.HasAbsEvent(ABS_MT_POSITION_X) &&
+                   devinfo.HasAbsEvent(ABS_MT_POSITION_Y);
+    input_absinfo abs_x = devinfo.GetAbsInfoByCode(
+        touchpad_mt_ ? ABS_MT_POSITION_X : ABS_X);
+    input_absinfo abs_y = devinfo.GetAbsInfoByCode(
+        touchpad_mt_ ? ABS_MT_POSITION_Y : ABS_Y);
+    if (abs_x.resolution > 0) {
+      touchpad_scale_x_ = 16.0f / static_cast<float>(abs_x.resolution);
+    } else if (abs_x.maximum > abs_x.minimum) {
+      touchpad_scale_x_ =
+          1600.0f / static_cast<float>(abs_x.maximum - abs_x.minimum);
+    }
+    if (abs_y.resolution > 0) {
+      touchpad_scale_y_ = 16.0f / static_cast<float>(abs_y.resolution);
+    } else if (abs_y.maximum > abs_y.minimum) {
+      touchpad_scale_y_ =
+          1000.0f / static_cast<float>(abs_y.maximum - abs_y.minimum);
+    }
+    touchpad_scale_x_ = std::clamp(touchpad_scale_x_, 0.12f, 2.5f);
+    touchpad_scale_y_ = std::clamp(touchpad_scale_y_, 0.12f, 2.5f);
   }
 }
 
@@ -191,6 +219,7 @@ void EventConverterEvdevImpl::SetBlockModifiers(bool block_modifiers) {
 void EventConverterEvdevImpl::OnDisabled() {
   ReleaseKeys();
   ReleaseMouseButtons();
+  ResetTouchpadState();
 }
 
 std::vector<uint64_t> EventConverterEvdevImpl::GetKeyboardKeyBits() const {
@@ -228,6 +257,9 @@ void EventConverterEvdevImpl::ProcessEvents(
       case EV_REL:
         ConvertMouseMoveEvent(input);
         break;
+      case EV_ABS:
+        ConvertAbsEvent(input);
+        break;
       case EV_SYN:
         if (input.code == SYN_DROPPED)
           OnLostSync();
@@ -251,8 +283,20 @@ void EventConverterEvdevImpl::ConvertKeyEvent(const input_event& input) {
   if (input.value == kKeyRepeatValue)
     return;
 
-  // Mouse processing.
+  if (has_touchpad_ && input.code == BTN_TOUCH) {
+    if (input.value == 0) {
+      touchpad_st_down_ = false;
+      touchpad_st_has_prev_ = false;
+    } else {
+      touchpad_st_down_ = true;
+    }
+    return;
+  }
+
   if (input.code >= BTN_MOUSE && input.code < BTN_JOYSTICK) {
+    if (has_touchpad_ && input.value != 0) {
+      touchpad_clicked_during_touch_ = true;
+    }
     DispatchMouseButton(input);
     return;
   }
@@ -267,12 +311,94 @@ void EventConverterEvdevImpl::ConvertMouseMoveEvent(const input_event& input) {
     return;
   switch (input.code) {
     case REL_X:
-      x_offset_ = input.value;
+      x_offset_ += input.value;
       break;
     case REL_Y:
-      y_offset_ = input.value;
+      y_offset_ += input.value;
+      break;
+    case REL_WHEEL:
+      if (!has_rel_wheel_hi_res_) {
+        wheel_y_ += input.value * 120;
+      }
+      break;
+    case REL_HWHEEL:
+      if (!has_rel_hwheel_hi_res_) {
+        wheel_x_ += input.value * 120;
+      }
+      break;
+#ifdef REL_WHEEL_HI_RES
+    case REL_WHEEL_HI_RES:
+      wheel_y_ += input.value;
+      break;
+#endif
+#ifdef REL_HWHEEL_HI_RES
+    case REL_HWHEEL_HI_RES:
+      wheel_x_ += input.value;
+      break;
+#endif
+  }
+}
+
+void EventConverterEvdevImpl::ConvertAbsEvent(const input_event& input) {
+  if (!has_touchpad_ || !cursor_) {
+    return;
+  }
+  if (touchpad_mt_) {
+    switch (input.code) {
+      case ABS_MT_SLOT:
+        if (input.value >= 0 &&
+            static_cast<size_t>(input.value) < kMaxTouchpadSlots) {
+          current_slot_ = static_cast<size_t>(input.value);
+        }
+        break;
+      case ABS_MT_TRACKING_ID: {
+        TouchpadSlot& slot = touchpad_slots_[current_slot_];
+        slot.tracking_id = input.value;
+        if (input.value < 0) {
+          slot.has_x = false;
+          slot.has_y = false;
+          slot.has_prev = false;
+        } else {
+          slot.has_prev = false;
+        }
+        break;
+      }
+      case ABS_MT_POSITION_X:
+        touchpad_slots_[current_slot_].x = input.value;
+        touchpad_slots_[current_slot_].has_x = true;
+        break;
+      case ABS_MT_POSITION_Y:
+        touchpad_slots_[current_slot_].y = input.value;
+        touchpad_slots_[current_slot_].has_y = true;
+        break;
+    }
+    return;
+  }
+  switch (input.code) {
+    case ABS_X:
+      touchpad_st_x_ = input.value;
+      break;
+    case ABS_Y:
+      touchpad_st_y_ = input.value;
       break;
   }
+}
+
+void EventConverterEvdevImpl::ResetTouchpadState() {
+  for (auto& slot : touchpad_slots_) {
+    slot = TouchpadSlot{};
+  }
+  current_slot_ = 0;
+  touchpad_st_down_ = false;
+  touchpad_st_has_prev_ = false;
+  touchpad_accum_x_ = 0.0f;
+  touchpad_accum_y_ = 0.0f;
+  touchpad_scroll_x_ = 0.0f;
+  touchpad_scroll_y_ = 0.0f;
+  touchpad_peak_fingers_ = 0;
+  touchpad_tap_travel_ = 0.0f;
+  touchpad_tap_start_ = base::TimeTicks();
+  touchpad_clicked_during_touch_ = false;
 }
 
 void EventConverterEvdevImpl::OnKeyChange(unsigned int key,
@@ -364,6 +490,7 @@ void EventConverterEvdevImpl::OnLostSync() {
   // TODO(spang): Use EVIOCGKEY to avoid releasing keys that are still held.
   ReleaseKeys();
   ReleaseMouseButtons();
+  ResetTouchpadState();
 }
 
 void EventConverterEvdevImpl::DispatchMouseButton(const input_event& input) {
@@ -394,18 +521,129 @@ void EventConverterEvdevImpl::SetReceivedValidInputCallback(
 }
 
 void EventConverterEvdevImpl::FlushEvents(const input_event& input) {
-  if (!cursor_ || (x_offset_ == 0 && y_offset_ == 0))
+  if (!cursor_)
     return;
 
-  cursor_->MoveCursor(gfx::Vector2dF(x_offset_, y_offset_));
+  const base::TimeTicks timestamp = TimeTicksFromInputEvent(input);
 
-  dispatcher_->DispatchMouseMoveEvent(MouseMoveEventParams(
-      input_device_.id, EF_NONE, cursor_->GetLocation(),
-      nullptr /* ordinal_delta*/, PointerDetails(EventPointerType::kMouse),
-      TimeTicksFromInputEvent(input)));
+  if (has_touchpad_) {
+    int active_fingers = 0;
+    float sum_dx = 0.0f;
+    float sum_dy = 0.0f;
+    int moving_fingers = 0;
+    if (touchpad_mt_) {
+      for (auto& slot : touchpad_slots_) {
+        if (slot.tracking_id < 0) {
+          continue;
+        }
+        ++active_fingers;
+        if (slot.has_x && slot.has_y) {
+          if (slot.has_prev) {
+            sum_dx += static_cast<float>(slot.x - slot.prev_x) * touchpad_scale_x_;
+            sum_dy += static_cast<float>(slot.y - slot.prev_y) * touchpad_scale_y_;
+            ++moving_fingers;
+          }
+          slot.prev_x = slot.x;
+          slot.prev_y = slot.y;
+          slot.has_prev = true;
+        }
+      }
+    } else if (touchpad_st_down_) {
+      active_fingers = 1;
+      if (touchpad_st_has_prev_) {
+        sum_dx =
+            static_cast<float>(touchpad_st_x_ - touchpad_st_prev_x_) *
+            touchpad_scale_x_;
+        sum_dy =
+            static_cast<float>(touchpad_st_y_ - touchpad_st_prev_y_) *
+            touchpad_scale_y_;
+        moving_fingers = 1;
+      }
+      touchpad_st_prev_x_ = touchpad_st_x_;
+      touchpad_st_prev_y_ = touchpad_st_y_;
+      touchpad_st_has_prev_ = true;
+    }
 
-  x_offset_ = 0;
-  y_offset_ = 0;
+    if (active_fingers > 0) {
+      if (touchpad_peak_fingers_ == 0) {
+        touchpad_tap_start_ = timestamp;
+        touchpad_tap_travel_ = 0.0f;
+        touchpad_clicked_during_touch_ = false;
+      }
+      if (active_fingers > touchpad_peak_fingers_) {
+        touchpad_peak_fingers_ = active_fingers;
+      }
+      if (moving_fingers > 0) {
+        const float dx = sum_dx / static_cast<float>(moving_fingers);
+        const float dy = sum_dy / static_cast<float>(moving_fingers);
+        touchpad_tap_travel_ += std::hypot(dx, dy);
+        if (active_fingers == 1) {
+          touchpad_accum_x_ += dx;
+          touchpad_accum_y_ += dy;
+          const int ix = static_cast<int>(std::trunc(touchpad_accum_x_));
+          const int iy = static_cast<int>(std::trunc(touchpad_accum_y_));
+          if (ix != 0 || iy != 0) {
+            touchpad_accum_x_ -= static_cast<float>(ix);
+            touchpad_accum_y_ -= static_cast<float>(iy);
+            x_offset_ += ix;
+            y_offset_ += iy;
+          }
+        } else if (active_fingers == 2) {
+          touchpad_scroll_x_ += dx * 3.0f;
+          touchpad_scroll_y_ += dy * 3.0f;
+          const int sx = static_cast<int>(std::trunc(touchpad_scroll_x_));
+          const int sy = static_cast<int>(std::trunc(touchpad_scroll_y_));
+          if (sx != 0 || sy != 0) {
+            touchpad_scroll_x_ -= static_cast<float>(sx);
+            touchpad_scroll_y_ -= static_cast<float>(sy);
+            wheel_x_ += sx;
+            wheel_y_ += sy;
+          }
+        }
+      }
+    } else if (touchpad_peak_fingers_ > 0) {
+      const base::TimeDelta elapsed = timestamp - touchpad_tap_start_;
+      if (!touchpad_clicked_during_touch_ && touchpad_tap_travel_ < 14.0f &&
+          elapsed <= base::Milliseconds(220)) {
+        const int btn = touchpad_peak_fingers_ >= 2 ? BTN_RIGHT : BTN_LEFT;
+        OnButtonChange(btn, true, timestamp);
+        OnButtonChange(btn, false, timestamp);
+      }
+      touchpad_peak_fingers_ = 0;
+      touchpad_tap_travel_ = 0.0f;
+      touchpad_accum_x_ = 0.0f;
+      touchpad_accum_y_ = 0.0f;
+      touchpad_scroll_x_ = 0.0f;
+      touchpad_scroll_y_ = 0.0f;
+      touchpad_clicked_during_touch_ = false;
+    }
+  }
+
+  if (x_offset_ != 0 || y_offset_ != 0) {
+    cursor_->MoveCursor(gfx::Vector2dF(x_offset_, y_offset_));
+    dispatcher_->DispatchMouseMoveEvent(MouseMoveEventParams(
+        input_device_.id, EF_NONE, cursor_->GetLocation(), nullptr,
+        PointerDetails(EventPointerType::kMouse), timestamp));
+    x_offset_ = 0;
+    y_offset_ = 0;
+  }
+
+  if (wheel_x_ != 0 || wheel_y_ != 0) {
+    auto scale_delta = [](int ticks_120) {
+      if (ticks_120 == 0) {
+        return 0;
+      }
+      int px = (ticks_120 * 53) / 120;
+      return px != 0 ? px : (ticks_120 > 0 ? 1 : -1);
+    };
+    const gfx::Vector2d delta(scale_delta(wheel_x_), scale_delta(wheel_y_));
+    const gfx::Vector2d tick_120ths(wheel_x_, wheel_y_);
+    dispatcher_->DispatchMouseWheelEvent(MouseWheelEventParams(
+        input_device_.id, cursor_->GetLocation(), delta, tick_120ths,
+        timestamp));
+    wheel_x_ = 0;
+    wheel_y_ = 0;
+  }
 }
 
 std::ostream& EventConverterEvdevImpl::DescribeForLog(std::ostream& os) const {

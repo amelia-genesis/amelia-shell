@@ -136,6 +136,20 @@ AmeliaStoreView::AmeliaStoreView(std::string initial_app_id)
 
 AmeliaStoreView::~AmeliaStoreView() = default;
 
+void AmeliaStoreView::OpenAppById(const std::string& app_id) {
+  if (app_id.empty()) {
+    return;
+  }
+  initial_app_id_ = app_id;
+  for (const StoreAppEntry& app : apps_) {
+    if (app.id == app_id) {
+      ShowDetail(app);
+      return;
+    }
+  }
+  ReloadCatalog(false);
+}
+
 views::Widget* AmeliaStoreView::GetWidget() {
   return views::View::GetWidget();
 }

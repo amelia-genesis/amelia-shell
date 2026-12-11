@@ -8,9 +8,11 @@
 #include <GLES2/gl2extchromium.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -30,6 +32,7 @@
 #include "base/notimplemented.h"
 #include "base/observer_list.h"
 #include "base/synchronization/lock.h"
+#include "base/task/bind_post_task.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/threading/simple_thread.h"
 #include "base/time/time.h"
@@ -855,6 +858,10 @@ class AmeliaContextFactory::RootFrameSink final
     gfx::Size pixel_size = frame.size_in_pixels();
     float scale = frame.device_scale_factor();
 
+    auto returned =
+        viz::TransferableResource::ReturnResources(frame.resource_list);
+    uint32_t token = frame.metadata.frame_token;
+
     if (surface_canvas_ && !pixel_size.IsEmpty()) {
       if (pixel_size != last_size_ || scale != last_scale_) {
         surface_canvas_->ResizeCanvas(pixel_size, scale);
@@ -867,12 +874,11 @@ class AmeliaContextFactory::RootFrameSink final
       }
     } else if (presenter_ && !pixel_size.IsEmpty() &&
                owner_->shared_image_interface()) {
-      PresentViaNativePixmap(frame, pixel_size, scale);
+      if (PresentViaNativePixmap(frame, pixel_size, scale, &returned, token)) {
+        return;
+      }
     }
 
-    auto returned =
-        viz::TransferableResource::ReturnResources(frame.resource_list);
-    uint32_t token = frame.metadata.frame_token;
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE,
         base::BindOnce(&RootFrameSink::CompleteFrame,
@@ -890,44 +896,84 @@ class AmeliaContextFactory::RootFrameSink final
   }
 
  private:
-  void PresentViaNativePixmap(viz::CompositorFrame& frame,
+  struct PendingPresentAck {
+    std::vector<viz::ReturnedResource> returned;
+    uint32_t frame_token = 0;
+    bool completed = false;
+  };
+
+  bool PresentViaNativePixmap(viz::CompositorFrame& frame,
                               const gfx::Size& pixel_size,
-                              float scale) {
-    if (pixel_size != last_size_ || !scanout_si_) {
+                              float scale,
+                              std::vector<viz::ReturnedResource>* returned,
+                              uint32_t frame_token) {
+    if (pixel_size != last_size_ || scale != last_scale_) {
       presenter_->Resize(pixel_size, scale, gfx::ColorSpace::CreateSRGB(),
-                         /*has_alpha=*/true);
-      gpu::SharedImageUsageSet usage = gpu::SHARED_IMAGE_USAGE_SCANOUT |
-                                      gpu::SHARED_IMAGE_USAGE_CPU_WRITE_ONLY |
-                                      gpu::SHARED_IMAGE_USAGE_DISPLAY_READ;
-      scanout_si_ = owner_->shared_image_interface()->CreateSharedImage(
-          {viz::SinglePlaneFormat::kBGRA_8888, pixel_size,
-           gfx::ColorSpace::CreateSRGB(), usage, "AmeliaDrmScanout"},
-          widget_, gfx::BufferUsage::SCANOUT_CPU_READ_WRITE, std::nullopt);
+                         true);
+      scanout_buffers_[0].reset();
+      scanout_buffers_[1].reset();
+      scanout_index_ = 0;
       last_size_ = pixel_size;
       last_scale_ = scale;
     }
-    if (!scanout_si_) {
-      return;
+    scoped_refptr<gpu::ClientSharedImage>& target_si =
+        scanout_buffers_[scanout_index_];
+    if (!target_si) {
+      gpu::SharedImageUsageSet usage = gpu::SHARED_IMAGE_USAGE_SCANOUT |
+                                       gpu::SHARED_IMAGE_USAGE_CPU_WRITE_ONLY |
+                                       gpu::SHARED_IMAGE_USAGE_DISPLAY_READ;
+      target_si = owner_->shared_image_interface()->CreateSharedImage(
+          {viz::SinglePlaneFormat::kBGRA_8888, pixel_size,
+           gfx::ColorSpace::CreateSRGB(), usage, "AmeliaDrmScanout"},
+          widget_, gfx::BufferUsage::SCANOUT_CPU_READ_WRITE, std::nullopt);
+      owner_->FlushGpuWork();
     }
-    if (auto mapping = scanout_si_->Map()) {
+    if (!target_si) {
+      return false;
+    }
+    if (auto mapping = target_si->Map()) {
       SkPixmap pm = mapping->GetSkPixmapForPlane(0);
       if (sk_sp<SkSurface> surface = SkSurfaces::WrapPixels(pm)) {
         owner_->RenderFrameToCanvas(frame, surface->getCanvas());
       }
     }
-    if (auto pixmap = owner_->shared_image_manager()->GetNativePixmap(
-            scanout_si_->mailbox())) {
-      gfx::OverlayPlaneData plane(
-          /*z_order=*/0, gfx::OVERLAY_TRANSFORM_NONE,
-          gfx::RectF(gfx::SizeF(pixel_size)), gfx::RectF(1.f, 1.f),
-          /*enable_blend=*/false, gfx::Rect(pixel_size), 1.0f,
-          gfx::OverlayPriorityHint::kNone, gfx::RRectF(),
-          gfx::ColorSpace::CreateSRGB(), std::nullopt);
-      presenter_->ScheduleOverlayPlane(std::move(pixmap),
-                                       gfx::GpuFenceHandle(), plane);
-      presenter_->Present(base::DoNothing(), base::DoNothing(),
-                          gfx::FrameData());
+    scoped_refptr<gfx::NativePixmap> pixmap =
+        owner_->shared_image_manager()->GetNativePixmap(target_si->mailbox());
+    if (!pixmap) {
+      return false;
     }
+    scanout_index_ = (scanout_index_ + 1) % scanout_buffers_.size();
+    gfx::OverlayPlaneData plane(
+        0, gfx::OVERLAY_TRANSFORM_NONE, gfx::RectF(gfx::SizeF(pixel_size)),
+        gfx::RectF(1.f, 1.f), false, gfx::Rect(pixel_size), 1.0f,
+        gfx::OverlayPriorityHint::kNone, gfx::RRectF(),
+        gfx::ColorSpace::CreateSRGB(), std::nullopt);
+    presenter_->ScheduleOverlayPlane(std::move(pixmap), gfx::GpuFenceHandle(),
+                                     plane);
+    auto ack = std::make_shared<PendingPresentAck>();
+    ack->returned = std::move(*returned);
+    ack->frame_token = frame_token;
+    auto finish_once = base::BindRepeating(
+        [](base::WeakPtr<RootFrameSink> self,
+           std::shared_ptr<PendingPresentAck> state) {
+          if (!self || state->completed) {
+            return;
+          }
+          state->completed = true;
+          self->CompleteFrame(std::move(state->returned), state->frame_token);
+        },
+        weak_factory_.GetWeakPtr(), ack);
+    presenter_->Present(
+        base::DoNothing(),
+        base::BindPostTaskToCurrentDefault(base::BindOnce(
+            [](base::RepeatingClosure done, const gfx::PresentationFeedback&) {
+              done.Run();
+            },
+            finish_once)),
+        gfx::FrameData());
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE, finish_once, base::Milliseconds(100));
+    return true;
   }
 
   void CompleteFrame(std::vector<viz::ReturnedResource> returned,
@@ -951,7 +997,8 @@ class AmeliaContextFactory::RootFrameSink final
   scoped_refptr<gpu::SharedImageInterface> pending_sii_;
   std::unique_ptr<ui::SurfaceOzoneCanvas> surface_canvas_;
   scoped_refptr<gl::Presenter> presenter_;
-  scoped_refptr<gpu::ClientSharedImage> scanout_si_;
+  std::array<scoped_refptr<gpu::ClientSharedImage>, 2> scanout_buffers_;
+  size_t scanout_index_ = 0;
   gfx::Size last_size_;
   float last_scale_ = 1.0f;
   base::WeakPtrFactory<RootFrameSink> weak_factory_{this};
@@ -1184,23 +1231,47 @@ sk_sp<SkImage> AmeliaContextFactory::ResolveResourceImage(
     return SkImages::RasterFromPixmapCopy(pm);
   };
   const gpu::Mailbox& mailbox = resource.mailbox();
-  if (auto rep = shared_image_manager_.ProduceMemory(mailbox, &memory_tracker_)) {
-    if (auto access = rep->BeginScopedReadAccess()) {
-      return maybe_opaque(access->pixmap());
-    }
-  }
-  if (raster_implementation_) {
-    gfx::Size sz = resource.GetSize();
-    if (!sz.IsEmpty()) {
-      SkBitmap bmp;
-      bmp.allocN32Pixels(sz.width(), sz.height());
-      if (raster_implementation_->ReadbackImagePixels(
-              mailbox, sz, 0, 0, 0, bmp.pixmap())) {
-        if (force_opaque) {
-          return maybe_opaque(bmp.pixmap());
-        }
-        return bmp.asImage();
+  auto try_memory = [&]() -> sk_sp<SkImage> {
+    if (auto rep =
+            shared_image_manager_.ProduceMemory(mailbox, &memory_tracker_)) {
+      if (auto access = rep->BeginScopedReadAccess()) {
+        return maybe_opaque(access->pixmap());
       }
+    }
+    return nullptr;
+  };
+  auto try_readback = [&]() -> sk_sp<SkImage> {
+    if (!raster_implementation_) {
+      return nullptr;
+    }
+    gfx::Size sz = resource.GetSize();
+    if (sz.IsEmpty()) {
+      return nullptr;
+    }
+    SkBitmap bmp;
+    bmp.allocN32Pixels(sz.width(), sz.height());
+    if (raster_implementation_->ReadbackImagePixels(mailbox, sz, 0, 0, 0,
+                                                    bmp.pixmap())) {
+      if (force_opaque) {
+        return maybe_opaque(bmp.pixmap());
+      }
+      return bmp.asImage();
+    }
+    return nullptr;
+  };
+  if (raster_implementation_ && !resource.GetIsSoftware()) {
+    if (sk_sp<SkImage> img = try_readback()) {
+      return img;
+    }
+    if (sk_sp<SkImage> img = try_memory()) {
+      return img;
+    }
+  } else {
+    if (sk_sp<SkImage> img = try_memory()) {
+      return img;
+    }
+    if (sk_sp<SkImage> img = try_readback()) {
+      return img;
     }
   }
   static int fail_logs = 0;

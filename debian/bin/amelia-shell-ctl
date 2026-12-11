@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+import os
+import socket
+import sys
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        sys.stderr.write("Usage: amelia-shell-ctl <command>\n")
+        return 2
+    cmd = " ".join(sys.argv[1:]).strip()
+    cache = os.environ.get("XDG_CACHE_HOME") or os.path.join(
+        os.path.expanduser("~"), ".cache"
+    )
+    sock_path = os.path.join(cache, "amelia-shell", "control.sock")
+    if not os.path.exists(sock_path):
+        return 1
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(2.0)
+            s.connect(sock_path)
+            s.sendall((cmd + "\n").encode("utf-8"))
+            s.recv(64)
+        return 0
+    except OSError:
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

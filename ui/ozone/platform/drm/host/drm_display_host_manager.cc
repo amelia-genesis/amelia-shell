@@ -146,14 +146,17 @@ std::unique_ptr<DrmWrapper> OpenDrmDevice(const base::FilePath& dev_path,
     scoped_fd.reset();
     int fd = -1;
 #if defined(USE_LIBSEAT)
-    struct libseat* seat =
-        g_libseat_seat.load(std::memory_order_acquire);
-    if (seat) {
-      int raw_fd = -1;
-      int dev_id =
-          libseat_open_device(seat, dev_path.value().c_str(), &raw_fd);
-      if (dev_id >= 0 && raw_fd >= 0) {
-        fd = raw_fd;
+    {
+      base::AutoLock auto_lock(InputDeviceOpenerEvdev::GetLibseatLock());
+      struct libseat* seat =
+          g_libseat_seat.load(std::memory_order_acquire);
+      if (seat) {
+        int raw_fd = -1;
+        int dev_id =
+            libseat_open_device(seat, dev_path.value().c_str(), &raw_fd);
+        if (dev_id >= 0 && raw_fd >= 0) {
+          fd = raw_fd;
+        }
       }
     }
 #endif
@@ -436,16 +439,22 @@ void DrmDisplayHostManager::HandleLibseatDisableSeat() {
   if (!display_externally_controlled_ && !display_control_change_pending_) {
     RelinquishDisplayControl(base::DoNothing());
   }
+  base::AutoLock auto_lock(InputDeviceOpenerEvdev::GetLibseatLock());
   if (libseat_seat_) {
     libseat_disable_seat(libseat_seat_);
   }
 }
 
 void DrmDisplayHostManager::OnFileCanReadWithoutBlocking(int fd) {
-  if (!libseat_seat_) {
-    return;
+  int dispatch_rc = 0;
+  {
+    base::AutoLock auto_lock(InputDeviceOpenerEvdev::GetLibseatLock());
+    if (!libseat_seat_) {
+      return;
+    }
+    dispatch_rc = libseat_dispatch(libseat_seat_, 0);
   }
-  if (libseat_dispatch(libseat_seat_, 0) < 0) {
+  if (dispatch_rc < 0) {
     PLOG(WARNING) << "libseat_dispatch failed";
     libseat_fd_watcher_.StopWatchingFileDescriptor();
     libseat_watching_ = false;
@@ -479,6 +488,7 @@ DrmDisplayHostManager::~DrmDisplayHostManager() {
   }
   if (libseat_seat_) {
     InputDeviceOpenerEvdev::SetLibseatSeat(nullptr);
+    base::AutoLock auto_lock(InputDeviceOpenerEvdev::GetLibseatLock());
     g_libseat_seat.store(nullptr, std::memory_order_release);
     libseat_close_seat(libseat_seat_);
     libseat_seat_ = nullptr;

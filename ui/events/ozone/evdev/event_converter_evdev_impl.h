@@ -5,6 +5,7 @@
 #ifndef UI_EVENTS_OZONE_EVDEV_EVENT_CONVERTER_EVDEV_IMPL_H_
 #define UI_EVENTS_OZONE_EVDEV_EVENT_CONVERTER_EVDEV_IMPL_H_
 
+#include <array>
 #include <bitset>
 #include <ostream>
 
@@ -73,6 +74,8 @@ class COMPONENT_EXPORT(EVDEV) EventConverterEvdevImpl
  private:
   void ConvertKeyEvent(const input_event& input);
   void ConvertMouseMoveEvent(const input_event& input);
+  void ConvertAbsEvent(const input_event& input);
+  void ResetTouchpadState();
   void OnKeyChange(unsigned int key,
                    bool down,
                    const base::TimeTicks& timestamp);
@@ -112,11 +115,45 @@ class COMPONENT_EXPORT(EVDEV) EventConverterEvdevImpl
   // LEDs for this device.
   bool has_caps_lock_led_;
 
-  // Save x-axis events of relative devices to be flushed at EV_SYN time.
   int x_offset_ = 0;
 
-  // Save y-axis events of relative devices to be flushed at EV_SYN time.
   int y_offset_ = 0;
+
+  int wheel_x_ = 0;
+  int wheel_y_ = 0;
+  bool has_rel_wheel_hi_res_ = false;
+  bool has_rel_hwheel_hi_res_ = false;
+
+  struct TouchpadSlot {
+    int tracking_id = -1;
+    int x = 0;
+    int y = 0;
+    int prev_x = 0;
+    int prev_y = 0;
+    bool has_x = false;
+    bool has_y = false;
+    bool has_prev = false;
+  };
+  static constexpr size_t kMaxTouchpadSlots = 5;
+  bool touchpad_mt_ = false;
+  size_t current_slot_ = 0;
+  std::array<TouchpadSlot, kMaxTouchpadSlots> touchpad_slots_{};
+  bool touchpad_st_down_ = false;
+  int touchpad_st_x_ = 0;
+  int touchpad_st_y_ = 0;
+  int touchpad_st_prev_x_ = 0;
+  int touchpad_st_prev_y_ = 0;
+  bool touchpad_st_has_prev_ = false;
+  float touchpad_scale_x_ = 0.25f;
+  float touchpad_scale_y_ = 0.25f;
+  float touchpad_accum_x_ = 0.0f;
+  float touchpad_accum_y_ = 0.0f;
+  float touchpad_scroll_x_ = 0.0f;
+  float touchpad_scroll_y_ = 0.0f;
+  int touchpad_peak_fingers_ = 0;
+  float touchpad_tap_travel_ = 0.0f;
+  base::TimeTicks touchpad_tap_start_;
+  bool touchpad_clicked_during_touch_ = false;
 
   // Saves the last scan code seen in order to attach it to the next key event.
   // The scan code is sent as a separate event message EV_MSC with subtype

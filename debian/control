@@ -82,16 +82,13 @@ Depends:
  ${misc:Depends},
  dbus-user-session,
  fonts-roboto,
- gir1.2-adw-1,
- gir1.2-gtk-4.0,
  libffi8,
  libpulse0,
  librsvg2-common,
  libseat1,
- python3-gi,
+ python3,
  seatd | systemd,
  xdg-desktop-portal,
- xdg-desktop-portal-gtk,
  xdg-utils,
  xwayland
 Recommends:
@@ -113,8 +110,7 @@ Recommends:
  pipewire-pulse,
  ptyxis,
  upower,
- wireplumber,
- zenity
+ wireplumber
 Description: Standalone ChromiumOS Ash + Exo Wayland shell for Amelia Linux
  Extracted and decoupled from ChromiumOS Ash and Exo without the Chromium
  browser UI, Content layer, or Blink HTML/DOM renderer.
