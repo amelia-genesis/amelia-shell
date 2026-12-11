@@ -253,64 +253,129 @@ jobs:
       - name: Restore shard 0 ccache
         uses: actions/cache/restore@v4
         with:
-          path: /tmp/ccache-s0
+          path: /tmp/ccache
           key: amelia-ccache-v2-s0-${{ github.run_id }}
+          restore-keys: amelia-ccache-v2-s0-
+
+      - name: Stage shard 0 ccache
+        run: |
+          mkdir -p /tmp/ccache-merged
+          if [[ -d /tmp/ccache ]]; then
+            rsync -a --ignore-existing /tmp/ccache/ /tmp/ccache-merged/
+            rm -rf /tmp/ccache
+          fi
 
       - name: Restore shard 1 ccache
         uses: actions/cache/restore@v4
         with:
-          path: /tmp/ccache-s1
+          path: /tmp/ccache
           key: amelia-ccache-v2-s1-${{ github.run_id }}
+          restore-keys: amelia-ccache-v2-s1-
+
+      - name: Stage shard 1 ccache
+        run: |
+          if [[ -d /tmp/ccache ]]; then
+            rsync -a --ignore-existing /tmp/ccache/ /tmp/ccache-merged/
+            rm -rf /tmp/ccache
+          fi
 
       - name: Restore shard 2 ccache
         uses: actions/cache/restore@v4
         with:
-          path: /tmp/ccache-s2
+          path: /tmp/ccache
           key: amelia-ccache-v2-s2-${{ github.run_id }}
+          restore-keys: amelia-ccache-v2-s2-
+
+      - name: Stage shard 2 ccache
+        run: |
+          if [[ -d /tmp/ccache ]]; then
+            rsync -a --ignore-existing /tmp/ccache/ /tmp/ccache-merged/
+            rm -rf /tmp/ccache
+          fi
 
       - name: Restore shard 3 ccache
         uses: actions/cache/restore@v4
         with:
-          path: /tmp/ccache-s3
+          path: /tmp/ccache
           key: amelia-ccache-v2-s3-${{ github.run_id }}
+          restore-keys: amelia-ccache-v2-s3-
+
+      - name: Stage shard 3 ccache
+        run: |
+          if [[ -d /tmp/ccache ]]; then
+            rsync -a --ignore-existing /tmp/ccache/ /tmp/ccache-merged/
+            rm -rf /tmp/ccache
+          fi
 
       - name: Restore shard 4 ccache
         if: fromJson(needs.detect-mode.outputs.shard_count) > 4
         uses: actions/cache/restore@v4
         with:
-          path: /tmp/ccache-s4
+          path: /tmp/ccache
           key: amelia-ccache-v2-s4-${{ github.run_id }}
+          restore-keys: amelia-ccache-v2-s4-
+
+      - name: Stage shard 4 ccache
+        if: fromJson(needs.detect-mode.outputs.shard_count) > 4
+        run: |
+          if [[ -d /tmp/ccache ]]; then
+            rsync -a --ignore-existing /tmp/ccache/ /tmp/ccache-merged/
+            rm -rf /tmp/ccache
+          fi
 
       - name: Restore shard 5 ccache
         if: fromJson(needs.detect-mode.outputs.shard_count) > 5
         uses: actions/cache/restore@v4
         with:
-          path: /tmp/ccache-s5
+          path: /tmp/ccache
           key: amelia-ccache-v2-s5-${{ github.run_id }}
+          restore-keys: amelia-ccache-v2-s5-
+
+      - name: Stage shard 5 ccache
+        if: fromJson(needs.detect-mode.outputs.shard_count) > 5
+        run: |
+          if [[ -d /tmp/ccache ]]; then
+            rsync -a --ignore-existing /tmp/ccache/ /tmp/ccache-merged/
+            rm -rf /tmp/ccache
+          fi
 
       - name: Restore shard 6 ccache
         if: fromJson(needs.detect-mode.outputs.shard_count) > 6
         uses: actions/cache/restore@v4
         with:
-          path: /tmp/ccache-s6
+          path: /tmp/ccache
           key: amelia-ccache-v2-s6-${{ github.run_id }}
+          restore-keys: amelia-ccache-v2-s6-
+
+      - name: Stage shard 6 ccache
+        if: fromJson(needs.detect-mode.outputs.shard_count) > 6
+        run: |
+          if [[ -d /tmp/ccache ]]; then
+            rsync -a --ignore-existing /tmp/ccache/ /tmp/ccache-merged/
+            rm -rf /tmp/ccache
+          fi
 
       - name: Restore shard 7 ccache
         if: fromJson(needs.detect-mode.outputs.shard_count) > 7
         uses: actions/cache/restore@v4
         with:
-          path: /tmp/ccache-s7
+          path: /tmp/ccache
           key: amelia-ccache-v2-s7-${{ github.run_id }}
+          restore-keys: amelia-ccache-v2-s7-
 
-      - name: Merge shard ccaches
+      - name: Stage shard 7 ccache
+        if: fromJson(needs.detect-mode.outputs.shard_count) > 7
         run: |
-          mkdir -p /tmp/ccache
-          for d in /tmp/ccache-s*; do
-            if [[ -d "$d" ]]; then
-              rsync -a --ignore-existing "$d/" /tmp/ccache/
-              rm -rf "$d"
-            fi
-          done
+          if [[ -d /tmp/ccache ]]; then
+            rsync -a --ignore-existing /tmp/ccache/ /tmp/ccache-merged/
+            rm -rf /tmp/ccache
+          fi
+
+      - name: Activate merged ccache
+        run: |
+          rm -rf /tmp/ccache
+          mv /tmp/ccache-merged /tmp/ccache
+          du -sh /tmp/ccache || true
           ccache -sv || ccache -s || true
 
       - name: Configure GN & build final Amelia Shell
