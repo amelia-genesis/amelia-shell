@@ -140,6 +140,10 @@ void AmeliaStoreView::OpenAppById(const std::string& app_id) {
   if (app_id.empty()) {
     return;
   }
+  if (app_id == "updates") {
+    SelectNavSection(NavSection::kUpdates);
+    return;
+  }
   initial_app_id_ = app_id;
   for (const StoreAppEntry& app : apps_) {
     if (app.app_id == app_id) {
@@ -294,8 +298,8 @@ void AmeliaStoreView::BuildLayout() {
   ash::TypographyProvider::Get()->StyleLabel(
       ash::TypographyToken::kCrosBody2, *status_label_);
 
-  // Feed ScrollView
-  feed_scroll_ = right->AddChildView(std::make_unique<views::ScrollView>());
+  feed_scroll_ = right->AddChildView(std::make_unique<views::ScrollView>(
+      views::ScrollView::ScrollWithLayers::kEnabled));
   feed_scroll_->SetHorizontalScrollBarMode(
       views::ScrollView::ScrollBarMode::kDisabled);
   right->SetFlexForView(feed_scroll_, 1);
@@ -361,6 +365,10 @@ void AmeliaStoreView::OnCatalogLoaded(StoreCatalogResult result) {
   if (!initial_app_id_.empty()) {
     std::string target = std::move(initial_app_id_);
     initial_app_id_.clear();
+    if (target == "updates") {
+      SelectNavSection(NavSection::kUpdates);
+      return;
+    }
     for (const auto& a : apps_) {
       if (a.app_id == target) {
         ShowDetail(a);
@@ -469,7 +477,8 @@ void AmeliaStoreView::RenderFeed() {
       return;
     }
     feed_box_->AddChildView(MakeSectionHeader(title));
-    auto* hscroll = feed_box_->AddChildView(std::make_unique<views::ScrollView>());
+    auto* hscroll = feed_box_->AddChildView(std::make_unique<views::ScrollView>(
+        views::ScrollView::ScrollWithLayers::kEnabled));
     hscroll->SetVerticalScrollBarMode(
         views::ScrollView::ScrollBarMode::kDisabled);
     auto row = std::make_unique<views::BoxLayoutView>();
@@ -704,7 +713,8 @@ void AmeliaStoreView::ShowDetail(const StoreAppEntry& app) {
   active_detail_app_id_ = app.app_id;
   detail_container_->RemoveAllChildViews();
   auto* scroll =
-      detail_container_->AddChildView(std::make_unique<views::ScrollView>());
+      detail_container_->AddChildView(std::make_unique<views::ScrollView>(
+          views::ScrollView::ScrollWithLayers::kEnabled));
   scroll->SetHorizontalScrollBarMode(
       views::ScrollView::ScrollBarMode::kDisabled);
   scroll->SetBackground(

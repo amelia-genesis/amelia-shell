@@ -32,8 +32,10 @@ bool SaveAmeliaSettingsState(const base::DictValue& state);
 std::string GetAmeliaStringSetting(const std::string& key,
                                    const std::string& default_value);
 bool GetAmeliaBoolSetting(const std::string& key, bool default_value);
+int GetAmeliaIntSetting(const std::string& key, int default_value);
 bool SetAmeliaStringSetting(const std::string& key, const std::string& value);
 bool SetAmeliaBoolSetting(const std::string& key, bool value);
+bool SetAmeliaIntSetting(const std::string& key, int value);
 
 void ApplyLauncherLogoFromSettings();
 bool SetLauncherLogoAmelia();

@@ -13,6 +13,7 @@
 
 #include "ash/amelia_shell/amelia_desktop_entry.h"
 #include "ash/wallpaper/wallpaper_controller_impl.h"
+#include "base/auto_reset.h"
 #include "base/environment.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_util.h"
@@ -23,7 +24,10 @@
 #include "base/process/launch.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
+#include "base/task/single_thread_task_runner.h"
+#include "base/time/time.h"
 #include "third_party/skia/include/core/SkBitmap.h"
+#include "third_party/skia/include/core/SkCanvas.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/gfx/codec/jpeg_codec.h"
 #include "ui/gfx/codec/png_codec.h"
@@ -53,6 +57,21 @@ bool HasImageExtension(const base::FilePath& path) {
          ext == ".bmp";
 }
 
+SkBitmap NormalizeWallpaperBitmap(const SkBitmap& src) {
+  if (src.drawsNothing() || src.width() <= 0 || src.height() <= 0) {
+    return SkBitmap();
+  }
+  SkBitmap normalized;
+  if (!normalized.tryAllocN32Pixels(src.width(), src.height(), false)) {
+    return SkBitmap();
+  }
+  normalized.eraseColor(SK_ColorBLACK);
+  SkCanvas canvas(normalized);
+  canvas.drawImage(src.asImage(), 0, 0);
+  normalized.setImmutable();
+  return normalized;
+}
+
 SkBitmap DecodeWallpaperBitmap(const base::FilePath& path) {
   std::optional<std::vector<uint8_t>> bytes = base::ReadFileToBytes(path);
   if (bytes && !bytes->empty()) {
@@ -60,17 +79,18 @@ SkBitmap DecodeWallpaperBitmap(const base::FilePath& path) {
     if (ext == ".png") {
       SkBitmap bmp = gfx::PNGCodec::Decode(*bytes);
       if (!bmp.drawsNothing()) {
-        return bmp;
+        return NormalizeWallpaperBitmap(bmp);
       }
     } else if (ext == ".jpg" || ext == ".jpeg") {
       SkBitmap bmp = gfx::JPEGCodec::Decode(*bytes);
       if (!bmp.drawsNothing()) {
-        return bmp;
+        return NormalizeWallpaperBitmap(bmp);
       }
     }
   }
 
-  return DecodeImageViaGdkPixbuf(path, /*exact_size=*/0, kMaxWallpaperDimension);
+  return NormalizeWallpaperBitmap(
+      DecodeImageViaGdkPixbuf(path, 0, kMaxWallpaperDimension));
 }
 
 struct WallpaperConfig {
@@ -128,8 +148,18 @@ void AmeliaWallpaperManager::Initialize(
   account_id_ = account_id;
   config_dir_ = config_dir;
   config_file_ = config_dir.Append("wallpaper.conf");
+  reapply_attempts_ = 0;
+
+  if (controller_) {
+    controller_->AddObserver(this);
+  }
 
   ReloadFromConfig();
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE,
+      base::BindOnce(&AmeliaWallpaperManager::ForceReloadFromConfig,
+                     weak_factory_.GetWeakPtr()),
+      base::Milliseconds(350));
 
   if (!config_dir_.empty()) {
     watcher_ = std::make_unique<base::FilePathWatcher>();
@@ -146,7 +176,29 @@ void AmeliaWallpaperManager::Initialize(
 
 void AmeliaWallpaperManager::Shutdown() {
   watcher_.reset();
-  controller_ = nullptr;
+  if (controller_) {
+    controller_->RemoveObserver(this);
+    controller_ = nullptr;
+  }
+}
+
+void AmeliaWallpaperManager::ForceReloadFromConfig() {
+  last_applied_path_.clear();
+  ReloadFromConfig();
+}
+
+void AmeliaWallpaperManager::OnWallpaperChanged() {
+  if (!controller_ || applying_wallpaper_) {
+    return;
+  }
+  if (controller_->GetWallpaperType() != ash::WallpaperType::kCustomized &&
+      reapply_attempts_ < 4) {
+    ++reapply_attempts_;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(&AmeliaWallpaperManager::ForceReloadFromConfig,
+                       weak_factory_.GetWeakPtr()));
+  }
 }
 
 void AmeliaWallpaperManager::ReloadFromConfig() {
@@ -179,11 +231,11 @@ void AmeliaWallpaperManager::ReloadFromConfig() {
   }
 
   if (last_applied_path_.empty()) {
+    base::AutoReset<bool> applying(&applying_wallpaper_, true);
     controller_->SetDecodedCustomWallpaper(
         account_id_, "amelia-fallback.png",
-        ash::WALLPAPER_LAYOUT_CENTER_CROPPED, /*preview_mode=*/false,
-        base::DoNothing(), /*file_path=*/std::string(),
-        CreateFallbackWallpaperImage());
+        ash::WALLPAPER_LAYOUT_CENTER_CROPPED, false, base::DoNothing(),
+        std::string(), CreateFallbackWallpaperImage());
   }
 }
 
@@ -242,9 +294,10 @@ bool AmeliaWallpaperManager::ApplyWallpaperFile(
   gfx::ImageSkia image = gfx::ImageSkia::CreateFrom1xBitmap(bmp);
   last_applied_path_ = image_path;
   last_applied_layout_ = layout;
+  base::AutoReset<bool> applying(&applying_wallpaper_, true);
   controller_->SetDecodedCustomWallpaper(
-      account_id_, image_path.BaseName().value(), layout,
-      /*preview_mode=*/false, base::DoNothing(), image_path.value(), image);
+      account_id_, image_path.BaseName().value(), layout, false,
+      base::DoNothing(), image_path.value(), image);
   return true;
 }
 

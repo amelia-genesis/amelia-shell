@@ -43,15 +43,19 @@ class AmeliaAppListClient final : public ash::AppListClient,
 
   using NativeAppLauncher =
       base::RepeatingCallback<bool(const std::string&, const std::string&)>;
+  using WindowActivator = base::RepeatingCallback<bool(const std::string&)>;
 
   void Initialize(ash::AppListControllerImpl* controller,
                   const base::FilePath& config_dir = base::FilePath());
   void SetNativeAppLauncher(NativeAppLauncher launcher);
+  void SetWindowActivator(WindowActivator activator);
   void ReloadAppsAndIcons();
   void LaunchById(const std::string& id);
   void OpenInStore(const std::string& store_app_id);
 
   const DesktopAppEntry* FindEntryById(const std::string& id) const;
+  std::string FindDesktopIdForWindow(const std::string& app_id,
+                                     const std::string& title) const;
   const std::vector<DesktopAppEntry>& entries() const {
     return ordered_entries_;
   }
@@ -147,6 +151,7 @@ class AmeliaAppListClient final : public ash::AppListClient,
   syncer::StringOrdinal next_ordinal_;
   int next_folder_id_ = 1;
   NativeAppLauncher native_app_launcher_;
+  WindowActivator window_activator_;
   base::WeakPtrFactory<AmeliaAppListClient> weak_factory_{this};
 };
 

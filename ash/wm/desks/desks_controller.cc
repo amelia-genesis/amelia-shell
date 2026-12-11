@@ -814,37 +814,20 @@ void DesksController::ActivateDesk(const Desk* desk, DesksSwitchSource source) {
 
   if (source == DesksSwitchSource::kLaunchTemplate ||
       source == DesksSwitchSource::kCoral) {
-    // Desk switch due to launching a template or a coral group will immediately
-    // activate the new desk without animation.
-    ActivateDeskInternal(desk, /*update_window_activation=*/true);
+    ActivateDeskInternal(desk, true);
     return;
   }
 
-  // Desk activation will be done during the animation.
-
-  const int starting_desk_index = GetDeskIndex(active_desk());
-  const int target_desk_index = GetDeskIndex(desk);
-
-  // When switching desks we want to update window activation when leaving
-  // overview or if nothing was active prior to switching desks. This will
-  // ensure that after switching desks, we will try to focus a candidate window.
-  // We will also update window activation if the currently active window is one
-  // in a switchable container. Otherwise, do not update the window activation.
-  // This will prevent some ephemeral system UI surfaces such as the app list
-  // and system tray from closing when switching desks. An exception is the app
-  // list in tablet mode, which should gain activation when there are no
-  // windows, as it is treated like a bottom stacked window.
   aura::Window* active_window = window_util::GetActiveWindow();
   const bool update_window_activation =
       in_overview || !active_window ||
       IsParentSwitchableContainer(active_window) ||
       IsApplistActiveInTabletMode(active_window);
 
-  animation_ = std::make_unique<DeskActivationAnimation>(
-      this, starting_desk_index, target_desk_index, source,
-      update_window_activation);
-  animation_->Launch();
-
+  ActivateDeskInternal(desk, update_window_activation);
+  if (desk_bar_controller_) {
+    desk_bar_controller_->CloseAllDeskBars();
+  }
   metrics_helper_->MaybeStart();
 }
 

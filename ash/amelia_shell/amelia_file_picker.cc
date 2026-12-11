@@ -165,7 +165,8 @@ class AmeliaFilePickerView final : public views::WidgetDelegate,
     list_card->SetLayoutManager(std::make_unique<views::FillLayout>());
     body->SetFlexForView(list_card, 1);
 
-    scroll_view_ = list_card->AddChildView(std::make_unique<views::ScrollView>());
+    scroll_view_ = list_card->AddChildView(std::make_unique<views::ScrollView>(
+        views::ScrollView::ScrollWithLayers::kEnabled));
     scroll_view_->SetBackgroundColor(std::nullopt);
     scroll_view_->ClipHeightTo(0, 10000);
     list_contents_ =

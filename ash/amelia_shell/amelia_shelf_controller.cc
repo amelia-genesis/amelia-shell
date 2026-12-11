@@ -1,9 +1,6 @@
-// Copyright 2026 The Amelia Authors
-// Use of this source code is governed by a BSD-style license that can be
-// found in the LICENSE file.
-
 #include "ash/amelia_shell/amelia_shelf_controller.h"
 
+#include <algorithm>
 #include <array>
 #include <string>
 #include <string_view>
@@ -11,26 +8,58 @@
 #include <vector>
 
 #include "ash/amelia_shell/amelia_app_list_client.h"
+#include "ash/amelia_shell/amelia_desktop_entry.h"
 #include "ash/public/cpp/app_menu_constants.h"
 #include "ash/public/cpp/shelf_item.h"
 #include "ash/public/cpp/shelf_item_delegate.h"
 #include "ash/public/cpp/shelf_types.h"
+#include "ash/public/cpp/window_properties.h"
+#include "ash/resources/vector_icons/vector_icons.h"
 #include "ash/shelf/shelf_context_menu_model.h"
+#include "ash/shell.h"
+#include "ash/wm/desks/desk.h"
+#include "ash/wm/desks/desks_controller.h"
+#include "ash/wm/desks/desks_histogram_enums.h"
+#include "ash/wm/desks/desks_util.h"
+#include "ash/wm/window_state.h"
 #include "base/containers/span.h"
 #include "base/files/file_util.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "components/exo/shell_surface_util.h"
+#include "ui/aura/client/aura_constants.h"
+#include "ui/aura/client/window_types.h"
+#include "ui/gfx/paint_vector_icon.h"
 #include "ui/menus/simple_menu_model.h"
+#include "ui/views/widget/widget.h"
+#include "ui/wm/core/window_util.h"
 
 namespace ash::amelia {
 namespace {
 
+bool IsTrackableAppWindow(aura::Window* window) {
+  if (!window || window->GetType() != aura::client::WINDOW_TYPE_NORMAL) {
+    return false;
+  }
+  aura::Window* parent = window->parent();
+  if (!parent || !ash::desks_util::IsDeskContainer(parent)) {
+    return false;
+  }
+  if (wm::GetTransientParent(window) != nullptr) {
+    return false;
+  }
+  return true;
+}
+
 class AmeliaShelfItemDelegate final : public ash::ShelfItemDelegate {
  public:
   AmeliaShelfItemDelegate(const ash::ShelfID& shelf_id,
-                          AmeliaAppListClient* app_list_client)
-      : ash::ShelfItemDelegate(shelf_id), app_list_client_(app_list_client) {}
+                          AmeliaAppListClient* app_list_client,
+                          AmeliaShelfController* shelf_controller)
+      : ash::ShelfItemDelegate(shelf_id),
+        app_list_client_(app_list_client),
+        shelf_controller_(shelf_controller) {}
   ~AmeliaShelfItemDelegate() override = default;
 
   void ItemSelected(std::unique_ptr<ui::Event> event,
@@ -38,6 +67,11 @@ class AmeliaShelfItemDelegate final : public ash::ShelfItemDelegate {
                     ash::ShelfLaunchSource source,
                     ItemSelectedCallback callback,
                     const ItemFilterPredicate& filter_predicate) override {
+    if (shelf_controller_ &&
+        shelf_controller_->ActivateOrToggleApp(app_id(), false)) {
+      std::move(callback).Run(ash::SHELF_ACTION_WINDOW_ACTIVATED, {});
+      return;
+    }
     if (app_list_client_) {
       app_list_client_->LaunchById(app_id());
     }
@@ -46,12 +80,19 @@ class AmeliaShelfItemDelegate final : public ash::ShelfItemDelegate {
 
   void GetContextMenu(int64_t display_id,
                       GetContextMenuCallback callback) override {
-    auto menu = std::make_unique<ash::ShelfContextMenuModel>(
-        this, display_id, /*menu_in_shelf=*/true);
-    menu->AddItem(ash::LAUNCH_NEW, u"Open");
+    auto menu = std::make_unique<ash::ShelfContextMenuModel>(this, display_id,
+                                                             true);
+    const bool running =
+        shelf_controller_ && shelf_controller_->HasRunningWindows(app_id());
+    menu->AddItem(ash::LAUNCH_NEW, running ? u"New window" : u"Open");
     if (auto* model = ash::ShelfModel::Get()) {
       const bool pinned = model->IsAppPinned(app_id());
-      menu->AddItem(ash::TOGGLE_PIN, pinned ? u"Unpin" : u"Pin to shelf");
+      if (app_list_client_ && app_list_client_->FindEntryById(app_id())) {
+        menu->AddItem(ash::TOGGLE_PIN, pinned ? u"Unpin" : u"Pin to shelf");
+      }
+    }
+    if (running) {
+      menu->AddItem(ash::MENU_CLOSE, u"Close");
     }
     std::move(callback).Run(std::move(menu));
   }
@@ -72,13 +113,20 @@ class AmeliaShelfItemDelegate final : public ash::ShelfItemDelegate {
           model->PinExistingItemWithID(app_id());
         }
       }
+    } else if (command_id == ash::MENU_CLOSE) {
+      Close();
     }
   }
 
-  void Close() override {}
+  void Close() override {
+    if (shelf_controller_) {
+      shelf_controller_->CloseAppWindows(app_id());
+    }
+  }
 
  private:
   raw_ptr<AmeliaAppListClient> app_list_client_;
+  raw_ptr<AmeliaShelfController> shelf_controller_;
 };
 
 std::string FindFirstInstalledDesktopId(
@@ -96,7 +144,7 @@ std::string FindFirstInstalledDesktopId(
   return {};
 }
 
-}  // namespace
+}
 
 AmeliaShelfController::AmeliaShelfController() = default;
 
@@ -115,9 +163,30 @@ void AmeliaShelfController::Initialize(AmeliaAppListClient* app_list_client,
   shelf_model_->SetShelfItemFactory(this);
   shelf_model_->AddObserver(this);
   LoadOrPopulateDefaultPins();
+
+  if (aura::Env::HasInstance()) {
+    env_observation_.Observe(aura::Env::GetInstance());
+  }
+  if (ash::Shell::HasInstance()) {
+    if (aura::Window* root = ash::Shell::GetPrimaryRootWindow()) {
+      activation_client_ = wm::GetActivationClient(root);
+      if (activation_client_) {
+        activation_client_->AddObserver(this);
+      }
+    }
+  }
+  TrackExistingWindows();
 }
 
 void AmeliaShelfController::Shutdown() {
+  window_observations_.RemoveAllObservations();
+  env_observation_.Reset();
+  if (activation_client_) {
+    activation_client_->RemoveObserver(this);
+    activation_client_ = nullptr;
+  }
+  window_to_app_id_.clear();
+  app_id_to_windows_.clear();
   if (shelf_model_) {
     shelf_model_->RemoveObserver(this);
     shelf_model_->SetShelfItemFactory(nullptr);
@@ -139,7 +208,91 @@ void AmeliaShelfController::RefreshIcons() {
     gfx::ImageSkia updated_icon = app_list_client_->GetIconById(item.id.app_id);
     if (!updated_icon.isNull()) {
       item.image = updated_icon;
+      updating_model_ = true;
       shelf_model_->Set(i, item);
+      updating_model_ = false;
+    }
+  }
+}
+
+bool AmeliaShelfController::HasRunningWindows(const std::string& app_id) const {
+  auto it = app_id_to_windows_.find(app_id);
+  return it != app_id_to_windows_.end() && !it->second.empty();
+}
+
+bool AmeliaShelfController::ActivateOrToggleApp(const std::string& app_id,
+                                                bool restore_only) {
+  auto it = app_id_to_windows_.find(app_id);
+  if (it == app_id_to_windows_.end() || it->second.empty()) {
+    return false;
+  }
+  std::vector<raw_ptr<aura::Window>>& wins = it->second;
+
+  auto bring_to_front = [](aura::Window* win) {
+    if (!win) {
+      return;
+    }
+    if (auto* desks = ash::DesksController::Get()) {
+      if (const ash::Desk* desk = desks->FindDeskOfWindow(win);
+          desk && desk != desks->active_desk()) {
+        desks->ActivateDesk(desk, ash::DesksSwitchSource::kWindowActivated);
+      }
+    }
+    if (auto* ws = ash::WindowState::Get(win); ws && ws->IsMinimized()) {
+      ws->Unminimize();
+    }
+    win->Show();
+    wm::ActivateWindow(win);
+  };
+
+  for (aura::Window* w : wins) {
+    if (auto* ws = ash::WindowState::Get(w); ws && ws->IsMinimized()) {
+      bring_to_front(w);
+      return true;
+    }
+  }
+
+  if (restore_only) {
+    return false;
+  }
+
+  aura::Window* active =
+      activation_client_ ? activation_client_->GetActiveWindow() : nullptr;
+  if (wins.size() == 1) {
+    aura::Window* w = wins[0];
+    if (w == active) {
+      if (auto* ws = ash::WindowState::Get(w)) {
+        ws->Minimize();
+      }
+    } else {
+      bring_to_front(w);
+    }
+    return true;
+  }
+
+  for (size_t i = 0; i < wins.size(); ++i) {
+    if (wins[i] == active) {
+      bring_to_front(wins[(i + 1) % wins.size()]);
+      return true;
+    }
+  }
+  bring_to_front(wins.front());
+  return true;
+}
+
+void AmeliaShelfController::CloseAppWindows(const std::string& app_id) {
+  auto it = app_id_to_windows_.find(app_id);
+  if (it == app_id_to_windows_.end()) {
+    return;
+  }
+  std::vector<aura::Window*> copy;
+  copy.reserve(it->second.size());
+  for (aura::Window* w : it->second) {
+    copy.push_back(w);
+  }
+  for (aura::Window* w : copy) {
+    if (views::Widget* widget = views::Widget::GetWidgetForNativeWindow(w)) {
+      widget->Close();
     }
   }
 }
@@ -163,6 +316,10 @@ std::unique_ptr<ash::ShelfItem> AmeliaShelfController::CreateShelfItemForApp(
     }
     item->image = app_list_client_->GetIconById(app_id.app_id);
   }
+  if (item->image.isNull()) {
+    item->image = gfx::CreateVectorIcon(ash::kAmeliaLogoIcon, 36,
+                                        SkColorSetRGB(0x5c, 0x8d, 0xf6));
+  }
   return item;
 }
 
@@ -173,26 +330,216 @@ AmeliaShelfController::CreateShelfItemDelegateForAppId(
     return nullptr;
   }
   return std::make_unique<AmeliaShelfItemDelegate>(ash::ShelfID(app_id),
-                                                   app_list_client_);
+                                                   app_list_client_, this);
 }
 
 void AmeliaShelfController::ShelfItemAdded(int index) {
-  if (!loading_pins_) {
+  if (!loading_pins_ && !updating_model_) {
     SavePins();
   }
 }
 
 void AmeliaShelfController::ShelfItemRemoved(int index,
                                              const ash::ShelfItem& old_item) {
-  if (!loading_pins_) {
+  if (!loading_pins_ && !updating_model_) {
     SavePins();
   }
 }
 
 void AmeliaShelfController::ShelfItemMoved(int start_index, int target_index) {
-  if (!loading_pins_) {
+  if (!loading_pins_ && !updating_model_) {
     SavePins();
   }
+}
+
+void AmeliaShelfController::OnWindowInitialized(aura::Window* window) {
+  if (!window || window->GetType() != aura::client::WINDOW_TYPE_NORMAL) {
+    return;
+  }
+  if (!window_observations_.IsObservingSource(window)) {
+    window_observations_.AddObservation(window);
+  }
+  TrackOrUpdateWindow(window);
+}
+
+void AmeliaShelfController::OnWindowParentChanged(aura::Window* window,
+                                                  aura::Window* parent) {
+  TrackOrUpdateWindow(window);
+}
+
+void AmeliaShelfController::OnWindowPropertyChanged(aura::Window* window,
+                                                    const void* key,
+                                                    intptr_t old) {
+  if (key == ash::kAppIDKey || key == ash::kShelfIDKey ||
+      key == aura::client::kTitleKey) {
+    TrackOrUpdateWindow(window);
+  }
+}
+
+void AmeliaShelfController::OnWindowTitleChanged(aura::Window* window) {
+  TrackOrUpdateWindow(window);
+}
+
+void AmeliaShelfController::OnWindowDestroying(aura::Window* window) {
+  UntrackWindow(window);
+  if (window_observations_.IsObservingSource(window)) {
+    window_observations_.RemoveObservation(window);
+  }
+}
+
+void AmeliaShelfController::OnWindowActivated(
+    wm::ActivationChangeObserver::ActivationReason reason,
+    aura::Window* gained_active,
+    aura::Window* lost_active) {
+  if (gained_active) {
+    TrackOrUpdateWindow(gained_active);
+  }
+}
+
+void AmeliaShelfController::TrackExistingWindows() {
+  if (!ash::Shell::HasInstance()) {
+    return;
+  }
+  for (aura::Window* root : ash::Shell::GetAllRootWindows()) {
+    for (aura::Window* container : ash::desks_util::GetDesksContainers(root)) {
+      for (aura::Window* child : container->children()) {
+        if (child->GetType() == aura::client::WINDOW_TYPE_NORMAL) {
+          if (!window_observations_.IsObservingSource(child)) {
+            window_observations_.AddObservation(child);
+          }
+          TrackOrUpdateWindow(child);
+        }
+      }
+    }
+  }
+}
+
+std::string AmeliaShelfController::ResolveShelfAppId(
+    aura::Window* window) const {
+  std::string raw_id;
+  if (const std::string* prop_shelf = window->GetProperty(ash::kShelfIDKey);
+      prop_shelf && !prop_shelf->empty()) {
+    ash::ShelfID sid = ash::ShelfID::Deserialize(prop_shelf);
+    if (!sid.app_id.empty()) {
+      raw_id = sid.app_id;
+    }
+  }
+  if (raw_id.empty()) {
+    if (const std::string* prop_app = window->GetProperty(ash::kAppIDKey);
+        prop_app && !prop_app->empty()) {
+      raw_id = *prop_app;
+    }
+  }
+  if (raw_id.empty()) {
+    if (const std::string* exo_id = exo::GetShellApplicationId(window);
+        exo_id && !exo_id->empty()) {
+      raw_id = *exo_id;
+    }
+  }
+  const std::string title = base::UTF16ToUTF8(window->GetTitle());
+  if (app_list_client_) {
+    std::string matched =
+        app_list_client_->FindDesktopIdForWindow(raw_id, title);
+    if (!matched.empty()) {
+      return matched;
+    }
+  }
+  if (!raw_id.empty()) {
+    return "window:" + base::ToLowerASCII(raw_id);
+  }
+  if (!title.empty()) {
+    return "window:" + base::ToLowerASCII(title);
+  }
+  return "window:app";
+}
+
+void AmeliaShelfController::TrackOrUpdateWindow(aura::Window* window) {
+  if (!IsTrackableAppWindow(window)) {
+    UntrackWindow(window);
+    return;
+  }
+  const std::string new_id = ResolveShelfAppId(window);
+  auto it = window_to_app_id_.find(window);
+  if (it != window_to_app_id_.end() && it->second == new_id) {
+    SyncShelfStatusForApp(new_id, window->GetTitle());
+    return;
+  }
+  if (it != window_to_app_id_.end()) {
+    const std::string old_id = it->second;
+    auto& old_vec = app_id_to_windows_[old_id];
+    std::erase(old_vec, window);
+    if (old_vec.empty()) {
+      app_id_to_windows_.erase(old_id);
+    }
+    window_to_app_id_.erase(it);
+    SyncShelfStatusForApp(old_id, u"");
+  }
+
+  window_to_app_id_[window] = new_id;
+  app_id_to_windows_[new_id].push_back(window);
+  window->SetProperty(ash::kShelfIDKey, ash::ShelfID(new_id).Serialize());
+  SyncShelfStatusForApp(new_id, window->GetTitle());
+}
+
+void AmeliaShelfController::UntrackWindow(aura::Window* window) {
+  auto it = window_to_app_id_.find(window);
+  if (it == window_to_app_id_.end()) {
+    return;
+  }
+  const std::string app_id = it->second;
+  window_to_app_id_.erase(it);
+  auto map_it = app_id_to_windows_.find(app_id);
+  if (map_it != app_id_to_windows_.end()) {
+    std::erase(map_it->second, window);
+    if (map_it->second.empty()) {
+      app_id_to_windows_.erase(map_it);
+    }
+  }
+  SyncShelfStatusForApp(app_id, u"");
+}
+
+void AmeliaShelfController::SyncShelfStatusForApp(
+    const std::string& app_id,
+    const std::u16string& fallback_title) {
+  if (!shelf_model_ || app_id.empty()) {
+    return;
+  }
+  const bool running = HasRunningWindows(app_id);
+  const int idx = shelf_model_->ItemIndexByAppID(app_id);
+
+  updating_model_ = true;
+  if (idx >= 0) {
+    ash::ShelfItem item = shelf_model_->items()[idx];
+    if (!running && item.type == ash::TYPE_APP) {
+      shelf_model_->RemoveItemAt(idx);
+    } else {
+      item.status = running ? ash::STATUS_RUNNING : ash::STATUS_CLOSED;
+      shelf_model_->Set(idx, item);
+    }
+  } else if (running) {
+    ash::ShelfItem item;
+    item.id = ash::ShelfID(app_id);
+    item.type = ash::TYPE_APP;
+    item.status = ash::STATUS_RUNNING;
+    if (app_list_client_) {
+      if (const DesktopAppEntry* entry =
+              app_list_client_->FindEntryById(app_id)) {
+        item.title = base::UTF8ToUTF16(entry->name);
+      }
+      item.image = app_list_client_->GetIconById(app_id);
+    }
+    if (item.title.empty()) {
+      item.title = fallback_title.empty() ? base::UTF8ToUTF16(app_id)
+                                          : fallback_title;
+    }
+    if (item.image.isNull()) {
+      item.image = gfx::CreateVectorIcon(ash::kAmeliaLogoIcon, 36,
+                                         SkColorSetRGB(0x5c, 0x8d, 0xf6));
+    }
+    shelf_model_->Add(item, std::make_unique<AmeliaShelfItemDelegate>(
+                                item.id, app_list_client_, this));
+  }
+  updating_model_ = false;
 }
 
 bool AmeliaShelfController::PinDesktopApp(const std::string& desktop_id) {
@@ -209,11 +556,12 @@ bool AmeliaShelfController::PinDesktopApp(const std::string& desktop_id) {
   ash::ShelfItem item;
   item.id = ash::ShelfID(desktop_id);
   item.type = ash::TYPE_PINNED_APP;
-  item.status = ash::STATUS_CLOSED;
+  item.status =
+      HasRunningWindows(desktop_id) ? ash::STATUS_RUNNING : ash::STATUS_CLOSED;
   item.title = base::UTF8ToUTF16(entry->name);
   item.image = app_list_client_->GetIconById(desktop_id);
   shelf_model_->Add(item, std::make_unique<AmeliaShelfItemDelegate>(
-                              item.id, app_list_client_));
+                              item.id, app_list_client_, this));
   return true;
 }
 
@@ -251,9 +599,9 @@ void AmeliaShelfController::LoadOrPopulateDefaultPins() {
   constexpr std::array<std::string_view, 3> kMonitorCandidates = {
       "org.gnome.SystemMonitor.desktop", "gnome-system-monitor.desktop",
       "xfce4-taskmanager.desktop"};
-  constexpr std::array<std::string_view, 3> kSettingsCandidates = {
-      "org.gnome.Settings.desktop", "gnome-control-center.desktop",
-      "xfce4-settings-manager.desktop"};
+  constexpr std::array<std::string_view, 4> kSettingsCandidates = {
+      "amelia-settings.desktop", "org.gnome.Settings.desktop",
+      "gnome-control-center.desktop", "xfce4-settings-manager.desktop"};
 
   for (const auto& id : {
            FindFirstInstalledDesktopId(app_list_client_, kBrowserCandidates),
@@ -285,4 +633,4 @@ void AmeliaShelfController::SavePins() const {
   base::WriteFile(pins_file_, out);
 }
 
-}  // namespace ash::amelia
+}

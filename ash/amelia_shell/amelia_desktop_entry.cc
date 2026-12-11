@@ -408,6 +408,8 @@ std::optional<DesktopAppEntry> ParseDesktopEntryContent(
         entry.icon = UnescapeDesktopString(raw_val);
       } else if (key == "Path") {
         entry.working_dir = UnescapeDesktopString(raw_val);
+      } else if (key == "StartupWMClass") {
+        entry.startup_wm_class = UnescapeDesktopString(raw_val);
       } else if (key == "Terminal") {
         entry.terminal =
             ParseBoolValue(base::TrimWhitespaceASCII(raw_val, base::TRIM_ALL));
@@ -756,6 +758,9 @@ void ApplySessionDisplayEnv(base::LaunchOptions* options) {
     options->environment["DISPLAY"] = *child_display;
   }
   options->environment["GSETTINGS_BACKEND"] = "keyfile";
+  if (auto gsk = env->GetVar("GSK_RENDERER"); !gsk || gsk->empty()) {
+    options->environment["GSK_RENDERER"] = "gl";
+  }
   if (auto gtk_theme = env->GetVar("GTK_THEME");
       !gtk_theme || gtk_theme->empty()) {
     options->environment["GTK_THEME"] = "Amelia-MD3";

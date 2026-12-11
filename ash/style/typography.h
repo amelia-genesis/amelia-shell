@@ -8,6 +8,7 @@
 #include <string>
 
 #include "ash/ash_export.h"
+#include "base/observer_list_types.h"
 #include "ui/gfx/font_list.h"
 
 namespace views {
@@ -72,9 +73,18 @@ enum class ASH_EXPORT TypographyToken {
 
 class ASH_EXPORT TypographyProvider {
  public:
+  class Observer : public base::CheckedObserver {
+   public:
+    virtual void OnTypographyChanged() = 0;
+  };
+
   static const TypographyProvider* Get();
   static void SetUiFontFamily(const std::string& family);
+  static void SetUiFont(const std::string& family, int base_size_px);
   static std::string GetUiFontFamily();
+  static int GetUiFontSize();
+  static void AddObserver(Observer* observer);
+  static void RemoveObserver(Observer* observer);
 
   TypographyProvider() = default;
   virtual ~TypographyProvider();

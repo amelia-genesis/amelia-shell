@@ -1,5 +1,6 @@
 #include "ash/amelia_shell/amelia_personalization_window.h"
 
+#include <algorithm>
 #include <array>
 #include <memory>
 #include <string>
@@ -10,8 +11,10 @@
 #include "ash/amelia_shell/amelia_file_picker.h"
 #include "ash/amelia_shell/amelia_personalization_store.h"
 #include "ash/amelia_store/store_window.h"
+#include "ash/public/cpp/window_properties.h"
 #include "ash/shell.h"
 #include "ash/style/color_palette_controller.h"
+#include "ash/style/combobox.h"
 #include "ash/style/dark_light_mode_controller_impl.h"
 #include "ash/style/mojom/color_scheme.mojom-shared.h"
 #include "ash/style/pill_button.h"
@@ -24,16 +27,20 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/strings/string_util.h"
+#include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/thread_pool.h"
 #include "cc/paint/paint_flags.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "ui/aura/window.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/image_model.h"
+#include "ui/base/models/simple_combobox_model.h"
 #include "ui/chromeos/styles/cros_tokens_color_mappings.h"
 #include "ui/gfx/canvas.h"
+#include "ui/gfx/font_list.h"
 #include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/gfx/image/image_skia.h"
@@ -61,6 +68,8 @@ views::Widget* g_personalization_widget = nullptr;
 AmeliaPersonalizationWindowDelegate* g_personalization_view = nullptr;
 views::Widget* g_store_widget = nullptr;
 ash::amelia_store::AmeliaStoreView* g_store_view = nullptr;
+
+constexpr std::array<int, 4> kFontSizeOptions = {11, 12, 13, 14};
 
 class ColorSwatchButton : public views::Button {
   METADATA_HEADER(ColorSwatchButton, views::Button)
@@ -97,7 +106,7 @@ class WallpaperTileButton : public views::Button {
                       bool selected,
                       PressedCallback callback)
       : views::Button(std::move(callback)) {
-    SetPreferredSize(gfx::Size(168, 122));
+    SetPreferredSize(gfx::Size(152, 114));
     SetLayoutManager(std::make_unique<views::BoxLayout>(
         views::BoxLayout::Orientation::kVertical, gfx::Insets(6), 4));
     SetBackground(views::CreateRoundedRectBackground(
@@ -105,7 +114,7 @@ class WallpaperTileButton : public views::Button {
                  : cros_tokens::kCrosSysSystemOnBase,
         12));
     thumb_ = AddChildView(std::make_unique<views::ImageView>());
-    thumb_->SetImageSize(gfx::Size(156, 88));
+    thumb_->SetImageSize(gfx::Size(140, 80));
     auto* lbl = AddChildView(std::make_unique<views::Label>(title));
     lbl->SetHorizontalAlignment(gfx::ALIGN_LEFT);
     lbl->SetElideBehavior(gfx::ELIDE_TAIL);
@@ -128,6 +137,43 @@ class WallpaperTileButton : public views::Button {
 BEGIN_METADATA(WallpaperTileButton)
 END_METADATA
 
+class PapirusIconTileButton : public views::Button {
+  METADATA_HEADER(PapirusIconTileButton, views::Button)
+
+ public:
+  PapirusIconTileButton(const std::u16string& name, PressedCallback callback)
+      : views::Button(std::move(callback)) {
+    SetPreferredSize(gfx::Size(196, 40));
+    auto* layout = SetLayoutManager(std::make_unique<views::BoxLayout>(
+        views::BoxLayout::Orientation::kHorizontal, gfx::Insets::VH(6, 10), 8));
+    layout->set_cross_axis_alignment(
+        views::BoxLayout::CrossAxisAlignment::kCenter);
+    SetBackground(views::CreateRoundedRectBackground(
+        cros_tokens::kCrosSysSystemOnBase, 10));
+    icon_view_ = AddChildView(std::make_unique<views::ImageView>());
+    icon_view_->SetImageSize(gfx::Size(22, 22));
+    auto* lbl = AddChildView(std::make_unique<views::Label>(name));
+    lbl->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+    lbl->SetElideBehavior(gfx::ELIDE_TAIL);
+    ash::TypographyProvider::Get()->StyleLabel(
+        ash::TypographyToken::kCrosAnnotation1, *lbl);
+    lbl->SetEnabledColor(cros_tokens::kCrosSysOnSurface);
+    layout->SetFlexForView(lbl, 1);
+  }
+
+  void SetIconImage(const gfx::ImageSkia& img) {
+    if (!img.isNull()) {
+      icon_view_->SetImage(ui::ImageModel::FromImageSkia(img));
+    }
+  }
+
+ private:
+  raw_ptr<views::ImageView> icon_view_ = nullptr;
+};
+
+BEGIN_METADATA(PapirusIconTileButton)
+END_METADATA
+
 std::unique_ptr<views::Label> MakeCardTitle(const std::u16string& text) {
   auto lbl = std::make_unique<views::Label>(text);
   lbl->SetHorizontalAlignment(gfx::ALIGN_LEFT);
@@ -147,38 +193,68 @@ std::unique_ptr<views::Label> MakeCardSubtitle(const std::u16string& text) {
   return lbl;
 }
 
-class AmeliaPersonalizationPanel final : public views::View,
-                                         public views::TextfieldController {
+std::unique_ptr<views::View> MakeRowDivider() {
+  auto div = std::make_unique<views::View>();
+  div->SetPreferredSize(gfx::Size(1, 1));
+  div->SetBackground(views::CreateSolidBackground(cros_tokens::kCrosSysSeparator));
+  return div;
+}
+
+class AmeliaPersonalizationPanel final
+    : public views::View,
+      public views::TextfieldController,
+      public ash::TypographyProvider::Observer {
   METADATA_HEADER(AmeliaPersonalizationPanel, views::View)
 
  public:
   explicit AmeliaPersonalizationPanel(const PersonalizationCallbacks& callbacks)
       : callbacks_(callbacks) {
     SetLayoutManager(std::make_unique<views::BoxLayout>(
-        views::BoxLayout::Orientation::kVertical, gfx::Insets::VH(8, 8), 16));
+        views::BoxLayout::Orientation::kVertical, gfx::Insets::VH(4, 0), 16));
 
     ReadAmeliaWallpaperConfig(&current_wallpaper_path_,
                               &current_wallpaper_layout_);
-    BuildStatusBanner();
-    BuildThemeCard();
-    BuildWallpaperCard();
-    BuildLauncherLogoCard();
-    BuildIconPackCard();
-    BuildFontCard();
+    all_fonts_ = ListInstalledUiFonts();
+    ash::TypographyProvider::AddObserver(this);
+    RebuildAll();
   }
 
-  ~AmeliaPersonalizationPanel() override = default;
+  ~AmeliaPersonalizationPanel() override {
+    ash::TypographyProvider::RemoveObserver(this);
+  }
+
+  void OnTypographyChanged() override { UpdateTypographyPreview(); }
 
   void ContentsChanged(views::Textfield* sender,
                        const std::u16string& new_contents) override {
     if (sender == papirus_search_) {
       RefreshPapirusGrid(base::UTF16ToUTF8(new_contents));
-    } else if (sender == font_search_) {
-      RefreshFontList(base::UTF16ToUTF8(new_contents));
     }
   }
 
  private:
+  void RebuildAll() {
+    RemoveAllChildViews();
+    status_label_ = nullptr;
+    dark_switch_ = nullptr;
+    wallpaper_grid_ = nullptr;
+    papirus_search_ = nullptr;
+    papirus_list_ = nullptr;
+    icon_pack_list_ = nullptr;
+    font_combobox_ = nullptr;
+    size_combobox_ = nullptr;
+    font_preview_heading_ = nullptr;
+    font_preview_body_ = nullptr;
+
+    BuildThemeCard();
+    BuildWallpaperCard();
+    BuildTypographyCard();
+    BuildLauncherLogoCard();
+    BuildIconPackCard();
+
+    status_label_ = AddChildView(MakeCardSubtitle(u""));
+  }
+
   void SetStatus(const std::string& msg) {
     if (status_label_) {
       status_label_->SetText(base::UTF8ToUTF16(msg));
@@ -203,11 +279,6 @@ class AmeliaPersonalizationPanel final : public views::View,
     }
   }
 
-  void BuildStatusBanner() {
-    status_label_ = AddChildView(MakeCardSubtitle(
-        u"Changes apply live across Amelia Shell without affecting GNOME."));
-  }
-
   void BuildThemeCard() {
     auto* card = AddChildView(std::make_unique<ash::RoundedContainer>(
         ash::RoundedContainer::Behavior::kAllRounded));
@@ -222,7 +293,14 @@ class AmeliaPersonalizationPanel final : public views::View,
     auto* dark_text =
         dark_row->AddChildView(std::make_unique<views::BoxLayoutView>());
     dark_text->SetOrientation(views::BoxLayout::Orientation::kVertical);
-    dark_text->AddChildView(MakeCardSubtitle(u"Dark theme"));
+    auto* dark_title =
+        dark_text->AddChildView(std::make_unique<views::Label>(u"Dark theme"));
+    dark_title->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+    ash::TypographyProvider::Get()->StyleLabel(
+        ash::TypographyToken::kCrosBody1, *dark_title);
+    dark_title->SetEnabledColor(cros_tokens::kCrosSysOnSurface);
+    dark_text->AddChildView(MakeCardSubtitle(
+        u"Use dark surfaces across system menus and apps"));
     dark_row->SetFlexForView(dark_text, 1);
 
     dark_switch_ = dark_row->AddChildView(std::make_unique<ash::Switch>(
@@ -231,31 +309,40 @@ class AmeliaPersonalizationPanel final : public views::View,
     auto* dl = ash::DarkLightModeControllerImpl::Get();
     dark_switch_->SetIsOn(dl ? dl->IsDarkModeEnabled() : true);
 
+    card->AddChildView(MakeRowDivider());
     card->AddChildView(MakeCardSubtitle(u"Dynamic color scheme"));
     auto* scheme_row =
         card->AddChildView(std::make_unique<views::BoxLayoutView>());
     scheme_row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
     scheme_row->SetBetweenChildSpacing(8);
 
+    const std::string saved_scheme =
+        GetAmeliaStringSetting("ash.personalization.color_scheme", "tonal_spot");
     struct SchemeDef {
+      const char* key;
       const char16_t* label;
       ash::style::mojom::ColorScheme scheme;
     };
     constexpr std::array<SchemeDef, 4> kSchemes = {{
-        {u"Tonal Spot", ash::style::mojom::ColorScheme::kTonalSpot},
-        {u"Vibrant", ash::style::mojom::ColorScheme::kVibrant},
-        {u"Expressive", ash::style::mojom::ColorScheme::kExpressive},
-        {u"Neutral", ash::style::mojom::ColorScheme::kNeutral},
+        {"tonal_spot", u"Tonal Spot", ash::style::mojom::ColorScheme::kTonalSpot},
+        {"vibrant", u"Vibrant", ash::style::mojom::ColorScheme::kVibrant},
+        {"expressive", u"Expressive", ash::style::mojom::ColorScheme::kExpressive},
+        {"neutral", u"Neutral", ash::style::mojom::ColorScheme::kNeutral},
     }};
     for (const SchemeDef& def : kSchemes) {
+      const bool active = (saved_scheme == def.key);
       scheme_row->AddChildView(std::make_unique<ash::PillButton>(
           base::BindRepeating(&AmeliaPersonalizationPanel::OnSelectColorScheme,
                               base::Unretained(this), def.scheme,
+                              std::string(def.key),
                               base::UTF16ToUTF8(def.label)),
-          def.label, ash::PillButton::Type::kSecondaryWithoutIcon));
+          def.label,
+          active ? ash::PillButton::Type::kPrimaryWithoutIcon
+                 : ash::PillButton::Type::kSecondaryWithoutIcon));
     }
 
-    card->AddChildView(MakeCardSubtitle(u"Static accent colors"));
+    card->AddChildView(MakeRowDivider());
+    card->AddChildView(MakeCardSubtitle(u"Static accent color"));
     auto* swatch_row =
         card->AddChildView(std::make_unique<views::BoxLayoutView>());
     swatch_row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
@@ -323,6 +410,141 @@ class AmeliaPersonalizationPanel final : public views::View,
     RefreshWallpaperGallery();
   }
 
+  void BuildTypographyCard() {
+    auto* card = AddChildView(std::make_unique<ash::RoundedContainer>(
+        ash::RoundedContainer::Behavior::kAllRounded));
+    card->SetLayoutManager(std::make_unique<views::BoxLayout>(
+        views::BoxLayout::Orientation::kVertical, gfx::Insets(16), 12));
+
+    auto* header_row =
+        card->AddChildView(std::make_unique<views::BoxLayoutView>());
+    header_row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+    header_row->SetCrossAxisAlignment(
+        views::BoxLayout::CrossAxisAlignment::kCenter);
+    auto* title = header_row->AddChildView(MakeCardTitle(u"Typography"));
+    header_row->SetFlexForView(title, 1);
+    header_row->AddChildView(std::make_unique<ash::PillButton>(
+        base::BindRepeating(&AmeliaPersonalizationPanel::OnResetTypography,
+                            base::Unretained(this)),
+        u"Reset to Roboto", ash::PillButton::Type::kSecondaryWithoutIcon));
+
+    const std::string active_font =
+        GetAmeliaStringSetting("ash.personalization.ui_font", "Roboto");
+    const int active_size =
+        GetAmeliaIntSetting("ash.personalization.ui_font_size", 12);
+
+    auto* font_row =
+        card->AddChildView(std::make_unique<views::BoxLayoutView>());
+    font_row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+    font_row->SetCrossAxisAlignment(
+        views::BoxLayout::CrossAxisAlignment::kCenter);
+    font_row->SetBetweenChildSpacing(12);
+    auto* font_text =
+        font_row->AddChildView(std::make_unique<views::BoxLayoutView>());
+    font_text->SetOrientation(views::BoxLayout::Orientation::kVertical);
+    auto* font_lbl = font_text->AddChildView(
+        std::make_unique<views::Label>(u"Interface font"));
+    font_lbl->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+    ash::TypographyProvider::Get()->StyleLabel(
+        ash::TypographyToken::kCrosBody1, *font_lbl);
+    font_lbl->SetEnabledColor(cros_tokens::kCrosSysOnSurface);
+    font_text->AddChildView(
+        MakeCardSubtitle(u"Applied across Amelia Shell, menus, and apps"));
+    font_row->SetFlexForView(font_text, 1);
+
+    std::vector<ui::SimpleComboboxModel::Item> font_items;
+    size_t selected_font_idx = 0;
+    for (size_t i = 0; i < all_fonts_.size(); ++i) {
+      font_items.emplace_back(base::UTF8ToUTF16(all_fonts_[i]));
+      if (all_fonts_[i] == active_font) {
+        selected_font_idx = i;
+      }
+    }
+    if (font_items.empty()) {
+      font_items.emplace_back(u"Roboto");
+      all_fonts_.push_back("Roboto");
+    }
+    font_combobox_ = font_row->AddChildView(std::make_unique<ash::Combobox>(
+        std::make_unique<ui::SimpleComboboxModel>(std::move(font_items))));
+    font_combobox_->SetSelectedIndex(selected_font_idx);
+    font_combobox_->SetSelectionChangedCallback(base::BindRepeating(
+        &AmeliaPersonalizationPanel::OnFontComboboxChanged,
+        base::Unretained(this)));
+
+    card->AddChildView(MakeRowDivider());
+
+    auto* size_row =
+        card->AddChildView(std::make_unique<views::BoxLayoutView>());
+    size_row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+    size_row->SetCrossAxisAlignment(
+        views::BoxLayout::CrossAxisAlignment::kCenter);
+    size_row->SetBetweenChildSpacing(12);
+    auto* size_text =
+        size_row->AddChildView(std::make_unique<views::BoxLayoutView>());
+    size_text->SetOrientation(views::BoxLayout::Orientation::kVertical);
+    auto* size_lbl =
+        size_text->AddChildView(std::make_unique<views::Label>(u"Font size"));
+    size_lbl->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+    ash::TypographyProvider::Get()->StyleLabel(
+        ash::TypographyToken::kCrosBody1, *size_lbl);
+    size_lbl->SetEnabledColor(cros_tokens::kCrosSysOnSurface);
+    size_text->AddChildView(
+        MakeCardSubtitle(u"Adjust base text scale for the desktop shell"));
+    size_row->SetFlexForView(size_text, 1);
+
+    std::vector<ui::SimpleComboboxModel::Item> size_items;
+    size_t selected_size_idx = 1;
+    for (size_t i = 0; i < kFontSizeOptions.size(); ++i) {
+      int px = kFontSizeOptions[i];
+      std::u16string label =
+          base::UTF8ToUTF16(std::to_string(px) + " px" +
+                            (px == 12 ? " (Default)" : ""));
+      size_items.emplace_back(std::move(label));
+      if (px == active_size) {
+        selected_size_idx = i;
+      }
+    }
+    size_combobox_ = size_row->AddChildView(std::make_unique<ash::Combobox>(
+        std::make_unique<ui::SimpleComboboxModel>(std::move(size_items))));
+    size_combobox_->SetSelectedIndex(selected_size_idx);
+    size_combobox_->SetSelectionChangedCallback(base::BindRepeating(
+        &AmeliaPersonalizationPanel::OnFontSizeComboboxChanged,
+        base::Unretained(this)));
+
+    auto* preview = card->AddChildView(std::make_unique<views::BoxLayoutView>());
+    preview->SetOrientation(views::BoxLayout::Orientation::kVertical);
+    preview->SetBetweenChildSpacing(4);
+    preview->SetInsideBorderInsets(gfx::Insets::VH(12, 14));
+    preview->SetBackground(views::CreateRoundedRectBackground(
+        cros_tokens::kCrosSysSystemOnBase, 12));
+
+    font_preview_heading_ = preview->AddChildView(std::make_unique<views::Label>(
+        u"Amelia Linux — Tiếng Việt & Typography Preview"));
+    font_preview_heading_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+    font_preview_heading_->SetEnabledColor(cros_tokens::kCrosSysOnSurface);
+
+    font_preview_body_ = preview->AddChildView(std::make_unique<views::Label>(
+        u"The quick brown fox jumps over the lazy dog. 0123456789 — ĂÂĐÊÔƠƯ"));
+    font_preview_body_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+    font_preview_body_->SetMultiLine(true);
+    font_preview_body_->SetEnabledColor(cros_tokens::kCrosSysOnSurfaceVariant);
+
+    UpdateTypographyPreview();
+  }
+
+  void UpdateTypographyPreview() {
+    const std::string fam = ash::TypographyProvider::GetUiFontFamily();
+    const int sz = ash::TypographyProvider::GetUiFontSize();
+    if (font_preview_heading_) {
+      font_preview_heading_->SetFontList(gfx::FontList(
+          {fam, "Roboto"}, gfx::Font::NORMAL, sz + 3, gfx::Font::Weight::MEDIUM));
+    }
+    if (font_preview_body_) {
+      font_preview_body_->SetFontList(gfx::FontList(
+          {fam, "Roboto"}, gfx::Font::NORMAL, sz, gfx::Font::Weight::NORMAL));
+    }
+  }
+
   void BuildLauncherLogoCard() {
     auto* card = AddChildView(std::make_unique<ash::RoundedContainer>(
         ash::RoundedContainer::Behavior::kAllRounded));
@@ -330,7 +552,7 @@ class AmeliaPersonalizationPanel final : public views::View,
         views::BoxLayout::Orientation::kVertical, gfx::Insets(16), 10));
     card->AddChildView(MakeCardTitle(u"Launcher Logo"));
     card->AddChildView(MakeCardSubtitle(
-        u"Choose the Amelia 8-pointed star, pick any Papirus icon, or upload SVG/PNG."));
+        u"Use the Amelia 8-pointed star, choose a Papirus icon, or upload SVG/PNG."));
 
     auto* btn_row =
         card->AddChildView(std::make_unique<views::BoxLayoutView>());
@@ -348,8 +570,10 @@ class AmeliaPersonalizationPanel final : public views::View,
 
     papirus_search_ = card->AddChildView(std::make_unique<ash::SystemTextfield>(
         ash::SystemTextfield::Type::kMedium));
+    papirus_search_->SetBackgroundMode(
+        ash::SystemTextfield::BackgroundMode::kAlways);
     papirus_search_->SetPlaceholderText(
-        u"Search Papirus icon library (e.g. star, firefox, linux, terminal)...");
+        u"Search Papirus icons (e.g. star, firefox, terminal, linux)...");
     papirus_search_->set_controller(this);
 
     papirus_list_ =
@@ -387,42 +611,10 @@ class AmeliaPersonalizationPanel final : public views::View,
     RefreshIconPackList();
   }
 
-  void BuildFontCard() {
-    auto* card = AddChildView(std::make_unique<ash::RoundedContainer>(
-        ash::RoundedContainer::Behavior::kAllRounded));
-    card->SetLayoutManager(std::make_unique<views::BoxLayout>(
-        views::BoxLayout::Orientation::kVertical, gfx::Insets(16), 10));
-
-    auto* header_row =
-        card->AddChildView(std::make_unique<views::BoxLayoutView>());
-    header_row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
-    header_row->SetCrossAxisAlignment(
-        views::BoxLayout::CrossAxisAlignment::kCenter);
-    auto* title = header_row->AddChildView(MakeCardTitle(u"System Font"));
-    header_row->SetFlexForView(title, 1);
-    header_row->AddChildView(std::make_unique<ash::PillButton>(
-        base::BindRepeating(&AmeliaPersonalizationPanel::OnSelectUiFont,
-                            base::Unretained(this), std::string("Roboto")),
-        u"Reset to Roboto", ash::PillButton::Type::kSecondaryWithoutIcon));
-
-    card->AddChildView(MakeCardSubtitle(
-        u"Enforced across Ash UI and all apps inside Amelia via isolated Fontconfig."));
-
-    font_search_ = card->AddChildView(std::make_unique<ash::SystemTextfield>(
-        ash::SystemTextfield::Type::kMedium));
-    font_search_->SetPlaceholderText(u"Filter installed fonts...");
-    font_search_->set_controller(this);
-
-    font_list_ = card->AddChildView(std::make_unique<views::BoxLayoutView>());
-    font_list_->SetOrientation(views::BoxLayout::Orientation::kVertical);
-    font_list_->SetBetweenChildSpacing(6);
-    all_fonts_ = ListInstalledUiFonts();
-    RefreshFontList("");
-  }
-
   void OnDarkModeToggled() {
     if (auto* dl = ash::DarkLightModeControllerImpl::Get()) {
       const bool target = dark_switch_->GetIsOn();
+      dl->SetAutoScheduleEnabled(false);
       if (dl->IsDarkModeEnabled() != target) {
         dl->ToggleColorMode();
       }
@@ -433,12 +625,13 @@ class AmeliaPersonalizationPanel final : public views::View,
   }
 
   void OnSelectColorScheme(ash::style::mojom::ColorScheme scheme,
+                           const std::string& key,
                            const std::string& label) {
     if (ash::Shell::HasInstance() &&
         ash::Shell::Get()->color_palette_controller()) {
       ash::Shell::Get()->color_palette_controller()->SetColorScheme(
           scheme, callbacks_.account_id, base::DoNothing());
-      SetAmeliaStringSetting("ash.personalization.color_scheme", label);
+      SetAmeliaStringSetting("ash.personalization.color_scheme", key);
       NotifyThemeOrFontChanged();
       SetStatus("Applied Material You scheme: " + label);
     }
@@ -449,9 +642,60 @@ class AmeliaPersonalizationPanel final : public views::View,
         ash::Shell::Get()->color_palette_controller()) {
       ash::Shell::Get()->color_palette_controller()->SetStaticColor(
           color, callbacks_.account_id, base::DoNothing());
+      std::string hex = base::StringPrintf("%02x%02x%02x", SkColorGetR(color),
+                                           SkColorGetG(color),
+                                           SkColorGetB(color));
+      SetAmeliaStringSetting("ash.personalization.color_scheme", "static");
+      SetAmeliaStringSetting("ash.personalization.static_color", hex);
       SetStatus("Applied static accent: " + name);
       NotifyThemeOrFontChanged();
     }
+  }
+
+  void OnFontComboboxChanged() {
+    if (!font_combobox_) {
+      return;
+    }
+    auto idx = font_combobox_->GetSelectedIndex();
+    if (!idx || *idx >= all_fonts_.size()) {
+      return;
+    }
+    const std::string& family = all_fonts_[*idx];
+    const int size = ash::TypographyProvider::GetUiFontSize();
+    SetAmeliaStringSetting("ash.personalization.ui_font", family);
+    ash::TypographyProvider::SetUiFont(family, size);
+    NotifyThemeOrFontChanged();
+    SetStatus("System font updated to: " + family);
+  }
+
+  void OnFontSizeComboboxChanged() {
+    if (!size_combobox_) {
+      return;
+    }
+    auto idx = size_combobox_->GetSelectedIndex();
+    if (!idx || *idx >= kFontSizeOptions.size()) {
+      return;
+    }
+    const int size = kFontSizeOptions[*idx];
+    const std::string family = ash::TypographyProvider::GetUiFontFamily();
+    SetAmeliaIntSetting("ash.personalization.ui_font_size", size);
+    ash::TypographyProvider::SetUiFont(family, size);
+    NotifyThemeOrFontChanged();
+    SetStatus("Font size set to: " + std::to_string(size) + " px");
+  }
+
+  void OnResetTypography() {
+    SetAmeliaStringSetting("ash.personalization.ui_font", "Roboto");
+    SetAmeliaIntSetting("ash.personalization.ui_font_size", 12);
+    ash::TypographyProvider::SetUiFont("Roboto", 12);
+    if (font_combobox_) {
+      font_combobox_->SelectValue(u"Roboto");
+    }
+    if (size_combobox_) {
+      size_combobox_->SetSelectedIndex(1);
+    }
+    NotifyThemeOrFontChanged();
+    SetStatus("Restored default typography (Roboto, 12 px).");
   }
 
   void OnChooseWallpaperFile() {
@@ -509,10 +753,9 @@ class AmeliaPersonalizationPanel final : public views::View,
       }
       const bool selected = (wp.value() == current_wallpaper_path_);
       auto* tile = row->AddChildView(std::make_unique<WallpaperTileButton>(
-              base::UTF8ToUTF16(wp.BaseName().value()), selected,
-              base::BindRepeating(
-                  &AmeliaPersonalizationPanel::ApplyWallpaperChoice,
-                  weak_factory_.GetWeakPtr(), wp)));
+          base::UTF8ToUTF16(wp.BaseName().value()), selected,
+          base::BindRepeating(&AmeliaPersonalizationPanel::ApplyWallpaperChoice,
+                              weak_factory_.GetWeakPtr(), wp)));
       auto tracker = std::make_unique<views::ViewTracker>(tile);
       base::ThreadPool::PostTaskAndReplyWithResult(
           FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
@@ -525,7 +768,7 @@ class AmeliaPersonalizationPanel final : public views::View,
                 gfx::ImageSkia raw = gfx::ImageSkia::CreateFrom1xBitmap(bmp);
                 return gfx::ImageSkiaOperations::CreateResizedImage(
                     raw, skia::ImageOperations::RESIZE_GOOD,
-                    gfx::Size(156, 88));
+                    gfx::Size(140, 80));
               },
               wp),
           base::BindOnce(
@@ -580,7 +823,7 @@ class AmeliaPersonalizationPanel final : public views::View,
       return;
     }
     papirus_list_->RemoveAllChildViews();
-    std::vector<PapirusIconEntry> icons = ListPapirusIcons(query, 24);
+    std::vector<PapirusIconEntry> icons = ListPapirusIcons(query, 18);
     if (icons.empty()) {
       papirus_list_->AddChildView(MakeCardSubtitle(
           u"No matching Papirus icons found in /usr/share/icons/Papirus."));
@@ -589,17 +832,35 @@ class AmeliaPersonalizationPanel final : public views::View,
     }
     views::BoxLayoutView* row = nullptr;
     for (size_t i = 0; i < icons.size(); ++i) {
-      if (i % 4 == 0) {
+      if (i % 3 == 0) {
         row = papirus_list_->AddChildView(
             std::make_unique<views::BoxLayoutView>());
         row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
-        row->SetBetweenChildSpacing(6);
+        row->SetBetweenChildSpacing(8);
       }
-      row->AddChildView(std::make_unique<ash::PillButton>(
-          base::BindRepeating(&AmeliaPersonalizationPanel::OnSelectPapirusLogo,
-                              base::Unretained(this), icons[i].name),
+      auto* tile = row->AddChildView(std::make_unique<PapirusIconTileButton>(
           base::UTF8ToUTF16(icons[i].name),
-          ash::PillButton::Type::kSecondaryWithoutIcon));
+          base::BindRepeating(&AmeliaPersonalizationPanel::OnSelectPapirusLogo,
+                              base::Unretained(this), icons[i].name)));
+      auto tracker = std::make_unique<views::ViewTracker>(tile);
+      base::ThreadPool::PostTaskAndReplyWithResult(
+          FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+          base::BindOnce(
+              [](const base::FilePath& file) {
+                SkBitmap bmp = DecodeImageViaGdkPixbuf(file, 22, 22);
+                if (bmp.drawsNothing()) {
+                  return gfx::ImageSkia();
+                }
+                return gfx::ImageSkia::CreateFrom1xBitmap(bmp);
+              },
+              icons[i].path),
+          base::BindOnce(
+              [](std::unique_ptr<views::ViewTracker> vt, gfx::ImageSkia img) {
+                if (views::View* v = vt->view()) {
+                  static_cast<PapirusIconTileButton*>(v)->SetIconImage(img);
+                }
+              },
+              std::move(tracker)));
     }
     papirus_list_->InvalidateLayout();
   }
@@ -705,50 +966,6 @@ class AmeliaPersonalizationPanel final : public views::View,
     icon_pack_list_->InvalidateLayout();
   }
 
-  void OnSelectUiFont(const std::string& font_family) {
-    SetAmeliaStringSetting("ash.personalization.ui_font", font_family);
-    ash::TypographyProvider::SetUiFontFamily(font_family);
-    NotifyThemeOrFontChanged();
-    RefreshFontList(font_search_ ? base::UTF16ToUTF8(font_search_->GetText())
-                                 : "");
-    SetStatus("System font set to: " + font_family);
-  }
-
-  void RefreshFontList(const std::string& query) {
-    if (!font_list_) {
-      return;
-    }
-    font_list_->RemoveAllChildViews();
-    const std::string active =
-        GetAmeliaStringSetting("ash.personalization.ui_font", "Roboto");
-    const std::string needle = base::ToLowerASCII(query);
-    views::BoxLayoutView* row = nullptr;
-    size_t shown = 0;
-    for (const std::string& font : all_fonts_) {
-      if (!needle.empty() &&
-          base::ToLowerASCII(font).find(needle) == std::string::npos) {
-        continue;
-      }
-      if (shown % 4 == 0) {
-        row = font_list_->AddChildView(
-            std::make_unique<views::BoxLayoutView>());
-        row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
-        row->SetBetweenChildSpacing(6);
-      }
-      const bool is_active = (font == active);
-      row->AddChildView(std::make_unique<ash::PillButton>(
-          base::BindRepeating(&AmeliaPersonalizationPanel::OnSelectUiFont,
-                              base::Unretained(this), font),
-          base::UTF8ToUTF16(font),
-          is_active ? ash::PillButton::Type::kPrimaryWithoutIcon
-                    : ash::PillButton::Type::kSecondaryWithoutIcon));
-      if (++shown >= 28) {
-        break;
-      }
-    }
-    font_list_->InvalidateLayout();
-  }
-
   PersonalizationCallbacks callbacks_;
   std::string current_wallpaper_path_;
   std::string current_wallpaper_layout_ = "fill";
@@ -759,8 +976,10 @@ class AmeliaPersonalizationPanel final : public views::View,
   raw_ptr<ash::SystemTextfield> papirus_search_ = nullptr;
   raw_ptr<views::BoxLayoutView> papirus_list_ = nullptr;
   raw_ptr<views::BoxLayoutView> icon_pack_list_ = nullptr;
-  raw_ptr<ash::SystemTextfield> font_search_ = nullptr;
-  raw_ptr<views::BoxLayoutView> font_list_ = nullptr;
+  raw_ptr<ash::Combobox> font_combobox_ = nullptr;
+  raw_ptr<ash::Combobox> size_combobox_ = nullptr;
+  raw_ptr<views::Label> font_preview_heading_ = nullptr;
+  raw_ptr<views::Label> font_preview_body_ = nullptr;
   base::WeakPtrFactory<AmeliaPersonalizationPanel> weak_factory_{this};
 };
 
@@ -787,12 +1006,13 @@ class AmeliaPersonalizationWindowDelegate final : public views::WidgetDelegate,
     SetBackground(views::CreateSolidBackground(cros_tokens::kCrosSysAppBase));
     SetLayoutManager(std::make_unique<views::FillLayout>());
 
-    auto* scroll = AddChildView(std::make_unique<views::ScrollView>());
+    auto* scroll = AddChildView(std::make_unique<views::ScrollView>(
+        views::ScrollView::ScrollWithLayers::kEnabled));
     scroll->SetBackgroundColor(std::nullopt);
     scroll->ClipHeightTo(0, 10000);
     auto* wrapper = scroll->SetContents(std::make_unique<views::BoxLayoutView>());
     wrapper->SetOrientation(views::BoxLayout::Orientation::kVertical);
-    wrapper->SetBorder(views::CreateEmptyBorder(gfx::Insets(16)));
+    wrapper->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(16, 24)));
     wrapper->AddChildView(CreateAmeliaPersonalizationPanel(callbacks));
     g_personalization_view = this;
   }
@@ -813,7 +1033,7 @@ class AmeliaPersonalizationWindowDelegate final : public views::WidgetDelegate,
 
   gfx::Size CalculatePreferredSize(
       const views::SizeBounds& available_size) const override {
-    return gfx::Size(920, 680);
+    return gfx::Size(860, 660);
   }
 };
 
@@ -877,7 +1097,10 @@ void ShowAmeliaPersonalizationWindow(
   auto* delegate = new AmeliaPersonalizationWindowDelegate(callbacks);
   g_personalization_widget = views::Widget::CreateWindowWithContext(
       delegate, ash::Shell::GetPrimaryRootWindow(),
-      gfx::Rect(120, 60, 920, 680));
+      gfx::Rect(120, 60, 860, 660));
+  if (aura::Window* win = g_personalization_widget->GetNativeWindow()) {
+    win->SetProperty(ash::kAppIDKey, std::string("amelia-wallpaper.desktop"));
+  }
   g_personalization_widget->Show();
 }
 
@@ -898,6 +1121,9 @@ void ShowAmeliaStoreWindow(const std::string& initial_app_id) {
   g_store_widget = views::Widget::CreateWindowWithContext(
       store_view, ash::Shell::GetPrimaryRootWindow(),
       gfx::Rect(80, 40, 1120, 720));
+  if (aura::Window* win = g_store_widget->GetNativeWindow()) {
+    win->SetProperty(ash::kAppIDKey, std::string("amelia-store.desktop"));
+  }
   new StoreWidgetTracker(g_store_widget);
   g_store_widget->Show();
 }

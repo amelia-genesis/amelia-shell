@@ -18,6 +18,7 @@
 #include "ash/system/network/network_utils.h"
 #include "ash/system/network/tray_network_state_model.h"
 #include "ash/system/tray/detailed_view_delegate.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/ptr_util.h"
 #include "base/metrics/user_metrics.h"
 #include "chromeos/ash/components/network/network_connect.h"
@@ -187,6 +188,8 @@ void NetworkDetailedViewController::OnNetworkListItemSelected(
           UserMetricsAction("StatusArea_Network_ConnectConfigured"));
       if (auto* network_connect = NetworkConnect::Get()) {
         network_connect->ConnectToNetworkId(network->guid);
+      } else if (auto* config = model_->cros_network_config()) {
+        config->StartConnect(network->guid, base::DoNothing());
       }
       return;
     }

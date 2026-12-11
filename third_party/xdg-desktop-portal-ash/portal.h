@@ -23,6 +23,7 @@ struct Variant {
     kString,
     kBool,
     kDoubleArray,
+    kDoubleTuple3,
     kStringArray,
   };
 
@@ -36,6 +37,7 @@ struct Variant {
   static Variant String(std::string value);
   static Variant Bool(bool value);
   static Variant DoubleArray(std::vector<double> value);
+  static Variant DoubleTuple3(double r, double g, double b);
   static Variant StringArray(std::vector<std::string> value);
 
   // Short text form used by the self-test output.
@@ -69,7 +71,8 @@ class PortalDaemon {
   static const char kInterfaceInhibit[];     // org.freedesktop.impl.portal.Inhibit
   static const char kInterfaceWallpaper[];   // org.freedesktop.impl.portal.Wallpaper
   static const char kInterfaceGlobalShortcuts[];  // org.freedesktop.impl.portal.GlobalShortcuts
-  static const char kAppearanceNamespace[];  // org.freedesktop.appearance
+  static const char kAppearanceNamespace[];
+  static const char kWmPreferencesNamespace[];
 
   PortalDaemon() = default;
 
@@ -115,6 +118,7 @@ class PortalDaemon {
 
   dbus_uint32_t color_scheme() const { return color_scheme_; }
   const std::string& accent_color() const { return accent_color_; }
+  Variant accent_color_variant() const;
   dbus_uint32_t contrast() const { return contrast_; }
   dbus_uint32_t active_inhibitors() const { return active_inhibitors_; }
 

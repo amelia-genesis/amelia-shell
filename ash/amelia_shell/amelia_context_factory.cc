@@ -1015,9 +1015,18 @@ AmeliaContextFactory::~AmeliaContextFactory() {
   child_sinks_.clear();
   sync_task_sequence_ = nullptr;
   shared_image_interface_.reset();
+  raster_context_provider_.reset();
+  software_raster_interface_.reset();
+  software_context_support_.reset();
+  raster_implementation_.reset();
+  gpu_control_.reset();
+  transfer_buffer_.reset();
+  raster_helper_.reset();
   if (raster_decoder_) {
-    raster_decoder_->Destroy(/*have_context=*/true);
+    raster_decoder_->Destroy(true);
+    raster_decoder_.reset();
   }
+  command_buffer_.reset();
 }
 
 void AmeliaContextFactory::FlushGpuWork() {
@@ -1358,7 +1367,9 @@ void AmeliaContextFactory::FulfillPassCopyRequests(
           shared_image_interface_->CreateSharedImageForSoftwareCompositor(
               {viz::SinglePlaneFormat::kBGRA_8888, result_rect.size(),
                gfx::ColorSpace::CreateSRGB(),
-               gpu::SHARED_IMAGE_USAGE_CPU_WRITE_ONLY, "AmeliaCopyOutput"});
+               gpu::SHARED_IMAGE_USAGE_CPU_WRITE_ONLY |
+                   gpu::SHARED_IMAGE_USAGE_DISPLAY_READ,
+               "AmeliaCopyOutput"});
       bool copied = false;
       if (shared_image) {
         if (auto mapping = shared_image->Map()) {
@@ -1370,7 +1381,6 @@ void AmeliaContextFactory::FulfillPassCopyRequests(
         request->SendError(viz::CopyOutputResult::Error::kUnknown);
         continue;
       }
-      FlushGpuWork();
       viz::ReleaseCallback release_callback = base::BindOnce(
           [](scoped_refptr<gpu::ClientSharedImage> image,
              const gpu::SyncToken& sync_token, bool) {

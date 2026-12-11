@@ -4,6 +4,7 @@
 
 #include "ash/style/typography.h"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <optional>
@@ -15,10 +16,15 @@
 #include "base/containers/fixed_flat_map.h"
 #include "base/no_destructor.h"
 #include "base/notreached.h"
+#include "base/observer_list.h"
 #include "base/sequence_checker.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/thread_annotations.h"
+#include "ui/base/resource/resource_bundle.h"
 #include "ui/gfx/font.h"
 #include "ui/gfx/font_list.h"
+#include "ui/gfx/platform_font_skia.h"
+#include "ui/native_theme/native_theme.h"
 #include "ui/views/controls/label.h"
 
 namespace ash {
@@ -250,32 +256,64 @@ class TypographyProviderImpl : public TypographyProvider {
         font_list_cache_[std::to_underlying(converted_token)];
     if (!list.has_value()) {
       const FontInfo& info = LookupInfo(converted_token);
+      const int adjusted_size = std::max(9, info.size + (ui_font_size_ - 12));
       list.emplace(FontNames(info.family, ui_font_family_), info.style,
-                   info.size, info.weight);
+                   adjusted_size, info.weight);
     }
     return *list;
   }
 
   int ResolveLineHeight(TypographyToken token) const override {
-    return LookupInfo(ConvertToken(token)).line_height;
+    const FontInfo& info = LookupInfo(ConvertToken(token));
+    return std::max(12, info.line_height + (ui_font_size_ - 12));
   }
 
-  void SetUiFontFamilyImpl(const std::string& family) {
+  void SetUiFontImpl(const std::string& family, int base_size_px) {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
     const std::string normalized = family.empty() ? "Roboto" : family;
-    if (ui_font_family_ == normalized) {
+    const int clamped_size = std::clamp(base_size_px, 10, 18);
+    if (ui_font_family_ == normalized && ui_font_size_ == clamped_size) {
       return;
     }
     ui_font_family_ = normalized;
+    ui_font_size_ = clamped_size;
     for (auto& entry : font_list_cache_) {
       entry.reset();
     }
-    gfx::FontList::SetDefaultFontDescription(ui_font_family_ + ", 12px");
+    gfx::FontList::SetDefaultFontDescription(
+        ui_font_family_ + ", " + base::NumberToString(ui_font_size_) + "px");
+    gfx::PlatformFontSkia::ReloadDefaultFont();
+    if (ui::ResourceBundle::HasSharedInstance()) {
+      ui::ResourceBundle::GetSharedInstance().ReloadFonts();
+    }
+    for (auto& observer : observers_) {
+      observer.OnTypographyChanged();
+    }
+    if (auto* theme = ui::NativeTheme::GetInstanceForNativeUi()) {
+      theme->NotifyOnNativeThemeUpdated();
+    }
+  }
+
+  void SetUiFontFamilyImpl(const std::string& family) {
+    SetUiFontImpl(family, ui_font_size_);
   }
 
   std::string GetUiFontFamilyImpl() const {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
     return ui_font_family_;
+  }
+
+  int GetUiFontSizeImpl() const {
+    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+    return ui_font_size_;
+  }
+
+  void AddObserverImpl(TypographyProvider::Observer* observer) {
+    observers_.AddObserver(observer);
+  }
+
+  void RemoveObserverImpl(TypographyProvider::Observer* observer) {
+    observers_.RemoveObserver(observer);
   }
 
  private:
@@ -309,6 +347,8 @@ class TypographyProviderImpl : public TypographyProvider {
   static constexpr size_t kNumTokens =
       std::to_underlying(TypographyToken::kMaxValue) + 1;
   std::string ui_font_family_ = "Roboto";
+  int ui_font_size_ = 12;
+  base::ObserverList<TypographyProvider::Observer> observers_;
   mutable std::array<std::optional<gfx::FontList>, kNumTokens> font_list_cache_
       GUARDED_BY_CONTEXT(sequence_checker_);
 
@@ -330,8 +370,25 @@ void TypographyProvider::SetUiFontFamily(const std::string& family) {
   GetTypographyProviderMutable()->SetUiFontFamilyImpl(family);
 }
 
+void TypographyProvider::SetUiFont(const std::string& family,
+                                   int base_size_px) {
+  GetTypographyProviderMutable()->SetUiFontImpl(family, base_size_px);
+}
+
 std::string TypographyProvider::GetUiFontFamily() {
   return GetTypographyProviderMutable()->GetUiFontFamilyImpl();
+}
+
+int TypographyProvider::GetUiFontSize() {
+  return GetTypographyProviderMutable()->GetUiFontSizeImpl();
+}
+
+void TypographyProvider::AddObserver(Observer* observer) {
+  GetTypographyProviderMutable()->AddObserverImpl(observer);
+}
+
+void TypographyProvider::RemoveObserver(Observer* observer) {
+  GetTypographyProviderMutable()->RemoveObserverImpl(observer);
 }
 
 TypographyProvider::~TypographyProvider() = default;

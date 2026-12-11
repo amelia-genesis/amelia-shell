@@ -8,6 +8,7 @@
 #include <memory>
 #include <string>
 
+#include "ash/public/cpp/wallpaper/wallpaper_controller_observer.h"
 #include "ash/public/cpp/wallpaper/wallpaper_types.h"
 #include "base/files/file_path.h"
 #include "base/files/file_path_watcher.h"
@@ -23,14 +24,12 @@ class WallpaperControllerImpl;
 
 namespace ash::amelia {
 
-// Loads, decodes (in-process), applies, and live-watches desktop wallpapers for
-// standalone amelia-shell via Ash's native WallpaperControllerImpl.
-class AmeliaWallpaperManager final {
+class AmeliaWallpaperManager final : public ash::WallpaperControllerObserver {
  public:
   AmeliaWallpaperManager();
   AmeliaWallpaperManager(const AmeliaWallpaperManager&) = delete;
   AmeliaWallpaperManager& operator=(const AmeliaWallpaperManager&) = delete;
-  ~AmeliaWallpaperManager();
+  ~AmeliaWallpaperManager() override;
 
   void Initialize(ash::WallpaperControllerImpl* controller,
                   const AccountId& account_id,
@@ -38,6 +37,8 @@ class AmeliaWallpaperManager final {
   void Shutdown();
 
   void ReloadFromConfig();
+  void ForceReloadFromConfig();
+  void OnWallpaperChanged() override;
 
   void SetOpenPickerCallback(base::RepeatingClosure callback);
   void OpenWallpaperPicker();
@@ -57,6 +58,8 @@ class AmeliaWallpaperManager final {
   base::FilePath last_applied_path_;
   ash::WallpaperLayout last_applied_layout_ =
       ash::WALLPAPER_LAYOUT_CENTER_CROPPED;
+  bool applying_wallpaper_ = false;
+  int reapply_attempts_ = 0;
   std::unique_ptr<base::FilePathWatcher> watcher_;
   base::RepeatingClosure open_picker_callback_;
   base::WeakPtrFactory<AmeliaWallpaperManager> weak_factory_{this};

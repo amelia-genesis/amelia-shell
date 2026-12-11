@@ -137,6 +137,7 @@ std::string EscapeCssString(const std::string& input) {
 
 void ReadAmeliaThemePrefs(const base::FilePath& config_home,
                           std::string* out_ui_font,
+                          int* out_ui_font_size,
                           std::string* out_icon_theme) {
   base::FilePath state_path =
       config_home.Append("amelia-shell").Append("settings-state.json");
@@ -153,6 +154,10 @@ void ReadAmeliaThemePrefs(const base::FilePath& config_home,
   if (const std::string* font = dict->FindString("ash.personalization.ui_font");
       font && !font->empty()) {
     *out_ui_font = *font;
+  }
+  if (std::optional<int> sz = dict->FindInt("ash.personalization.ui_font_size");
+      sz && *sz >= 10 && *sz <= 18) {
+    *out_ui_font_size = *sz;
   }
   if (const std::string* icon =
           dict->FindString("ash.personalization.icon_theme");
@@ -294,11 +299,13 @@ void AmeliaThemeSync::SyncNow() {
       dark_light_controller_ && dark_light_controller_->IsDarkModeEnabled();
   const base::FilePath config_home = GetXdgConfigHome();
   std::string ui_font = "Roboto";
+  int ui_font_size = 12;
   std::string icon_theme = is_dark ? "Amelia-Icons-Dark" : "Amelia-Icons";
-  ReadAmeliaThemePrefs(config_home, &ui_font, &icon_theme);
-  ash::TypographyProvider::SetUiFontFamily(ui_font);
+  ReadAmeliaThemePrefs(config_home, &ui_font, &ui_font_size, &icon_theme);
+  ash::TypographyProvider::SetUiFont(ui_font, ui_font_size);
   WriteIsolatedFontconfig(config_home, ui_font);
   const std::string css_font = EscapeCssString(ui_font);
+  const int gtk_pt = std::max(8, ui_font_size - 2);
 
   const SkColor primary = cp->GetColor(cros_tokens::kCrosSysPrimary);
   const SkColor on_primary = cp->GetColor(cros_tokens::kCrosSysOnPrimary);
@@ -411,6 +418,16 @@ void AmeliaThemeSync::SyncNow() {
       ToHexRgb(header).c_str(), ToHexRgb(on_surface).c_str());
 
   WriteAtomicFile(theme_dir.Append("gtk-3.0").Append("gtk.css"), gtk3_css);
+  const std::string gtk_settings =
+      "[Settings]\n"
+      "gtk-decoration-layout=:minimize,maximize,close\n"
+      "gtk-font-name=" + ui_font + " " + std::to_string(gtk_pt) + "\n"
+      "gtk-icon-theme-name=" + icon_theme + "\n"
+      "gtk-application-prefer-dark-theme=" + (is_dark ? "1" : "0") + "\n";
+  WriteAtomicFile(theme_dir.Append("gtk-3.0").Append("settings.ini"),
+                  gtk_settings);
+  WriteAtomicFile(theme_dir.Append("gtk-4.0").Append("settings.ini"),
+                  gtk_settings);
 
   const base::FilePath foot_dir =
       config_home.Append("amelia-shell").Append("foot");
@@ -445,9 +462,12 @@ void AmeliaThemeSync::SyncNow() {
   RunIsolatedGSettings({"gsettings", "set", "org.gnome.desktop.interface",
                         "icon-theme", icon_theme});
   RunIsolatedGSettings({"gsettings", "set", "org.gnome.desktop.interface",
-                        "font-name", ui_font + " 10"});
+                        "font-name", ui_font + " " + std::to_string(gtk_pt)});
   RunIsolatedGSettings({"gsettings", "set", "org.gnome.desktop.interface",
-                        "document-font-name", ui_font + " 11"});
+                        "document-font-name",
+                        ui_font + " " + std::to_string(gtk_pt + 1)});
+  RunIsolatedGSettings({"gsettings", "set", "org.gnome.desktop.wm.preferences",
+                        "button-layout", ":minimize,maximize,close"});
 }
 
 }  // namespace ash::amelia

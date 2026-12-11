@@ -18,6 +18,8 @@ const char PortalDaemon::kInterfaceInhibit[] = "org.freedesktop.impl.portal.Inhi
 const char PortalDaemon::kInterfaceWallpaper[] = "org.freedesktop.impl.portal.Wallpaper";
 const char PortalDaemon::kInterfaceGlobalShortcuts[] = "org.freedesktop.impl.portal.GlobalShortcuts";
 const char PortalDaemon::kAppearanceNamespace[] = "org.freedesktop.appearance";
+const char PortalDaemon::kWmPreferencesNamespace[] =
+    "org.gnome.desktop.wm.preferences";
 
 Variant Variant::Uint32(dbus_uint32_t value) {
   Variant v;
@@ -47,6 +49,13 @@ Variant Variant::DoubleArray(std::vector<double> value) {
   return v;
 }
 
+Variant Variant::DoubleTuple3(double r, double g, double b) {
+  Variant v;
+  v.kind = kDoubleTuple3;
+  v.double_array = {r, g, b};
+  return v;
+}
+
 Variant Variant::StringArray(std::vector<std::string> value) {
   Variant v;
   v.kind = kStringArray;
@@ -66,14 +75,15 @@ std::string Variant::ToDebugString() const {
       return "'" + string_value + "'";
     case kBool:
       return uint_value ? "true" : "false";
-    case kDoubleArray: {
-      std::string out = "[";
+    case kDoubleArray:
+    case kDoubleTuple3: {
+      std::string out = kind == kDoubleTuple3 ? "(" : "[";
       for (size_t i = 0; i < double_array.size(); ++i) {
         if (i != 0) out += ", ";
         std::snprintf(buf, sizeof(buf), "%.2f", double_array[i]);
         out += buf;
       }
-      return out + "]";
+      return out + (kind == kDoubleTuple3 ? ")" : "]");
     }
     case kStringArray: {
       std::string out = "[";
@@ -99,6 +109,8 @@ const char* VariantTypeSignature(const Variant& value) {
       return "b";
     case Variant::kDoubleArray:
       return "ad";
+    case Variant::kDoubleTuple3:
+      return "(ddd)";
     case Variant::kStringArray:
       return "as";
   }
@@ -127,6 +139,18 @@ void AppendVariantValue(DBusMessageIter* parent, const Variant& value) {
       dbus_message_iter_open_container(parent, DBUS_TYPE_ARRAY, "d", &arr);
       for (double d : value.double_array) dbus_message_iter_append_basic(&arr, DBUS_TYPE_DOUBLE, &d);
       dbus_message_iter_close_container(parent, &arr);
+      break;
+    }
+    case Variant::kDoubleTuple3: {
+      DBusMessageIter st;
+      dbus_message_iter_open_container(parent, DBUS_TYPE_STRUCT, nullptr, &st);
+      double r = value.double_array.size() > 0 ? value.double_array[0] : 0.10;
+      double g = value.double_array.size() > 1 ? value.double_array[1] : 0.45;
+      double b = value.double_array.size() > 2 ? value.double_array[2] : 0.91;
+      dbus_message_iter_append_basic(&st, DBUS_TYPE_DOUBLE, &r);
+      dbus_message_iter_append_basic(&st, DBUS_TYPE_DOUBLE, &g);
+      dbus_message_iter_append_basic(&st, DBUS_TYPE_DOUBLE, &b);
+      dbus_message_iter_close_container(parent, &st);
       break;
     }
     case Variant::kStringArray: {
@@ -266,11 +290,31 @@ void PortalDaemon::EmitSettingChanged(const std::string& namespace_name, const s
 
 // ---- Settings ----
 
+Variant PortalDaemon::accent_color_variant() const {
+  if (accent_color_.size() == 7 && accent_color_[0] == '#') {
+    unsigned int r = 0, g = 0, b = 0;
+    if (std::sscanf(accent_color_.c_str() + 1, "%2x%2x%2x", &r, &g, &b) == 3) {
+      return Variant::DoubleTuple3(r / 255.0, g / 255.0, b / 255.0);
+    }
+  }
+  if (accent_color_ == "teal") return Variant::DoubleTuple3(0.0, 0.54, 0.48);
+  if (accent_color_ == "green") return Variant::DoubleTuple3(0.18, 0.49, 0.20);
+  if (accent_color_ == "orange") return Variant::DoubleTuple3(0.96, 0.49, 0.0);
+  if (accent_color_ == "red") return Variant::DoubleTuple3(0.85, 0.11, 0.38);
+  if (accent_color_ == "purple") return Variant::DoubleTuple3(0.36, 0.42, 0.75);
+  return Variant::DoubleTuple3(0.10, 0.45, 0.91);
+}
+
 Variant PortalDaemon::SettingsRead(const std::string& ns, const std::string& key) {
-  if (ns != kAppearanceNamespace) return Variant();
-  if (key == "color-scheme") return Variant::Uint32(color_scheme_);
-  if (key == "accent-color") return Variant::String(accent_color_);
-  if (key == "contrast") return Variant::Uint32(contrast_);
+  if (ns == kAppearanceNamespace) {
+    if (key == "color-scheme") return Variant::Uint32(color_scheme_);
+    if (key == "accent-color") return accent_color_variant();
+    if (key == "contrast") return Variant::Uint32(contrast_);
+  } else if (ns == kWmPreferencesNamespace) {
+    if (key == "button-layout") {
+      return Variant::String(":minimize,maximize,close");
+    }
+  }
   return Variant();
 }
 
@@ -278,8 +322,10 @@ Dict PortalDaemon::SettingsReadAll(const std::string& ns) {
   Dict dict;
   if (ns == kAppearanceNamespace) {
     dict["color-scheme"] = Variant::Uint32(color_scheme_);
-    dict["accent-color"] = Variant::String(accent_color_);
+    dict["accent-color"] = accent_color_variant();
     dict["contrast"] = Variant::Uint32(contrast_);
+  } else if (ns == kWmPreferencesNamespace) {
+    dict["button-layout"] = Variant::String(":minimize,maximize,close");
   }
   return dict;
 }

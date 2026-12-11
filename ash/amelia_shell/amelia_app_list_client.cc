@@ -504,6 +504,10 @@ void AmeliaAppListClient::SetNativeAppLauncher(NativeAppLauncher launcher) {
   native_app_launcher_ = std::move(launcher);
 }
 
+void AmeliaAppListClient::SetWindowActivator(WindowActivator activator) {
+  window_activator_ = std::move(activator);
+}
+
 void AmeliaAppListClient::ReloadAppsAndIcons() {
   SyncDesktopEntries();
   const std::vector<base::FilePath> icon_dirs = GetXdgIconSearchDirs();
@@ -550,6 +554,12 @@ void AmeliaAppListClient::LaunchById(const std::string& id) {
     }
     return;
   }
+  if (window_activator_ && window_activator_.Run(id)) {
+    if (controller_) {
+      controller_->DismissAppList();
+    }
+    return;
+  }
   auto it = entries_by_id_.find(id);
   if (it != entries_by_id_.end()) {
     LaunchDesktopApp(it->second);
@@ -557,6 +567,61 @@ void AmeliaAppListClient::LaunchById(const std::string& id) {
   if (controller_) {
     controller_->DismissAppList();
   }
+}
+
+std::string AmeliaAppListClient::FindDesktopIdForWindow(
+    const std::string& app_id,
+    const std::string& title) const {
+  if (!app_id.empty()) {
+    if (entries_by_id_.count(app_id)) {
+      return app_id;
+    }
+    if (entries_by_id_.count(app_id + ".desktop")) {
+      return app_id + ".desktop";
+    }
+    const std::string lower_app = base::ToLowerASCII(app_id);
+    std::string stripped = lower_app;
+    if (base::EndsWith(stripped, ".desktop")) {
+      stripped.resize(stripped.size() - 8);
+    }
+    for (const DesktopAppEntry& e : ordered_entries_) {
+      std::string lower_id = base::ToLowerASCII(e.desktop_id);
+      std::string id_stem = base::EndsWith(lower_id, ".desktop")
+                                ? lower_id.substr(0, lower_id.size() - 8)
+                                : lower_id;
+      if (lower_id == lower_app || id_stem == stripped) {
+        return e.desktop_id;
+      }
+      if (!e.startup_wm_class.empty() &&
+          base::ToLowerASCII(e.startup_wm_class) == stripped) {
+        return e.desktop_id;
+      }
+    }
+    for (const DesktopAppEntry& e : ordered_entries_) {
+      std::vector<std::string> argv = ParseExecCommand(e.exec, e.desktop_id);
+      if (!argv.empty()) {
+        std::string bin =
+            base::ToLowerASCII(base::FilePath(argv[0]).BaseName().value());
+        if (bin == stripped ||
+            (stripped.size() >= 4 && bin.find(stripped) != std::string::npos)) {
+          return e.desktop_id;
+        }
+      }
+      if (base::ToLowerASCII(e.name) == stripped) {
+        return e.desktop_id;
+      }
+    }
+  }
+  if (!title.empty()) {
+    const std::string lower_title = base::ToLowerASCII(title);
+    for (const DesktopAppEntry& e : ordered_entries_) {
+      if (!e.name.empty() &&
+          base::ToLowerASCII(e.name) == lower_title) {
+        return e.desktop_id;
+      }
+    }
+  }
+  return {};
 }
 
 const DesktopAppEntry* AmeliaAppListClient::FindEntryById(

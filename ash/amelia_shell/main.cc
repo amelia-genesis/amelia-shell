@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include <fcntl.h>
+#include <pwd.h>
 #include <signal.h>
 #include <unistd.h>
 
@@ -21,18 +22,21 @@
 #include "ash/amelia_shell/amelia_audio_client.h"
 #include "ash/amelia_shell/amelia_context_factory.h"
 #include "ash/amelia_shell/amelia_desktop_entry.h"
-#include "ash/amelia_shell/amelia_power_client.h"
 #include "ash/amelia_shell/amelia_file_picker.h"
+#include "ash/amelia_shell/amelia_network_config.h"
 #include "ash/amelia_shell/amelia_personalization_store.h"
 #include "ash/amelia_shell/amelia_personalization_window.h"
+#include "ash/amelia_shell/amelia_power_client.h"
 #include "ash/amelia_shell/amelia_settings_window.h"
 #include "ash/amelia_shell/amelia_shelf_controller.h"
 #include "ash/amelia_shell/amelia_shell_delegate.h"
 #include "ash/amelia_shell/amelia_shell_ipc.h"
 #include "ash/amelia_shell/amelia_theme_sync.h"
 #include "ash/amelia_shell/amelia_wallpaper_manager.h"
+#include "ash/amelia_shell/amelia_wifi_dialog.h"
 #include "ash/app_list/app_list_controller_impl.h"
 #include "ash/constants/ash_paths.h"
+#include "ash/constants/ash_pref_names.h"
 #include "ash/host/ash_window_tree_host.h"
 #include "ash/keyboard/ui/keyboard_ui.h"
 #include "ash/keyboard/ui/keyboard_ui_factory.h"
@@ -50,8 +54,11 @@
 #include "ash/session/session_controller_impl.h"
 #include "ash/shell.h"
 #include "ash/shell_init_params.h"
+#include "ash/style/color_palette_controller.h"
+#include "ash/style/dark_light_mode_controller_impl.h"
 #include "ash/style/typography.h"
 #include "ash/system/model/system_tray_model.h"
+#include "ash/system/night_light/night_light_controller_impl.h"
 #include "ash/wallpaper/wallpaper_controller_impl.h"
 #include "base/at_exit.h"
 #include "base/base_paths.h"
@@ -82,6 +89,8 @@
 #include "base/process/kill.h"
 #include "base/process/launch.h"
 #include "base/run_loop.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
 #include "base/system/system_monitor.h"
 #include "base/task/single_thread_task_executor.h"
 #include "base/task/thread_pool/thread_pool_instance.h"
@@ -100,6 +109,8 @@
 #include "chromeos/ash/components/signin/identity_manager_provider.h"
 #include "chromeos/ash/components/sync/sync_service_provider.h"
 #include "chromeos/ash/components/system/fake_statistics_provider.h"
+#include "chromeos/ash/services/bluetooth_config/in_process_instance.h"
+#include "chromeos/ash/services/network_config/in_process_instance.h"
 #include "chromeos/dbus/constants/dbus_paths.h"
 #include "chromeos/dbus/power/power_manager_client.h"
 #include "chromeos/dbus/power/power_policy_controller.h"
@@ -110,12 +121,14 @@
 #include "components/exo/wayland/server.h"
 #include "components/exo/wm_helper.h"
 #include "components/prefs/in_memory_pref_store.h"
+#include "components/prefs/json_pref_store.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/pref_service_factory.h"
 #include "components/session_manager/core/session_manager.h"
 #include "components/session_manager/core/session_manager_delegate.h"
 #include "components/user_manager/user_manager_impl.h"
+#include "dbus/bus.h"
 #include "device/bluetooth/dbus/bluez_dbus_manager.h"
 #include "device/bluetooth/floss/floss_dbus_manager.h"
 #include "device/bluetooth/floss/floss_features.h"
@@ -150,23 +163,140 @@
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/image/image.h"
 #include "ui/gfx/image/image_skia.h"
+#include "ui/message_center/message_center.h"
 #include "ui/ozone/public/ozone_platform.h"
 #include "ui/views/layout/layout_provider.h"
 #include "ui/views/views_delegate.h"
 #include "ui/views/widget/widget.h"
+#include "ui/views/window/frame_view.h"
 #include "ui/wm/core/wm_state.h"
 #include "url/gurl.h"
 
 namespace {
 
-constexpr char kDefaultUserEmail[] = "amelia@localhost";
-constexpr char kDefaultUserHash[] = "amelia-user-hash";
+struct LinuxUserIdentity {
+  std::string display_name;
+  std::string email;
+  std::string user_hash;
+};
+
+LinuxUserIdentity ResolveLinuxUserIdentity() {
+  LinuxUserIdentity id;
+  std::string username;
+  std::string gecos_name;
+  if (struct passwd* pw = getpwuid(getuid())) {
+    if (pw->pw_name && *pw->pw_name) {
+      username = pw->pw_name;
+    }
+    if (pw->pw_gecos && *pw->pw_gecos) {
+      std::string gecos(pw->pw_gecos);
+      size_t comma = gecos.find(',');
+      if (comma != std::string::npos) {
+        gecos = gecos.substr(0, comma);
+      }
+      gecos_name =
+          std::string(base::TrimWhitespaceASCII(gecos, base::TRIM_ALL));
+    }
+  }
+  if (username.empty()) {
+    if (const char* env_user = std::getenv("USER"); env_user && *env_user) {
+      username = env_user;
+    } else {
+      username = "user";
+    }
+  }
+  char host_buf[256] = {};
+  std::string hostname = "amelia";
+  if (gethostname(host_buf, sizeof(host_buf) - 1) == 0 && host_buf[0] != '\0') {
+    hostname = host_buf;
+  }
+  id.display_name = gecos_name.empty() ? username : gecos_name;
+  id.email = username + "@" + hostname;
+  id.user_hash = username + "-user-hash";
+  return id;
+}
 
 std::unique_ptr<PrefService> CreateInMemoryPrefService(
     scoped_refptr<PrefRegistrySimple> registry) {
   PrefServiceFactory factory;
   factory.set_user_prefs(base::MakeRefCounted<InMemoryPrefStore>());
   return factory.Create(std::move(registry));
+}
+
+std::unique_ptr<PrefService> CreatePersistentPrefService(
+    scoped_refptr<PrefRegistrySimple> registry,
+    const base::FilePath& file_path) {
+  auto store = base::MakeRefCounted<JsonPrefStore>(file_path);
+  store->ReadPrefs();
+  PrefServiceFactory factory;
+  factory.set_user_prefs(store);
+  return factory.Create(std::move(registry));
+}
+
+void RestorePersistedSettings(ash::Shell* shell,
+                              PrefService* user_prefs,
+                              const AccountId& account_id) {
+  base::DictValue state = ash::amelia::LoadAmeliaSettingsState();
+  if (std::optional<bool> dark =
+          state.FindBool("ash.personalization.dark_mode")) {
+    if (auto* dlm = ash::DarkLightModeControllerImpl::Get()) {
+      dlm->SetAutoScheduleEnabled(false);
+    }
+    if (user_prefs) {
+      user_prefs->SetBoolean(ash::prefs::kDarkModeEnabled, *dark);
+    }
+  }
+  if (auto* palette = shell->color_palette_controller()) {
+    const std::string* scheme_str =
+        state.FindString("ash.personalization.color_scheme");
+    const std::string* static_hex =
+        state.FindString("ash.personalization.static_color");
+    if (scheme_str && *scheme_str == "static" && static_hex &&
+        static_hex->size() == 6) {
+      uint32_t rgb = 0;
+      if (base::HexStringToUInt(*static_hex, &rgb)) {
+        palette->SetStaticColor(SkColorSetRGB((rgb >> 16) & 0xFF,
+                                              (rgb >> 8) & 0xFF, rgb & 0xFF),
+                                account_id, base::DoNothing());
+      }
+    } else if (scheme_str) {
+      if (*scheme_str == "vibrant") {
+        palette->SetColorScheme(ash::style::mojom::ColorScheme::kVibrant,
+                                account_id, base::DoNothing());
+      } else if (*scheme_str == "expressive") {
+        palette->SetColorScheme(ash::style::mojom::ColorScheme::kExpressive,
+                                account_id, base::DoNothing());
+      } else if (*scheme_str == "neutral") {
+        palette->SetColorScheme(ash::style::mojom::ColorScheme::kNeutral,
+                                account_id, base::DoNothing());
+      } else if (*scheme_str == "tonal_spot") {
+        palette->SetColorScheme(ash::style::mojom::ColorScheme::kTonalSpot,
+                                account_id, base::DoNothing());
+      }
+    }
+  }
+  if (std::optional<bool> nl = state.FindBool("ash.display.night_light")) {
+    if (auto* ctrl = shell->night_light_controller()) {
+      ctrl->SetEnabled(*nl);
+    }
+  }
+  if (std::optional<bool> lc =
+          state.FindBool("ash.accessibility.large_cursor")) {
+    if (auto* a11y = shell->accessibility_controller()) {
+      a11y->large_cursor().SetEnabled(*lc);
+    }
+  }
+  if (std::optional<bool> hc =
+          state.FindBool("ash.accessibility.high_contrast")) {
+    if (auto* a11y = shell->accessibility_controller()) {
+      a11y->high_contrast().SetEnabled(*hc);
+    }
+  }
+  if (std::optional<bool> dnd = state.FindBool("ash.notifications.dnd")) {
+    if (auto* mc = message_center::MessageCenter::Get()) {
+      mc->SetQuietMode(*dnd);
+    }
+  }
 }
 
 void LaunchDetachedArgv(const std::vector<std::string>& argv) {
@@ -214,6 +344,14 @@ class AmeliaViewsDelegate final : public views::ViewsDelegate {
     if (!params->parent && !params->context && ash::Shell::HasInstance()) {
       params->context = ash::Shell::GetRootWindowForNewWindows();
     }
+  }
+
+  std::unique_ptr<views::FrameView> CreateDefaultFrameView(
+      views::Widget* widget) override {
+    if (ash::Shell::HasInstance()) {
+      return ash::Shell::Get()->CreateDefaultFrameView(widget);
+    }
+    return views::ViewsDelegate::CreateDefaultFrameView(widget);
   }
 };
 
@@ -797,6 +935,18 @@ class AmeliaSystemTrayClient final : public ash::SystemTrayClient {
   void ShowPaletteSettings() override { OpenNativeSection("personalization"); }
   void ShowEnterpriseInfo() override { OpenNativeSection("about"); }
   void ShowNetworkConfigure(const std::string& network_id) override {
+    if (network_id.starts_with("wifi:")) {
+      ash::amelia::ShowAmeliaWifiPasswordDialog(
+          network_id.substr(5),
+          base::BindOnce([](bool connected) {
+            if (connected) {
+              if (auto* cfg = ash::amelia::AmeliaCrosNetworkConfig::Get()) {
+                cfg->RefreshNow(false);
+              }
+            }
+          }));
+      return;
+    }
     OpenNativeSection("network");
   }
   void ShowNetworkCreate(const std::string& type) override {
@@ -1017,9 +1167,16 @@ int main(int argc, char** argv) {
 
   ash::amelia::ScopedAmeliaDiscardableMemoryAllocator discardable_allocator;
 
-  base::FeatureList::InitInstance(
-      cmd->GetSwitchValueASCII("enable-features"),
-      cmd->GetSwitchValueASCII("disable-features"));
+  std::string enable_features = cmd->GetSwitchValueASCII("enable-features");
+  std::string disable_features = cmd->GetSwitchValueASCII("disable-features");
+  if (enable_features.find("Floss") == std::string::npos &&
+      disable_features.find("Floss") == std::string::npos) {
+    if (!disable_features.empty()) {
+      disable_features.push_back(',');
+    }
+    disable_features += "Floss";
+  }
+  base::FeatureList::InitInstance(enable_features, disable_features);
   memory_consumer_registry.Get().OnFeatureListInitialized();
 
   mojo::core::InitFeatures();
@@ -1081,19 +1238,19 @@ int main(int argc, char** argv) {
   context_factory->Initialize();
   env->set_context_factory(context_factory.get());
 
-  // Initialize standalone ChromeOS/Ash DBus fakes and service singletons.
   auto local_registry = base::MakeRefCounted<PrefRegistrySimple>();
-  ash::RegisterLocalStatePrefs(local_registry.get(), /*for_test=*/true);
-  auto local_state = CreateInMemoryPrefService(std::move(local_registry));
+  ash::RegisterLocalStatePrefs(local_registry.get(), true);
+  auto local_state = CreatePersistentPrefService(
+      std::move(local_registry), user_data_dir.Append("local_state.json"));
 
   auto signin_registry = base::MakeRefCounted<PrefRegistrySimple>();
-  ash::RegisterSigninProfilePrefs(signin_registry.get(), "US",
-                                  /*for_test=*/true);
+  ash::RegisterSigninProfilePrefs(signin_registry.get(), "US", true);
   auto signin_prefs = CreateInMemoryPrefService(std::move(signin_registry));
 
   auto user_registry = base::MakeRefCounted<PrefRegistrySimple>();
   ash::RegisterUserProfilePrefs(user_registry.get(), "US", true);
-  auto user_prefs = CreateInMemoryPrefService(std::move(user_registry));
+  auto user_prefs = CreatePersistentPrefService(
+      std::move(user_registry), user_data_dir.Append("user_prefs.json"));
   ash::SetShowDeskButtonInShelfPref(user_prefs.get(), true);
 
   base::RunLoop run_loop;
@@ -1122,11 +1279,38 @@ int main(int argc, char** argv) {
       new AmeliaInputMethodManager(
           ui::OzonePlatform::GetInstance()->GetInputController()));
 
+  scoped_refptr<dbus::Bus> system_bus;
+  if (!use_fake_dbus && !floss::features::IsFlossEnabled() &&
+      base::PathExists(base::FilePath("/run/dbus/system_bus_socket"))) {
+    dbus::Bus::Options bus_options;
+    bus_options.bus_type = dbus::Bus::SYSTEM;
+    bus_options.connection_type = dbus::Bus::PRIVATE;
+    bus_options.dbus_task_runner = io_thread.task_runner();
+    system_bus = base::MakeRefCounted<dbus::Bus>(std::move(bus_options));
+  }
   if (floss::features::IsFlossEnabled()) {
     floss::FlossDBusManager::InitializeFake();
+  } else if (system_bus) {
+    bluez::BluezDBusManager::Initialize(system_bus.get());
   } else {
     bluez::BluezDBusManager::InitializeFake();
   }
+  ash::bluetooth_config::SetPrefs(user_prefs.get(), local_state.get());
+  auto network_config = std::make_unique<ash::amelia::AmeliaCrosNetworkConfig>();
+  network_config->SetPasswordPromptCallback(base::BindRepeating(
+      [](ash::amelia::AmeliaCrosNetworkConfig* cfg, const std::string& ssid) {
+        ash::amelia::ShowAmeliaWifiPasswordDialog(
+            ssid, base::BindOnce(
+                      [](ash::amelia::AmeliaCrosNetworkConfig* net_cfg,
+                         bool connected) {
+                        if (connected && net_cfg) {
+                          net_cfg->RefreshNow(false);
+                        }
+                      },
+                      base::Unretained(cfg)));
+      },
+      base::Unretained(network_config.get())));
+  ash::network_config::OverrideInProcessInstanceForTesting(network_config.get());
   ash::RgbkbdClient::InitializeFake();
   if (use_fake_dbus) {
     chromeos::PowerManagerClient::InitializeFake();
@@ -1154,9 +1338,10 @@ int main(int argc, char** argv) {
       ash::system::StatisticsProvider::LoadingState::kFinished);
   audio::GlobalSoundsManager::Create(base::DoNothing());
   ash::LoginState::Initialize();
-  ash::TypographyProvider::SetUiFontFamily(
+  ash::TypographyProvider::SetUiFont(
       ash::amelia::GetAmeliaStringSetting("ash.personalization.ui_font",
-                                          "Roboto"));
+                                          "Roboto"),
+      ash::amelia::GetAmeliaIntSetting("ash.personalization.ui_font_size", 12));
 
   ash::ShellInitParams init_params;
   init_params.delegate = std::make_unique<ash::amelia::AmeliaShellDelegate>();
@@ -1188,19 +1373,18 @@ int main(int argc, char** argv) {
       run_loop.QuitClosure());
   shell->session_controller()->SetClient(session_client.get());
 
-  const AccountId account_id = AccountId::FromUserEmail(kDefaultUserEmail);
-  user_manager->EnsureUser(account_id, user_manager::UserType::kRegular,
-                           /*is_ephemeral=*/true);
-  session_manager->CreateSession(account_id, kDefaultUserHash,
-                                 /*new_user=*/false,
-                                 /*has_active_session=*/false);
+  const LinuxUserIdentity linux_user = ResolveLinuxUserIdentity();
+  const AccountId account_id = AccountId::FromUserEmail(linux_user.email);
+  user_manager->EnsureUser(account_id, user_manager::UserType::kRegular, false);
+  session_manager->CreateSession(account_id, linux_user.user_hash, false,
+                                 false);
 
   ash::UserSession user_session;
   user_session.session_id = 1;
   user_session.user_info.type = user_manager::UserType::kRegular;
   user_session.user_info.account_id = account_id;
-  user_session.user_info.display_name = "Amelia";
-  user_session.user_info.display_email = kDefaultUserEmail;
+  user_session.user_info.display_name = linux_user.display_name;
+  user_session.user_info.display_email = linux_user.email;
   shell->session_controller()->UpdateUserSession(std::move(user_session));
   shell->session_controller()->SetUserSessionOrder({1});
 
@@ -1210,11 +1394,18 @@ int main(int argc, char** argv) {
   shell->session_controller()->SetSessionInfo(session_info);
   session_manager->SetSessionState(session_manager::SessionState::ACTIVE);
   shell->session_controller()->NotifyFirstSessionReady();
+  RestorePersistedSettings(shell, user_prefs.get(), account_id);
   app_list_client->Initialize(shell->app_list_controller(), user_data_dir);
   shelf_controller->Initialize(app_list_client.get(), user_data_dir);
+  app_list_client->SetWindowActivator(base::BindRepeating(
+      [](ash::amelia::AmeliaShelfController* shelf, const std::string& id) {
+        return shelf ? shelf->ActivateOrToggleApp(id, true) : false;
+      },
+      base::Unretained(shelf_controller.get())));
   wallpaper_manager->Initialize(shell->wallpaper_controller(), account_id,
                                 user_data_dir);
   theme_sync->Initialize();
+  network_config->Start();
   ash::amelia::ApplyLauncherLogoFromSettings();
 
   ash::amelia::PersonalizationCallbacks pers_callbacks;
@@ -1351,7 +1542,8 @@ int main(int argc, char** argv) {
     close(sig_pipe[1]);
   }
 
-  // Ordered teardown matching Ash ownership constraints.
+  user_prefs->CommitPendingWrite();
+  local_state->CommitPendingWrite();
   wayland_server.reset();
   exo_display.reset();
   wm_helper.reset();
@@ -1378,6 +1570,10 @@ int main(int argc, char** argv) {
   ash::Shell::DeleteInstance();
   base::RunLoop().RunUntilIdle();
 
+  network_config->Stop();
+  ash::network_config::OverrideInProcessInstanceForTesting(nullptr);
+  network_config.reset();
+  ash::bluetooth_config::Shutdown();
   dlc_client.reset();
   layout_provider.reset();
   views_delegate.reset();
@@ -1395,6 +1591,12 @@ int main(int argc, char** argv) {
   } else {
     bluez::BluezDBusManager::Shutdown();
   }
+  if (system_bus) {
+    system_bus->ShutdownOnDBusThreadAndBlock();
+    system_bus.reset();
+  }
+  user_prefs->CommitPendingWrite();
+  local_state->CommitPendingWrite();
   ash::input_method::InputMethodManager::Shutdown();
   audio::GlobalSoundsManager::Shutdown();
   ash::CrasAudioHandler::Shutdown();

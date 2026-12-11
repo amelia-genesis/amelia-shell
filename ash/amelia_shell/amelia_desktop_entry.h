@@ -35,6 +35,7 @@ struct DesktopAppEntry {
   std::string try_exec;
   std::string icon;
   std::string working_dir;
+  std::string startup_wm_class;
   std::vector<std::string> only_show_in;
   std::vector<std::string> not_show_in;
   bool terminal = false;

@@ -360,7 +360,7 @@ int RunDaemon(PortalDaemon* daemon) {
   daemon->EmitSettingChanged(PortalDaemon::kAppearanceNamespace, "color-scheme",
                              Variant::Uint32(daemon->color_scheme()));
   daemon->EmitSettingChanged(PortalDaemon::kAppearanceNamespace, "accent-color",
-                             Variant::String(daemon->accent_color()));
+                             daemon->accent_color_variant());
   daemon->EmitSettingChanged(PortalDaemon::kAppearanceNamespace, "contrast",
                              Variant::Uint32(daemon->contrast()));
 
@@ -386,7 +386,7 @@ int RunDaemon(PortalDaemon* daemon) {
                                      Variant::Uint32(daemon->color_scheme()));
         } else if (key == "accent-color") {
           daemon->EmitSettingChanged(PortalDaemon::kAppearanceNamespace, key,
-                                     Variant::String(daemon->accent_color()));
+                                     daemon->accent_color_variant());
         } else if (key == "contrast") {
           daemon->EmitSettingChanged(PortalDaemon::kAppearanceNamespace, key,
                                      Variant::Uint32(daemon->contrast()));
