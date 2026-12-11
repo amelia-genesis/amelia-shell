@@ -22,6 +22,16 @@ free_disk() {
   df -h /
 }
 
+install_helper_deps() {
+  sudo apt-get update
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    build-essential meson ninja-build pkgconf python3 python3-jinja2 \
+    libdbus-1-dev libdrm-dev libgbm-dev libpixman-1-dev \
+    libwayland-bin libwayland-dev wayland-protocols \
+    libxcb1-dev libxcb-composite0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+    libxkbcommon-dev
+}
+
 install_deps() {
   sudo apt-get update
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -76,9 +86,7 @@ objs = sorted({
     for line in inp.stdout.splitlines()
     if line.strip().strip("'").endswith(".o")
 })
-start = idx * len(objs) // total
-end = (idx + 1) * len(objs) // total
-chunk = objs[start:end]
+chunk = objs[idx::total]
 print(f"Object shard {idx}/{total}: {len(chunk)} targets of {len(objs)} total .o", flush=True)
 if not chunk:
     sys.exit(0)
@@ -92,7 +100,7 @@ cmd.extend(chunk)
 subprocess.run(cmd, check=True)
 PY
   if [[ "$dry_run" != "--dry-run" ]]; then
-    ccache -s || true
+    ccache -sv || ccache -s || true
   fi
 }
 
@@ -120,8 +128,39 @@ build_helpers() {
 
 build_final() {
   ninja -C "$OUT_DIR" -j"$(nproc)" default
-  build_helpers
-  ccache -s || true
+  if [[ "${SKIP_HELPERS:-0}" != "1" ]]; then
+    build_helpers
+  fi
+  ccache -sv || ccache -s || true
+}
+
+prune_caches() {
+  local keep_key="${1:-}"
+  if ! command -v gh >/dev/null 2>&1; then
+    return 0
+  fi
+  KEEP_KEY="$keep_key" python3 - <<'PY' || true
+import json, os, subprocess
+
+keep_key = os.environ.get("KEEP_KEY", "")
+res = subprocess.run(
+    ["gh", "cache", "list", "--limit", "100", "--json", "id,key"],
+    capture_output=True, text=True,
+)
+if res.returncode != 0 or not res.stdout.strip():
+    raise SystemExit(0)
+
+caches = json.loads(res.stdout)
+for entry in caches:
+    key = entry.get("key", "")
+    cid = str(entry.get("id", ""))
+    if not cid or key == keep_key:
+        continue
+    is_legacy = key.startswith("amelia-ccache-main-") or key.startswith("amelia-ccache-s")
+    is_old_v2 = key.startswith("amelia-ccache-v2-main-") or key.startswith("amelia-ccache-v2-s")
+    if is_legacy or is_old_v2:
+        subprocess.run(["gh", "cache", "delete", cid], check=False)
+PY
 }
 
 package_deb() {
@@ -134,14 +173,16 @@ package_deb() {
 
 case "$CMD" in
   free-disk) free_disk ;;
+  install-helper-deps) install_helper_deps ;;
   install-deps) install_deps ;;
   configure-gn) configure_gn ;;
   build-obj-shard) build_obj_shard "${2:-}" "${3:-}" "${4:-}" ;;
   build-helpers) build_helpers ;;
   build-final) build_final ;;
+  prune-caches) prune_caches "${2:-}" ;;
   package-deb) package_deb ;;
   *)
-    echo "Usage: $0 {free-disk|install-deps|configure-gn|build-obj-shard|build-helpers|build-final|package-deb}" >&2
+    echo "Usage: $0 {free-disk|install-helper-deps|install-deps|configure-gn|build-obj-shard|build-helpers|build-final|prune-caches|package-deb}" >&2
     exit 1
     ;;
 esac

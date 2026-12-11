@@ -8,10 +8,19 @@ on:
   workflow_dispatch:
     inputs:
       force_fanout:
-        description: Force parallel 4-shard cold build
+        description: Force parallel cold/sharded build
         required: false
         type: boolean
         default: false
+      shard_count:
+        description: Number of parallel compile shards in fanout mode
+        required: false
+        type: choice
+        options:
+          - "4"
+          - "6"
+          - "8"
+        default: "6"
 
 concurrency:
   group: amelia-deb-${{ github.ref }}
@@ -23,7 +32,7 @@ permissions:
 
 env:
   CCACHE_DIR: /tmp/ccache
-  CCACHE_MAXSIZE: 4G
+  CCACHE_MAXSIZE: 3.5G
   CCACHE_COMPRESS: "true"
   CCACHE_COMPRESSLEVEL: "6"
   CCACHE_NOHASHDIR: "true"
@@ -33,33 +42,87 @@ env:
 jobs:
   detect-mode:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
       mode: ${{ steps.mode.outputs.mode }}
+      shard_count: ${{ steps.mode.outputs.shard_count }}
     steps:
-      - name: Check existing main ccache
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Check existing main ccache v2
         id: check
         uses: actions/cache/restore@v4
         with:
           path: /tmp/ccache
-          key: amelia-ccache-main-${{ github.run_id }}
-          restore-keys: amelia-ccache-main-
+          key: amelia-ccache-v2-main-${{ github.run_id }}
+          restore-keys: amelia-ccache-v2-main-
           lookup-only: true
 
       - name: Select execution mode
         id: mode
+        env:
+          FORCE_FANOUT: ${{ inputs.force_fanout }}
+          SHARD_COUNT_INPUT: ${{ inputs.shard_count }}
+          CACHE_KEY: ${{ steps.check.outputs.cache-matched-key }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
         run: |
-          if [[ "${{ inputs.force_fanout == true }}" == "true" || -z "${{ steps.check.outputs.cache-matched-key }}" ]]; then
+          SHARD_COUNT="${SHARD_COUNT_INPUT:-6}"
+          echo "shard_count=${SHARD_COUNT}" >> "$GITHUB_OUTPUT"
+
+          if [[ "$FORCE_FANOUT" == "true" || -z "$CACHE_KEY" ]]; then
             echo "mode=fanout" >> "$GITHUB_OUTPUT"
+            echo "Selected mode: fanout (cold or forced, shards=${SHARD_COUNT})"
+            exit 0
+          fi
+
+          NEEDS_FANOUT="false"
+          if [[ "$EVENT_NAME" == "pull_request" && "${PR_CHANGED_FILES:-0}" -gt 40 ]]; then
+            NEEDS_FANOUT="true"
+          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            CHANGED="$(git diff --name-only HEAD~1 HEAD || true)"
+            COUNT="$(printf '%s\n' "$CHANGED" | sed '/^$/d' | wc -l)"
+            if [[ "$COUNT" -gt 40 ]]; then
+              NEEDS_FANOUT="true"
+            elif printf '%s\n' "$CHANGED" | grep -Eq '^(args\.gn\.amelia|BUILD\.gn|build/|base/.*\.h$|ui/.*\.h$|cc/.*\.h$|ash/public/.*\.h$|third_party/.*\.h$)'; then
+              NEEDS_FANOUT="true"
+            fi
+          fi
+
+          if [[ "$NEEDS_FANOUT" == "true" ]]; then
+            echo "mode=fanout" >> "$GITHUB_OUTPUT"
+            echo "Selected mode: fanout (large or core header diff, shards=${SHARD_COUNT})"
           else
             echo "mode=fast" >> "$GITHUB_OUTPUT"
+            echo "Selected mode: fast (warm ccache v2)"
           fi
-          echo "Selected mode: $(tail -n1 "$GITHUB_OUTPUT")"
+
+  build-helpers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install helper build dependencies
+        run: bash scripts/ci-common.sh install-helper-deps
+
+      - name: Build sommelier and xdg-desktop-portal-ash
+        run: bash scripts/ci-common.sh build-helpers
+
+      - name: Upload helper binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: amelia-helpers-${{ github.run_id }}
+          path: out/Amelia/helpers
+          retention-days: 1
 
   build-fast:
-    needs: detect-mode
+    needs: [detect-mode, build-helpers]
     if: needs.detect-mode.outputs.mode == 'fast'
     runs-on: ubuntu-24.04
-    timeout-minutes: 330
+    timeout-minutes: 180
     steps:
       - name: Free runner disk space
         run: |
@@ -88,24 +151,37 @@ jobs:
           bash scripts/ci-common.sh install-deps
           bash scripts/fetch-toolchains.sh
 
-      - name: Restore ccache main
+      - name: Download prebuilt helpers
+        uses: actions/download-artifact@v4
+        with:
+          name: amelia-helpers-${{ github.run_id }}
+          path: out/Amelia/helpers
+
+      - name: Restore ccache main v2
         uses: actions/cache/restore@v4
         with:
           path: /tmp/ccache
-          key: amelia-ccache-main-${{ github.run_id }}
-          restore-keys: amelia-ccache-main-
+          key: amelia-ccache-v2-main-${{ github.run_id }}
+          restore-keys: amelia-ccache-v2-main-
 
       - name: Configure GN & build Amelia Shell
         run: |
+          chmod +x out/Amelia/helpers/* || true
           bash scripts/ci-common.sh configure-gn
-          bash scripts/ci-common.sh build-final
+          SKIP_HELPERS=1 bash scripts/ci-common.sh build-final
 
-      - name: Save ccache main
+      - name: Save ccache main v2
         if: github.event_name != 'pull_request'
         uses: actions/cache/save@v4
         with:
           path: /tmp/ccache
-          key: amelia-ccache-main-${{ github.run_id }}
+          key: amelia-ccache-v2-main-${{ github.run_id }}
+
+      - name: Prune old ccaches
+        if: success() && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/ci-common.sh prune-caches "amelia-ccache-v2-main-${{ github.run_id }}"
 
       - name: Build .deb package
         run: bash scripts/ci-common.sh package-deb
@@ -129,82 +205,17 @@ jobs:
   fanout-shards:
     needs: detect-mode
     if: needs.detect-mode.outputs.mode == 'fanout'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 210
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3]
-    steps:
-      - name: Free runner disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost /usr/local/share/powershell || true
-          df -h /
-
-      - uses: actions/checkout@v4
-
-      - name: Restore toolchains cache
-        id: tc-restore
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            buildtools/linux64/gn
-            third_party/llvm-build
-            third_party/rust-toolchain
-            third_party/llvm-libclang
-            third_party/node/linux
-            third_party/node/node_modules
-            third_party/typescript/linux-amd64
-            third_party/devtools-frontend/src/third_party/esbuild
-            third_party/dawn/tools/golang
-          key: amelia-toolchains-${{ hashFiles('scripts/fetch-toolchains.sh') }}
-
-      - name: Install apt deps & ensure toolchains
-        run: |
-          bash scripts/ci-common.sh install-deps
-          bash scripts/fetch-toolchains.sh
-
-      - name: Save toolchains cache
-        if: steps.tc-restore.outputs.cache-hit != 'true' && matrix.shard == 0
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            buildtools/linux64/gn
-            third_party/llvm-build
-            third_party/rust-toolchain
-            third_party/llvm-libclang
-            third_party/node/linux
-            third_party/node/node_modules
-            third_party/typescript/linux-amd64
-            third_party/devtools-frontend/src/third_party/esbuild
-            third_party/dawn/tools/golang
-          key: amelia-toolchains-${{ hashFiles('scripts/fetch-toolchains.sh') }}
-
-      - name: Restore previous shard ${{ matrix.shard }} ccache
-        uses: actions/cache/restore@v4
-        with:
-          path: /tmp/ccache
-          key: amelia-ccache-s${{ matrix.shard }}-${{ github.run_id }}
-          restore-keys: |
-            amelia-ccache-s${{ matrix.shard }}-
-            amelia-ccache-main-
-
-      - name: Configure & compile object shard ${{ matrix.shard }}/4
-        run: |
-          bash scripts/ci-common.sh configure-gn
-          bash scripts/ci-common.sh build-obj-shard "${{ matrix.shard }}" 4
-
-      - name: Save shard ${{ matrix.shard }} ccache
-        if: success() || failure()
-        uses: actions/cache/save@v4
-        with:
-          path: /tmp/ccache
-          key: amelia-ccache-s${{ matrix.shard }}-${{ github.run_id }}
+    uses: ./.github/workflows/_build-shard.yml
+    with:
+      shard_count: "${{ needs.detect-mode.outputs.shard_count }}"
+      ccache_prefix: amelia-ccache-v2
+      run_id: "${{ github.run_id }}"
 
   fanout-final:
-    needs: fanout-shards
+    needs: [detect-mode, fanout-shards, build-helpers]
+    if: needs.detect-mode.outputs.mode == 'fanout'
     runs-on: ubuntu-24.04
-    timeout-minutes: 210
+    timeout-minutes: 180
     steps:
       - name: Free runner disk space
         run: |
@@ -232,30 +243,64 @@ jobs:
         run: |
           bash scripts/ci-common.sh install-deps
           bash scripts/fetch-toolchains.sh
+
+      - name: Download prebuilt helpers
+        uses: actions/download-artifact@v4
+        with:
+          name: amelia-helpers-${{ github.run_id }}
+          path: out/Amelia/helpers
 
       - name: Restore shard 0 ccache
         uses: actions/cache/restore@v4
         with:
           path: /tmp/ccache-s0
-          key: amelia-ccache-s0-${{ github.run_id }}
+          key: amelia-ccache-v2-s0-${{ github.run_id }}
 
       - name: Restore shard 1 ccache
         uses: actions/cache/restore@v4
         with:
           path: /tmp/ccache-s1
-          key: amelia-ccache-s1-${{ github.run_id }}
+          key: amelia-ccache-v2-s1-${{ github.run_id }}
 
       - name: Restore shard 2 ccache
         uses: actions/cache/restore@v4
         with:
           path: /tmp/ccache-s2
-          key: amelia-ccache-s2-${{ github.run_id }}
+          key: amelia-ccache-v2-s2-${{ github.run_id }}
 
       - name: Restore shard 3 ccache
         uses: actions/cache/restore@v4
         with:
           path: /tmp/ccache-s3
-          key: amelia-ccache-s3-${{ github.run_id }}
+          key: amelia-ccache-v2-s3-${{ github.run_id }}
+
+      - name: Restore shard 4 ccache
+        if: fromJson(needs.detect-mode.outputs.shard_count) > 4
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/ccache-s4
+          key: amelia-ccache-v2-s4-${{ github.run_id }}
+
+      - name: Restore shard 5 ccache
+        if: fromJson(needs.detect-mode.outputs.shard_count) > 5
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/ccache-s5
+          key: amelia-ccache-v2-s5-${{ github.run_id }}
+
+      - name: Restore shard 6 ccache
+        if: fromJson(needs.detect-mode.outputs.shard_count) > 6
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/ccache-s6
+          key: amelia-ccache-v2-s6-${{ github.run_id }}
+
+      - name: Restore shard 7 ccache
+        if: fromJson(needs.detect-mode.outputs.shard_count) > 7
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/ccache-s7
+          key: amelia-ccache-v2-s7-${{ github.run_id }}
 
       - name: Merge shard ccaches
         run: |
@@ -266,28 +311,26 @@ jobs:
               rm -rf "$d"
             fi
           done
-          ccache -s || true
+          ccache -sv || ccache -s || true
 
       - name: Configure GN & build final Amelia Shell
         run: |
+          chmod +x out/Amelia/helpers/* || true
           bash scripts/ci-common.sh configure-gn
-          bash scripts/ci-common.sh build-final
+          SKIP_HELPERS=1 bash scripts/ci-common.sh build-final
 
-      - name: Save unified ccache main
+      - name: Save unified ccache main v2
         if: github.event_name != 'pull_request'
         uses: actions/cache/save@v4
         with:
           path: /tmp/ccache
-          key: amelia-ccache-main-${{ github.run_id }}
+          key: amelia-ccache-v2-main-${{ github.run_id }}
 
-      - name: Prune temporary shard ccaches
-        if: always() && github.event_name != 'pull_request'
+      - name: Prune temporary and old ccaches
+        if: success() && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          for i in 0 1 2 3; do
-            gh cache delete "amelia-ccache-s${i}-${{ github.run_id }}" || true
-          done
+        run: bash scripts/ci-common.sh prune-caches "amelia-ccache-v2-main-${{ github.run_id }}"
 
       - name: Build .deb package
         run: bash scripts/ci-common.sh package-deb

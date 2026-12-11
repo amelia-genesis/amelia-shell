@@ -142,7 +142,7 @@ void AmeliaStoreView::OpenAppById(const std::string& app_id) {
   }
   initial_app_id_ = app_id;
   for (const StoreAppEntry& app : apps_) {
-    if (app.id == app_id) {
+    if (app.app_id == app_id) {
       ShowDetail(app);
       return;
     }

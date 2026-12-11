@@ -1,0 +1,117 @@
+name: Amelia Shell Build Shards
+
+on:
+  workflow_call:
+    inputs:
+      shard_count:
+        required: false
+        type: string
+        default: "6"
+      ccache_prefix:
+        required: false
+        type: string
+        default: amelia-ccache-v2
+      run_id:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CCACHE_DIR: /tmp/ccache
+  CCACHE_MAXSIZE: 3.5G
+  CCACHE_COMPRESS: "true"
+  CCACHE_COMPRESSLEVEL: "6"
+  CCACHE_NOHASHDIR: "true"
+  CCACHE_BASEDIR: ${{ github.workspace }}
+  CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_ctime,include_file_mtime
+
+jobs:
+  prepare-matrix:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      shards: ${{ steps.gen.outputs.shards }}
+    steps:
+      - name: Build shard index list
+        id: gen
+        env:
+          SHARD_COUNT: ${{ inputs.shard_count }}
+        run: |
+          SHARDS="$(python3 -c 'import json, os; n = max(1, min(12, int(os.environ.get("SHARD_COUNT", "6")))); print(json.dumps(list(range(n))))')"
+          echo "shards=${SHARDS}" >> "$GITHUB_OUTPUT"
+
+  compile-shard:
+    needs: prepare-matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.prepare-matrix.outputs.shards) }}
+    steps:
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost /usr/local/share/powershell || true
+          df -h /
+
+      - uses: actions/checkout@v4
+
+      - name: Restore toolchains cache
+        id: tc-restore
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            buildtools/linux64/gn
+            third_party/llvm-build
+            third_party/rust-toolchain
+            third_party/llvm-libclang
+            third_party/node/linux
+            third_party/node/node_modules
+            third_party/typescript/linux-amd64
+            third_party/devtools-frontend/src/third_party/esbuild
+            third_party/dawn/tools/golang
+          key: amelia-toolchains-${{ hashFiles('scripts/fetch-toolchains.sh') }}
+
+      - name: Install apt deps & ensure toolchains
+        run: |
+          bash scripts/ci-common.sh install-deps
+          bash scripts/fetch-toolchains.sh
+
+      - name: Save toolchains cache
+        if: steps.tc-restore.outputs.cache-hit != 'true' && matrix.shard == 0
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            buildtools/linux64/gn
+            third_party/llvm-build
+            third_party/rust-toolchain
+            third_party/llvm-libclang
+            third_party/node/linux
+            third_party/node/node_modules
+            third_party/typescript/linux-amd64
+            third_party/devtools-frontend/src/third_party/esbuild
+            third_party/dawn/tools/golang
+          key: amelia-toolchains-${{ hashFiles('scripts/fetch-toolchains.sh') }}
+
+      - name: Restore previous shard ${{ matrix.shard }} ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/ccache
+          key: ${{ inputs.ccache_prefix }}-s${{ matrix.shard }}-${{ inputs.run_id }}
+          restore-keys: |
+            ${{ inputs.ccache_prefix }}-s${{ matrix.shard }}-
+            ${{ inputs.ccache_prefix }}-main-
+
+      - name: Configure & compile object shard ${{ matrix.shard }}/${{ inputs.shard_count }}
+        run: |
+          bash scripts/ci-common.sh configure-gn
+          bash scripts/ci-common.sh build-obj-shard "${{ matrix.shard }}" "${{ inputs.shard_count }}"
+
+      - name: Save shard ${{ matrix.shard }} ccache
+        if: success() || failure()
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/ccache
+          key: ${{ inputs.ccache_prefix }}-s${{ matrix.shard }}-${{ inputs.run_id }}

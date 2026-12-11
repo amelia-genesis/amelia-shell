@@ -1,0 +1,57 @@
+name: Amelia Shell Fast Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: amelia-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  fast-checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate shell and Python scripts
+        run: |
+          bash -n debian/bin/amelia-session
+          bash -n debian/bin/amelia-wallpaper
+          bash -n scripts/ci-common.sh
+          bash -n scripts/fetch-toolchains.sh
+          python3 -m py_compile debian/bin/amelia-shell-ctl
+
+      - name: Validate workflows, strings XML, and desktop files
+        run: |
+          if ! python3 -c "import yaml" >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-yaml
+          fi
+          python3 - <<'PY'
+          import glob
+          import xml.etree.ElementTree as ET
+          import yaml
+
+          for wf in sorted(glob.glob(".github/workflows/*.yml")):
+              with open(wf, "r", encoding="utf-8") as fp:
+                  data = yaml.safe_load(fp)
+              assert isinstance(data, dict) and "jobs" in data, f"Invalid workflow: {wf}"
+
+          ET.parse("ash/ash_strings.grd")
+
+          for desktop in sorted(glob.glob("debian/*.desktop")):
+              with open(desktop, "r", encoding="utf-8") as fp:
+                  content = fp.read()
+              assert "[Desktop Entry]" in content, f"Missing header in {desktop}"
+              assert "Name=" in content, f"Missing Name in {desktop}"
+              assert "Exec=" in content, f"Missing Exec in {desktop}"
+
+          print("All workflow, XML, and desktop checks passed.")
+          PY
