@@ -233,9 +233,15 @@ bool AmeliaShelfController::ActivateOrToggleApp(const std::string& app_id,
       return;
     }
     if (auto* desks = ash::DesksController::Get()) {
-      if (const ash::Desk* desk = desks->FindDeskOfWindow(win);
-          desk && desk != desks->active_desk()) {
-        desks->ActivateDesk(desk, ash::DesksSwitchSource::kWindowActivated);
+      for (const auto& desk : desks->desks()) {
+        if (std::find(desk->windows().begin(), desk->windows().end(), win) !=
+            desk->windows().end()) {
+          if (desk.get() != desks->active_desk()) {
+            desks->ActivateDesk(desk.get(),
+                                ash::DesksSwitchSource::kWindowActivated);
+          }
+          break;
+        }
       }
     }
     if (auto* ws = ash::WindowState::Get(win); ws && ws->IsMinimized()) {

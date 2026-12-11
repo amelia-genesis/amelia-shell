@@ -71,11 +71,18 @@ ConnectCommandResult ConnectWifiWithPasswordBlocking(
   return res;
 }
 
-class AmeliaWifiPasswordView final : public views::WidgetDelegateView,
+class AmeliaWifiPasswordView final : public views::WidgetDelegate,
+                                     public views::View,
                                      public views::TextfieldController {
-  METADATA_HEADER(AmeliaWifiPasswordView, views::WidgetDelegateView)
+  METADATA_HEADER(AmeliaWifiPasswordView, views::View)
 
  public:
+  views::Widget* GetWidget() override { return views::View::GetWidget(); }
+  const views::Widget* GetWidget() const override {
+    return views::View::GetWidget();
+  }
+  views::View* GetContentsView() override { return this; }
+
   AmeliaWifiPasswordView(const std::string& ssid,
                          base::OnceCallback<void(bool)> on_done)
       : ssid_(ssid), on_done_(std::move(on_done)) {
