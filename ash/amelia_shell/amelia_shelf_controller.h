@@ -54,6 +54,7 @@ class AmeliaShelfController final : public ash::ShelfModel::ShelfItemFactory,
   void ShelfItemAdded(int index) override;
   void ShelfItemRemoved(int index, const ash::ShelfItem& old_item) override;
   void ShelfItemMoved(int start_index, int target_index) override;
+  void ShelfItemChanged(int index, const ash::ShelfItem& old_item) override;
 
   void OnWindowInitialized(aura::Window* window) override;
 
@@ -86,6 +87,7 @@ class AmeliaShelfController final : public ash::ShelfModel::ShelfItemFactory,
   base::FilePath pins_file_;
   bool loading_pins_ = false;
   bool updating_model_ = false;
+  bool syncing_window_property_ = false;
   std::unordered_map<aura::Window*, std::string> window_to_app_id_;
   std::unordered_map<std::string, std::vector<raw_ptr<aura::Window>>>
       app_id_to_windows_;

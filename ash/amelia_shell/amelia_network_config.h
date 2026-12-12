@@ -1,6 +1,7 @@
 #ifndef ASH_AMELIA_SHELL_AMELIA_NETWORK_CONFIG_H_
 #define ASH_AMELIA_SHELL_AMELIA_NETWORK_CONFIG_H_
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -13,42 +14,20 @@
 
 namespace ash::amelia {
 
-struct NetworkSnapshot {
-  struct WifiAp {
-    std::string ssid;
-    std::string bssid;
-    std::string security;
-    std::string device;
-    int signal = 0;
-    int frequency = 0;
-    bool active = false;
-    bool saved = false;
-  };
+struct NetworkSnapshot;
 
-  struct EthDev {
-    std::string device;
-    std::string state;
-    std::string connection;
-    std::string ipv4;
-    std::string mac;
-  };
-
-  bool has_wifi_device = false;
-  bool wifi_enabled = false;
-  std::string wifi_device;
-  std::string wifi_ipv4;
-  std::string wifi_mac;
-  std::vector<WifiAp> wifi_aps;
-  std::vector<EthDev> eth_devs;
-  std::string signature;
-
-  NetworkSnapshot();
-  NetworkSnapshot(const NetworkSnapshot&);
-  NetworkSnapshot& operator=(const NetworkSnapshot&);
-  NetworkSnapshot(NetworkSnapshot&&);
-  NetworkSnapshot& operator=(NetworkSnapshot&&);
-  ~NetworkSnapshot();
-};
+std::vector<std::string> SplitNmcliTerseLine(const std::string& line);
+bool RunNmcli(const std::vector<std::string>& args,
+              std::string* output = nullptr,
+              int timeout_sec = 0,
+              bool include_stderr = false);
+bool ConnectWifiBlocking(const std::string& ssid,
+                         const std::string& password,
+                         bool is_saved = false,
+                         std::string* error_out = nullptr);
+bool DisconnectWifiBlocking(const std::string& device,
+                            const std::string& ssid);
+bool ForgetWifiBlocking(const std::string& ssid);
 
 class AmeliaCrosNetworkConfig final
     : public chromeos::network_config::mojom::CrosNetworkConfig {
@@ -145,9 +124,12 @@ class AmeliaCrosNetworkConfig final
   std::vector<chromeos::network_config::mojom::DeviceStatePropertiesPtr>
   BuildDeviceStates() const;
 
-  NetworkSnapshot snapshot_;
+  std::unique_ptr<NetworkSnapshot> snapshot_;
   bool poll_in_flight_ = false;
   bool scanning_wifi_ = false;
+  bool pending_poll_ = false;
+  bool pending_rescan_ = false;
+  bool pending_force_notify_ = false;
   base::RepeatingTimer poll_timer_;
   PasswordPromptCallback password_prompt_callback_;
   mojo::RemoteSet<chromeos::network_config::mojom::CrosNetworkConfigObserver>

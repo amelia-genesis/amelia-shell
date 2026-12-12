@@ -29,7 +29,9 @@
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
+#include "base/timer/timer.h"
 #include "cc/paint/paint_flags.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkColor.h"
@@ -208,15 +210,23 @@ class AmeliaPersonalizationPanel final
 
  public:
   explicit AmeliaPersonalizationPanel(const PersonalizationCallbacks& callbacks)
-      : callbacks_(callbacks) {
+      : callbacks_(callbacks),
+        io_runner_(base::ThreadPool::CreateSequencedTaskRunner(
+            {base::MayBlock(), base::TaskPriority::USER_VISIBLE})) {
     SetLayoutManager(std::make_unique<views::BoxLayout>(
         views::BoxLayout::Orientation::kVertical, gfx::Insets::VH(4, 0), 16));
 
     ReadAmeliaWallpaperConfig(&current_wallpaper_path_,
                               &current_wallpaper_layout_);
-    all_fonts_ = ListInstalledUiFonts();
+    const std::string active_font =
+        GetAmeliaStringSetting("ash.personalization.ui_font", "Roboto");
+    all_fonts_ = {active_font.empty() ? std::string("Roboto") : active_font};
     ash::TypographyProvider::AddObserver(this);
     RebuildAll();
+    io_runner_->PostTaskAndReplyWithResult(
+        FROM_HERE, base::BindOnce(&ListInstalledUiFonts),
+        base::BindOnce(&AmeliaPersonalizationPanel::OnFontsLoaded,
+                       weak_factory_.GetWeakPtr()));
   }
 
   ~AmeliaPersonalizationPanel() override {
@@ -228,13 +238,19 @@ class AmeliaPersonalizationPanel final
   void ContentsChanged(views::Textfield* sender,
                        const std::u16string& new_contents) override {
     if (sender == papirus_search_) {
-      RefreshPapirusGrid(base::UTF16ToUTF8(new_contents));
+      papirus_search_timer_.Start(
+          FROM_HERE, base::Milliseconds(150),
+          base::BindOnce(&AmeliaPersonalizationPanel::RefreshPapirusGrid,
+                         weak_factory_.GetWeakPtr(),
+                         base::UTF16ToUTF8(new_contents)));
     }
   }
 
  private:
   void RebuildAll() {
-    RemoveAllChildViews();
+    scheme_buttons_.clear();
+    layout_buttons_.clear();
+    font_model_ = nullptr;
     status_label_ = nullptr;
     dark_switch_ = nullptr;
     wallpaper_grid_ = nullptr;
@@ -245,6 +261,7 @@ class AmeliaPersonalizationPanel final
     size_combobox_ = nullptr;
     font_preview_heading_ = nullptr;
     font_preview_body_ = nullptr;
+    RemoveAllChildViews();
 
     BuildThemeCard();
     BuildWallpaperCard();
@@ -331,7 +348,7 @@ class AmeliaPersonalizationPanel final
     }};
     for (const SchemeDef& def : kSchemes) {
       const bool active = (saved_scheme == def.key);
-      scheme_row->AddChildView(std::make_unique<ash::PillButton>(
+      auto* btn = scheme_row->AddChildView(std::make_unique<ash::PillButton>(
           base::BindRepeating(&AmeliaPersonalizationPanel::OnSelectColorScheme,
                               base::Unretained(this), def.scheme,
                               std::string(def.key),
@@ -339,6 +356,7 @@ class AmeliaPersonalizationPanel final
           def.label,
           active ? ash::PillButton::Type::kPrimaryWithoutIcon
                  : ash::PillButton::Type::kSecondaryWithoutIcon));
+      scheme_buttons_.emplace_back(def.key, btn);
     }
 
     card->AddChildView(MakeRowDivider());
@@ -393,13 +411,14 @@ class AmeliaPersonalizationPanel final
             {"tile", u"Tile"},
         }};
     for (const auto& [key, label] : kLayouts) {
-      ctrl_row->AddChildView(std::make_unique<ash::PillButton>(
+      auto* btn = ctrl_row->AddChildView(std::make_unique<ash::PillButton>(
           base::BindRepeating(&AmeliaPersonalizationPanel::OnSelectLayout,
                               base::Unretained(this), std::string(key)),
           label,
           current_wallpaper_layout_ == key
               ? ash::PillButton::Type::kPrimaryWithoutIcon
               : ash::PillButton::Type::kSecondaryWithoutIcon));
+      layout_buttons_.emplace_back(key, btn);
     }
 
     wallpaper_grid_ =
@@ -464,8 +483,11 @@ class AmeliaPersonalizationPanel final
       font_items.emplace_back(u"Roboto");
       all_fonts_.push_back("Roboto");
     }
-    font_combobox_ = font_row->AddChildView(std::make_unique<ash::Combobox>(
-        std::make_unique<ui::SimpleComboboxModel>(std::move(font_items))));
+    auto font_model =
+        std::make_unique<ui::SimpleComboboxModel>(std::move(font_items));
+    font_model_ = font_model.get();
+    font_combobox_ = font_row->AddChildView(
+        std::make_unique<ash::Combobox>(std::move(font_model)));
     font_combobox_->SetSelectedIndex(selected_font_idx);
     font_combobox_->SetSelectionChangedCallback(base::BindRepeating(
         &AmeliaPersonalizationPanel::OnFontComboboxChanged,
@@ -624,6 +646,29 @@ class AmeliaPersonalizationPanel final
     }
   }
 
+  void OnFontsLoaded(std::vector<std::string> fonts) {
+    if (fonts.empty()) {
+      fonts.push_back("Roboto");
+    }
+    all_fonts_ = std::move(fonts);
+    if (!font_model_ || !font_combobox_) {
+      return;
+    }
+    const std::string active_font =
+        GetAmeliaStringSetting("ash.personalization.ui_font", "Roboto");
+    std::vector<ui::SimpleComboboxModel::Item> items;
+    items.reserve(all_fonts_.size());
+    size_t selected_idx = 0;
+    for (size_t i = 0; i < all_fonts_.size(); ++i) {
+      items.emplace_back(base::UTF8ToUTF16(all_fonts_[i]));
+      if (all_fonts_[i] == active_font) {
+        selected_idx = i;
+      }
+    }
+    font_model_->UpdateItemList(std::move(items));
+    font_combobox_->SetSelectedIndex(selected_idx);
+  }
+
   void OnSelectColorScheme(ash::style::mojom::ColorScheme scheme,
                            const std::string& key,
                            const std::string& label) {
@@ -632,6 +677,14 @@ class AmeliaPersonalizationPanel final
       ash::Shell::Get()->color_palette_controller()->SetColorScheme(
           scheme, callbacks_.account_id, base::DoNothing());
       SetAmeliaStringSetting("ash.personalization.color_scheme", key);
+      for (const auto& [btn_key, btn] : scheme_buttons_) {
+        if (btn) {
+          btn->SetPillButtonType(
+              btn_key == key
+                  ? ash::PillButton::Type::kPrimaryWithoutIcon
+                  : ash::PillButton::Type::kSecondaryWithoutIcon);
+        }
+      }
       NotifyThemeOrFontChanged();
       SetStatus("Applied Material You scheme: " + label);
     }
@@ -647,6 +700,11 @@ class AmeliaPersonalizationPanel final
                                            SkColorGetB(color));
       SetAmeliaStringSetting("ash.personalization.color_scheme", "static");
       SetAmeliaStringSetting("ash.personalization.static_color", hex);
+      for (const auto& [btn_key, btn] : scheme_buttons_) {
+        if (btn) {
+          btn->SetPillButtonType(ash::PillButton::Type::kSecondaryWithoutIcon);
+        }
+      }
       SetStatus("Applied static accent: " + name);
       NotifyThemeOrFontChanged();
     }
@@ -722,6 +780,14 @@ class AmeliaPersonalizationPanel final
 
   void OnSelectLayout(const std::string& layout) {
     current_wallpaper_layout_ = layout;
+    for (const auto& [btn_key, btn] : layout_buttons_) {
+      if (btn) {
+        btn->SetPillButtonType(
+            btn_key == layout
+                ? ash::PillButton::Type::kPrimaryWithoutIcon
+                : ash::PillButton::Type::kSecondaryWithoutIcon);
+      }
+    }
     if (!current_wallpaper_path_.empty()) {
       WriteAmeliaWallpaperConfig(base::FilePath(current_wallpaper_path_),
                                  layout);
@@ -734,12 +800,26 @@ class AmeliaPersonalizationPanel final
     if (!wallpaper_grid_) {
       return;
     }
+    const uint64_t gen = ++wallpaper_generation_;
     wallpaper_grid_->RemoveAllChildViews();
-    std::vector<base::FilePath> walls = DiscoverAvailableWallpapers(
-        base::FilePath(current_wallpaper_path_), 24);
+    wallpaper_grid_->AddChildView(MakeCardSubtitle(u"Loading wallpapers..."));
+    io_runner_->PostTaskAndReplyWithResult(
+        FROM_HERE,
+        base::BindOnce(&DiscoverAvailableWallpapers,
+                       base::FilePath(current_wallpaper_path_), 24),
+        base::BindOnce(&AmeliaPersonalizationPanel::OnWallpapersLoaded,
+                       weak_factory_.GetWeakPtr(), gen));
+  }
+
+  void OnWallpapersLoaded(uint64_t gen, std::vector<base::FilePath> walls) {
+    if (gen != wallpaper_generation_ || !wallpaper_grid_) {
+      return;
+    }
+    wallpaper_grid_->RemoveAllChildViews();
     if (walls.empty()) {
       wallpaper_grid_->AddChildView(MakeCardSubtitle(
           u"No wallpapers found in ~/Pictures or /usr/share/backgrounds."));
+      wallpaper_grid_->InvalidateLayout();
       return;
     }
     views::BoxLayoutView* row = nullptr;
@@ -757,8 +837,8 @@ class AmeliaPersonalizationPanel final
           base::BindRepeating(&AmeliaPersonalizationPanel::ApplyWallpaperChoice,
                               weak_factory_.GetWeakPtr(), wp)));
       auto tracker = std::make_unique<views::ViewTracker>(tile);
-      base::ThreadPool::PostTaskAndReplyWithResult(
-          FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+      io_runner_->PostTaskAndReplyWithResult(
+          FROM_HERE,
           base::BindOnce(
               [](const base::FilePath& file) {
                 SkBitmap bmp = DecodeImageViaGdkPixbuf(file, 0, 240);
@@ -822,8 +902,21 @@ class AmeliaPersonalizationPanel final
     if (!papirus_list_) {
       return;
     }
+    const uint64_t gen = ++papirus_generation_;
     papirus_list_->RemoveAllChildViews();
-    std::vector<PapirusIconEntry> icons = ListPapirusIcons(query, 18);
+    papirus_list_->AddChildView(MakeCardSubtitle(u"Searching icons..."));
+    io_runner_->PostTaskAndReplyWithResult(
+        FROM_HERE, base::BindOnce(&ListPapirusIcons, query, 18),
+        base::BindOnce(&AmeliaPersonalizationPanel::OnPapirusIconsLoaded,
+                       weak_factory_.GetWeakPtr(), gen));
+  }
+
+  void OnPapirusIconsLoaded(uint64_t gen,
+                            std::vector<PapirusIconEntry> icons) {
+    if (gen != papirus_generation_ || !papirus_list_) {
+      return;
+    }
+    papirus_list_->RemoveAllChildViews();
     if (icons.empty()) {
       papirus_list_->AddChildView(MakeCardSubtitle(
           u"No matching Papirus icons found in /usr/share/icons/Papirus."));
@@ -843,8 +936,8 @@ class AmeliaPersonalizationPanel final
           base::BindRepeating(&AmeliaPersonalizationPanel::OnSelectPapirusLogo,
                               base::Unretained(this), icons[i].name)));
       auto tracker = std::make_unique<views::ViewTracker>(tile);
-      base::ThreadPool::PostTaskAndReplyWithResult(
-          FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+      io_runner_->PostTaskAndReplyWithResult(
+          FROM_HERE,
           base::BindOnce(
               [](const base::FilePath& file) {
                 SkBitmap bmp = DecodeImageViaGdkPixbuf(file, 22, 22);
@@ -880,15 +973,37 @@ class AmeliaPersonalizationPanel final
     if (path.empty()) {
       return;
     }
-    std::string installed_name;
-    std::string err;
-    if (ImportIconPackFromPath(path, &installed_name, &err)) {
-      OnSelectIconPack(installed_name);
-      RefreshIconPackList();
-      SetStatus("Imported and activated icon pack: " + installed_name);
-    } else {
-      SetStatus("Icon pack import failed: " + err);
-    }
+    SetStatus("Importing icon pack...");
+    struct ImportResult {
+      bool ok = false;
+      std::string installed_name;
+      std::string error;
+    };
+    io_runner_->PostTaskAndReplyWithResult(
+        FROM_HERE,
+        base::BindOnce(
+            [](const base::FilePath& src) {
+              ImportResult res;
+              res.ok = ImportIconPackFromPath(src, &res.installed_name,
+                                              &res.error);
+              return res;
+            },
+            path),
+        base::BindOnce(
+            [](base::WeakPtr<AmeliaPersonalizationPanel> self,
+               ImportResult res) {
+              if (!self) {
+                return;
+              }
+              if (res.ok) {
+                self->OnSelectIconPack(res.installed_name);
+                self->SetStatus("Imported and activated icon pack: " +
+                                res.installed_name);
+              } else {
+                self->SetStatus("Icon pack import failed: " + res.error);
+              }
+            },
+            weak_factory_.GetWeakPtr()));
   }
 
   void OnSelectIconPack(const std::string& dir_name) {
@@ -920,10 +1035,22 @@ class AmeliaPersonalizationPanel final
     if (!icon_pack_list_) {
       return;
     }
+    const uint64_t gen = ++icon_pack_generation_;
+    icon_pack_list_->RemoveAllChildViews();
+    icon_pack_list_->AddChildView(MakeCardSubtitle(u"Loading icon packs..."));
+    io_runner_->PostTaskAndReplyWithResult(
+        FROM_HERE, base::BindOnce(&ListInstalledIconPacks),
+        base::BindOnce(&AmeliaPersonalizationPanel::OnIconPacksLoaded,
+                       weak_factory_.GetWeakPtr(), gen));
+  }
+
+  void OnIconPacksLoaded(uint64_t gen, std::vector<IconPackInfo> packs) {
+    if (gen != icon_pack_generation_ || !icon_pack_list_) {
+      return;
+    }
     icon_pack_list_->RemoveAllChildViews();
     const std::string active =
         GetAmeliaStringSetting("ash.personalization.icon_theme", "Amelia-Icons");
-    std::vector<IconPackInfo> packs = ListInstalledIconPacks();
     for (const IconPackInfo& pack : packs) {
       auto* row = icon_pack_list_->AddChildView(
           std::make_unique<views::BoxLayoutView>());
@@ -967,9 +1094,17 @@ class AmeliaPersonalizationPanel final
   }
 
   PersonalizationCallbacks callbacks_;
+  scoped_refptr<base::SequencedTaskRunner> io_runner_;
+  base::OneShotTimer papirus_search_timer_;
+  uint64_t wallpaper_generation_ = 0;
+  uint64_t papirus_generation_ = 0;
+  uint64_t icon_pack_generation_ = 0;
   std::string current_wallpaper_path_;
   std::string current_wallpaper_layout_ = "fill";
   std::vector<std::string> all_fonts_;
+  std::vector<std::pair<std::string, raw_ptr<ash::PillButton>>> scheme_buttons_;
+  std::vector<std::pair<std::string, raw_ptr<ash::PillButton>>> layout_buttons_;
+  raw_ptr<ui::SimpleComboboxModel> font_model_ = nullptr;
   raw_ptr<views::Label> status_label_ = nullptr;
   raw_ptr<ash::Switch> dark_switch_ = nullptr;
   raw_ptr<views::BoxLayoutView> wallpaper_grid_ = nullptr;

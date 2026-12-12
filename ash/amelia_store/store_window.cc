@@ -360,7 +360,6 @@ void AmeliaStoreView::OnCatalogLoaded(StoreCatalogResult result) {
   apps_ = std::move(result.apps);
   RebuildSourceSlider();
   status_label_->SetVisible(false);
-  RenderFeed();
 
   if (!initial_app_id_.empty()) {
     std::string target = std::move(initial_app_id_);
@@ -369,17 +368,26 @@ void AmeliaStoreView::OnCatalogLoaded(StoreCatalogResult result) {
       SelectNavSection(NavSection::kUpdates);
       return;
     }
+    RenderFeed();
     for (const auto& a : apps_) {
       if (a.app_id == target) {
         ShowDetail(a);
         break;
       }
     }
-  } else if (detail_container_->GetVisible() && !active_detail_app_id_.empty()) {
-    for (const auto& a : apps_) {
-      if (a.app_id == active_detail_app_id_) {
-        ShowDetail(a);
-        break;
+  } else {
+    RenderFeed();
+    if (detail_container_->GetVisible() && !active_detail_app_id_.empty()) {
+      bool found = false;
+      for (const auto& a : apps_) {
+        if (a.app_id == active_detail_app_id_) {
+          ShowDetail(a);
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        CloseDetail();
       }
     }
   }

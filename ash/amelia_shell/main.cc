@@ -1153,6 +1153,7 @@ void HandleTerminationSignal(int sig) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  signal(SIGPIPE, SIG_IGN);
   base::ScopedMemoryConsumerRegistry<base::DummyMemoryConsumerRegistry>
       memory_consumer_registry;
   base::AtExitManager exit_manager;
@@ -1240,15 +1241,19 @@ int main(int argc, char** argv) {
 
   auto local_registry = base::MakeRefCounted<PrefRegistrySimple>();
   ash::RegisterLocalStatePrefs(local_registry.get(), true);
+  ash::bluetooth_config::RegisterLocalStatePrefs(local_registry.get());
   auto local_state = CreatePersistentPrefService(
       std::move(local_registry), user_data_dir.Append("local_state.json"));
 
   auto signin_registry = base::MakeRefCounted<PrefRegistrySimple>();
   ash::RegisterSigninProfilePrefs(signin_registry.get(), "US", true);
+  ash::bluetooth_config::RegisterProfilePrefs(signin_registry.get());
   auto signin_prefs = CreateInMemoryPrefService(std::move(signin_registry));
 
   auto user_registry = base::MakeRefCounted<PrefRegistrySimple>();
   ash::RegisterUserProfilePrefs(user_registry.get(), "US", true);
+  ash::bluetooth_config::RegisterProfilePrefs(user_registry.get());
+  user_manager::UserManager::RegisterProfilePrefs(user_registry.get());
   auto user_prefs = CreatePersistentPrefService(
       std::move(user_registry), user_data_dir.Append("user_prefs.json"));
   ash::SetShowDeskButtonInShelfPref(user_prefs.get(), true);
@@ -1297,19 +1302,17 @@ int main(int argc, char** argv) {
   }
   ash::bluetooth_config::SetPrefs(user_prefs.get(), local_state.get());
   auto network_config = std::make_unique<ash::amelia::AmeliaCrosNetworkConfig>();
-  network_config->SetPasswordPromptCallback(base::BindRepeating(
-      [](ash::amelia::AmeliaCrosNetworkConfig* cfg, const std::string& ssid) {
+  network_config->SetPasswordPromptCallback(
+      base::BindRepeating([](const std::string& ssid) {
         ash::amelia::ShowAmeliaWifiPasswordDialog(
-            ssid, base::BindOnce(
-                      [](ash::amelia::AmeliaCrosNetworkConfig* net_cfg,
-                         bool connected) {
-                        if (connected && net_cfg) {
-                          net_cfg->RefreshNow(false);
-                        }
-                      },
-                      base::Unretained(cfg)));
-      },
-      base::Unretained(network_config.get())));
+            ssid, base::BindOnce([](bool connected) {
+              if (connected) {
+                if (auto* cfg = ash::amelia::AmeliaCrosNetworkConfig::Get()) {
+                  cfg->RefreshNow(false);
+                }
+              }
+            }));
+      }));
   ash::network_config::OverrideInProcessInstanceForTesting(network_config.get());
   ash::RgbkbdClient::InitializeFake();
   if (use_fake_dbus) {
@@ -1550,6 +1553,7 @@ int main(int argc, char** argv) {
   theme_sync->Shutdown();
   theme_sync.reset();
   wallpaper_manager->Shutdown();
+  app_list_client->SetWindowActivator(base::NullCallback());
   shelf_controller->Shutdown();
   shelf_controller.reset();
   new_window_delegate->SetWallpaperManager(nullptr);

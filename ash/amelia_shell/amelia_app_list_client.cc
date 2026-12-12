@@ -143,6 +143,8 @@ class AmeliaAppContextMenuModel final : public ui::SimpleMenuModel,
       if (auto* shelf_model = ash::ShelfModel::Get()) {
         if (shelf_model->IsAppPinned(app_id_)) {
           shelf_model->UnpinAppWithID(app_id_);
+        } else if (shelf_model->ItemIndexByAppID(app_id_) >= 0) {
+          shelf_model->PinExistingItemWithID(app_id_);
         } else {
           shelf_model->AddAndPinAppWithFactoryConstructedDelegate(app_id_);
         }
@@ -547,14 +549,14 @@ void AmeliaAppListClient::OpenInStore(const std::string& store_app_id) {
   }
 }
 
-void AmeliaAppListClient::LaunchById(const std::string& id) {
+void AmeliaAppListClient::LaunchById(const std::string& id, bool force_new) {
   if (native_app_launcher_ && native_app_launcher_.Run(id, std::string())) {
     if (controller_) {
       controller_->DismissAppList();
     }
     return;
   }
-  if (window_activator_ && window_activator_.Run(id)) {
+  if (!force_new && window_activator_ && window_activator_.Run(id)) {
     if (controller_) {
       controller_->DismissAppList();
     }
@@ -602,13 +604,24 @@ std::string AmeliaAppListClient::FindDesktopIdForWindow(
       if (!argv.empty()) {
         std::string bin =
             base::ToLowerASCII(base::FilePath(argv[0]).BaseName().value());
-        if (bin == stripped ||
-            (stripped.size() >= 4 && bin.find(stripped) != std::string::npos)) {
+        if (bin == stripped) {
           return e.desktop_id;
         }
       }
       if (base::ToLowerASCII(e.name) == stripped) {
         return e.desktop_id;
+      }
+    }
+    if (stripped.size() >= 4) {
+      for (const DesktopAppEntry& e : ordered_entries_) {
+        std::vector<std::string> argv = ParseExecCommand(e.exec, e.desktop_id);
+        if (!argv.empty()) {
+          std::string bin =
+              base::ToLowerASCII(base::FilePath(argv[0]).BaseName().value());
+          if (bin.find(stripped) != std::string::npos) {
+            return e.desktop_id;
+          }
+        }
       }
     }
   }

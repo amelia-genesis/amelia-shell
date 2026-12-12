@@ -822,7 +822,12 @@ class AmeliaContextFactory::RootFrameSink final
 #endif
     auto* factory = ui::OzonePlatform::GetInstance()->GetSurfaceFactoryOzone();
     if (factory) {
-      surface_canvas_ = factory->CreateCanvasForWidget(widget_);
+      const bool is_drm =
+          base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
+              "ozone-platform") == "drm";
+      if (!is_drm) {
+        surface_canvas_ = factory->CreateCanvasForWidget(widget_);
+      }
       if (!surface_canvas_) {
         presenter_ = gl::init::CreateSurfacelessViewGLSurface(
             gl::GLSurfaceEGL::GetGLDisplayEGL(), widget_);

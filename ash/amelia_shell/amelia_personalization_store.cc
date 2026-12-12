@@ -126,6 +126,40 @@ bool HasUnsafeArchiveEntry(const std::string& listing) {
   return false;
 }
 
+bool HasArchiveLinks(const std::string& verbose_listing, bool is_zip) {
+  for (std::string_view line :
+       base::SplitStringPiece(verbose_listing, "\n", base::TRIM_WHITESPACE,
+                              base::SPLIT_WANT_NONEMPTY)) {
+    if (is_zip) {
+      if (line.size() >= 10 && line[0] == 'l' &&
+          (line[1] == 'r' || line[1] == '-')) {
+        return true;
+      }
+    } else {
+      if (!line.empty() && (line[0] == 'l' || line[0] == 'h')) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool ContainsSymlink(const base::FilePath& root) {
+  if (base::IsLink(root)) {
+    return true;
+  }
+  base::FileEnumerator en(
+      root, true,
+      base::FileEnumerator::FILES | base::FileEnumerator::DIRECTORIES |
+          base::FileEnumerator::SHOW_SYM_LINKS);
+  for (base::FilePath entry = en.Next(); !entry.empty(); entry = en.Next()) {
+    if (base::IsLink(entry)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 std::string SanitizeDirName(const std::string& raw) {
   std::string out;
   out.reserve(raw.size());
@@ -500,6 +534,14 @@ bool ImportIconPackFromPath(const base::FilePath& source_path,
     }
     std::string pack_name = SanitizeDirName(source_path.BaseName().value());
     base::FilePath target = icons_dir.Append(pack_name);
+    base::FilePath abs_source = base::MakeAbsoluteFilePath(source_path);
+    base::FilePath abs_target = base::MakeAbsoluteFilePath(target);
+    if (!abs_source.empty() && abs_source == abs_target) {
+      if (installed_name_out) {
+        *installed_name_out = pack_name;
+      }
+      return true;
+    }
     if (base::PathExists(target)) {
       base::DeletePathRecursively(target);
     }
@@ -531,14 +573,26 @@ bool ImportIconPackFromPath(const base::FilePath& source_path,
   }
 
   std::string listing;
+  std::string verbose_listing;
   bool listed = false;
   if (is_zip) {
     listed = base::GetAppOutput(
-        std::vector<std::string>{"unzip", "-Z1", source_path.value()},
-        &listing);
+                 std::vector<std::string>{"unzip", "-Z1", "--",
+                                          source_path.value()},
+                 &listing) &&
+             base::GetAppOutput(
+                 std::vector<std::string>{"unzip", "-Z", "--",
+                                          source_path.value()},
+                 &verbose_listing);
   } else {
     listed = base::GetAppOutput(
-        std::vector<std::string>{"tar", "-tf", source_path.value()}, &listing);
+                 std::vector<std::string>{"tar", "--force-local", "-tf",
+                                          source_path.value()},
+                 &listing) &&
+             base::GetAppOutput(
+                 std::vector<std::string>{"tar", "--force-local", "-tvf",
+                                          source_path.value()},
+                 &verbose_listing);
   }
   if (!listed) {
     if (error_out) {
@@ -546,9 +600,10 @@ bool ImportIconPackFromPath(const base::FilePath& source_path,
     }
     return false;
   }
-  if (HasUnsafeArchiveEntry(listing)) {
+  if (HasUnsafeArchiveEntry(listing) ||
+      HasArchiveLinks(verbose_listing, is_zip)) {
     if (error_out) {
-      *error_out = "Archive rejected due to unsafe paths.";
+      *error_out = "Archive rejected due to unsafe paths or links.";
     }
     return false;
   }
@@ -565,18 +620,26 @@ bool ImportIconPackFromPath(const base::FilePath& source_path,
   bool extracted = false;
   if (is_zip) {
     extracted = base::GetAppOutput(
-        std::vector<std::string>{"unzip", "-qq", source_path.value(), "-d",
+        std::vector<std::string>{"unzip", "-qq", "-o", "--",
+                                 source_path.value(), "-d",
                                  temp_dir.GetPath().value()},
         &extract_out);
   } else {
     extracted = base::GetAppOutput(
-        std::vector<std::string>{"tar", "-xf", source_path.value(), "-C",
+        std::vector<std::string>{"tar", "--force-local", "-xf",
+                                 source_path.value(), "-C",
                                  temp_dir.GetPath().value()},
         &extract_out);
   }
   if (!extracted) {
     if (error_out) {
       *error_out = "Failed to extract icon pack archive.";
+    }
+    return false;
+  }
+  if (ContainsSymlink(temp_dir.GetPath())) {
+    if (error_out) {
+      *error_out = "Archive rejected due to symbolic links.";
     }
     return false;
   }
@@ -709,7 +772,10 @@ void ReadAmeliaWallpaperConfig(std::string* path_out, std::string* layout_out) {
 
 bool WriteAmeliaWallpaperConfig(const base::FilePath& image_path,
                                 const std::string& layout) {
-  if (image_path.empty() || !base::PathExists(image_path)) {
+  if (image_path.empty() ||
+      image_path.value().find('\n') != std::string::npos ||
+      image_path.value().find('\r') != std::string::npos ||
+      !base::PathExists(image_path)) {
     return false;
   }
   const std::string content = "path=" + image_path.value() + "\nlayout=" +

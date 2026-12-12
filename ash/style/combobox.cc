@@ -418,11 +418,26 @@ void Combobox::SetSelectedIndex(std::optional<size_t> index) {
 
   selected_index_ = index;
 
+  if (!menu_) {
+    last_commit_selection_ = selected_index_;
+    if (selected_index_.has_value()) {
+      title_->SetText(model_->GetItemAt(selected_index_.value()));
+      GetViewAccessibility().SetPosInSet(
+          base::checked_cast<int>(selected_index_.value()));
+      GetViewAccessibility().SetSetSize(
+          base::checked_cast<int>(model_->GetItemCount()));
+    } else {
+      title_->SetText(std::u16string());
+      GetViewAccessibility().ClearPosInSet();
+      GetViewAccessibility().ClearSetSize();
+    }
+    GetViewAccessibility().SetValue(title_->GetText());
+  }
+
   if (!selected_index_.has_value()) {
     return;
   }
 
-  // Update selected item on menu if the menu is opening.
   if (menu_view_) {
     menu_view_->SelectItem(selected_index_.value());
     UpdateAccessibleAccessibleActiveDescendantId();
@@ -670,6 +685,9 @@ void Combobox::OnComboboxModelChanged(ui::ComboboxModel* model) {
       model_->GetItemCount() == 0 ||
       model_->IsItemSeparatorAt(selected_index_.value())) {
     SetSelectedIndex(model_->GetDefaultIndex());
+  } else if (!menu_ && selected_index_.has_value()) {
+    title_->SetText(model_->GetItemAt(selected_index_.value()));
+    GetViewAccessibility().SetValue(title_->GetText());
   }
 
   if (menu_view_) {

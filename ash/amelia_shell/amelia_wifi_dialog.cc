@@ -5,6 +5,8 @@
 #include <utility>
 #include <vector>
 
+#include "ash/amelia_shell/amelia_network_config.h"
+#include "ash/public/cpp/window_properties.h"
 #include "ash/resources/vector_icons/vector_icons.h"
 #include "ash/shell.h"
 #include "ash/style/pill_button.h"
@@ -44,7 +46,10 @@ namespace ash::amelia {
 
 namespace {
 
+class AmeliaWifiPasswordView;
+
 views::Widget* g_wifi_dialog_widget = nullptr;
+AmeliaWifiPasswordView* g_wifi_dialog_view = nullptr;
 
 struct ConnectCommandResult {
   bool success = false;
@@ -55,20 +60,17 @@ ConnectCommandResult ConnectWifiWithPasswordBlocking(
     const std::string& ssid,
     const std::string& password) {
   ConnectCommandResult res;
-  std::vector<std::string> argv = {"nmcli", "device", "wifi", "connect", ssid};
-  if (!password.empty()) {
-    argv.push_back("password");
-    argv.push_back(password);
-  }
-  std::string output;
-  res.success = base::GetAppOutputAndError(argv, &output);
-  std::string trimmed(base::TrimWhitespaceASCII(output, base::TRIM_ALL));
-  if (trimmed.find("Error:") != std::string::npos ||
-      trimmed.find("error:") != std::string::npos) {
-    res.success = false;
-  }
-  res.message = trimmed;
+  res.success = ConnectWifiBlocking(ssid, password, false, &res.message);
   return res;
+}
+
+std::string FirstLineTrimmed(const std::string& text) {
+  size_t nl = text.find('\n');
+  std::string_view slice(text);
+  if (nl != std::string::npos) {
+    slice = slice.substr(0, nl);
+  }
+  return std::string(base::TrimWhitespaceASCII(slice, base::TRIM_ALL));
 }
 
 class AmeliaWifiPasswordView final : public views::WidgetDelegate,
@@ -169,7 +171,7 @@ class AmeliaWifiPasswordView final : public views::WidgetDelegate,
     actions_layout->set_main_axis_alignment(
         views::BoxLayout::MainAxisAlignment::kEnd);
 
-    cancel_button_ = actions->AddChildView(std::make_unique<ash::PillButton>(
+    actions->AddChildView(std::make_unique<ash::PillButton>(
         base::BindRepeating(&AmeliaWifiPasswordView::Cancel,
                             base::Unretained(this)),
         u"Cancel", ash::PillButton::Type::kSecondaryWithoutIcon));
@@ -178,14 +180,23 @@ class AmeliaWifiPasswordView final : public views::WidgetDelegate,
         base::BindRepeating(&AmeliaWifiPasswordView::Submit,
                             base::Unretained(this)),
         u"Connect", ash::PillButton::Type::kPrimaryWithoutIcon));
+    g_wifi_dialog_view = this;
   }
 
   ~AmeliaWifiPasswordView() override {
-    if (g_wifi_dialog_widget == GetWidget()) {
+    if (g_wifi_dialog_view == this) {
+      g_wifi_dialog_view = nullptr;
       g_wifi_dialog_widget = nullptr;
     }
     if (on_done_) {
       std::move(on_done_).Run(connected_);
+    }
+  }
+
+  void WindowClosing() override {
+    if (g_wifi_dialog_view == this) {
+      g_wifi_dialog_view = nullptr;
+      g_wifi_dialog_widget = nullptr;
     }
   }
 
@@ -251,10 +262,10 @@ class AmeliaWifiPasswordView final : public views::WidgetDelegate,
     connect_button_->SetEnabled(true);
     connect_button_->SetText(u"Connect");
     status_label_->SetEnabledColor(cros_tokens::kCrosSysError);
+    std::string line = FirstLineTrimmed(result.message);
     status_label_->SetText(
-        result.message.empty()
-            ? u"Connection failed. Check password and try again."
-            : base::UTF8ToUTF16(result.message));
+        line.empty() ? u"Connection failed. Check password and try again."
+                     : base::UTF8ToUTF16(line));
   }
 
   std::string ssid_;
@@ -264,7 +275,6 @@ class AmeliaWifiPasswordView final : public views::WidgetDelegate,
   bool connected_ = false;
   raw_ptr<ash::SystemTextfield> password_field_ = nullptr;
   raw_ptr<ash::PillButton> toggle_vis_button_ = nullptr;
-  raw_ptr<ash::PillButton> cancel_button_ = nullptr;
   raw_ptr<ash::PillButton> connect_button_ = nullptr;
   raw_ptr<views::Label> status_label_ = nullptr;
   base::WeakPtrFactory<AmeliaWifiPasswordView> weak_factory_{this};
@@ -278,7 +288,7 @@ END_METADATA
 void ShowAmeliaWifiPasswordDialog(
     const std::string& ssid,
     base::OnceCallback<void(bool connected)> on_done) {
-  if (ssid.empty()) {
+  if (ssid.empty() || !ash::Shell::HasInstance()) {
     if (on_done) {
       std::move(on_done).Run(false);
     }
@@ -286,8 +296,9 @@ void ShowAmeliaWifiPasswordDialog(
   }
   if (g_wifi_dialog_widget && !g_wifi_dialog_widget->IsClosed()) {
     g_wifi_dialog_widget->CloseNow();
-    g_wifi_dialog_widget = nullptr;
   }
+  g_wifi_dialog_widget = nullptr;
+  g_wifi_dialog_view = nullptr;
 
   gfx::Rect work_area(0, 0, 1280, 720);
   if (auto* screen = display::Screen::Get()) {
@@ -300,11 +311,11 @@ void ShowAmeliaWifiPasswordDialog(
                    height);
 
   auto* delegate = new AmeliaWifiPasswordView(ssid, std::move(on_done));
-  aura::Window* context =
-      ash::Shell::HasInstance() ? ash::Shell::GetRootWindowForNewWindows()
-                                : nullptr;
-  g_wifi_dialog_widget =
-      views::Widget::CreateWindowWithContext(delegate, context, bounds);
+  g_wifi_dialog_widget = views::Widget::CreateWindowWithContext(
+      delegate, ash::Shell::GetRootWindowForNewWindows(), bounds);
+  if (aura::Window* win = g_wifi_dialog_widget->GetNativeWindow()) {
+    win->SetProperty(ash::kHideInShelfKey, true);
+  }
   g_wifi_dialog_widget->Show();
   g_wifi_dialog_widget->Activate();
 }

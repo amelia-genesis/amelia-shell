@@ -1,5 +1,10 @@
 #include "ash/amelia_shell/amelia_network_config.h"
 
+#include <fcntl.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <map>
 #include <set>
@@ -7,7 +12,13 @@
 #include <utility>
 #include <vector>
 
+#include "base/environment.h"
+#include "base/files/file_path.h"
+#include "base/files/file_util.h"
+#include "base/files/scoped_file.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
+#include "base/posix/eintr_wrapper.h"
 #include "base/process/launch.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
@@ -18,46 +29,91 @@
 
 namespace ash::amelia {
 
+struct NetworkSnapshot {
+  struct WifiAp {
+    std::string ssid;
+    std::string bssid;
+    std::string security;
+    std::string device;
+    int signal = 0;
+    int frequency = 0;
+    bool active = false;
+    bool saved = false;
+  };
+
+  struct EthDev {
+    std::string device;
+    std::string state;
+    std::string connection;
+    std::string ipv4;
+    std::string mac;
+  };
+
+  bool has_wifi_device = false;
+  bool wifi_enabled = false;
+  std::string wifi_device;
+  std::string wifi_ipv4;
+  std::string wifi_mac;
+  std::vector<WifiAp> wifi_aps;
+  std::vector<EthDev> eth_devs;
+  std::string signature;
+};
+
 namespace {
 
 namespace mojom = ::chromeos::network_config::mojom;
 
 AmeliaCrosNetworkConfig* g_network_config_instance = nullptr;
 
-std::vector<std::string> SplitNmcliTerseLine(const std::string& line) {
-  std::vector<std::string> fields;
-  std::string current;
-  bool escaped = false;
-  for (char c : line) {
-    if (escaped) {
-      current.push_back(c);
-      escaped = false;
-    } else if (c == '\\') {
-      escaped = true;
-    } else if (c == ':') {
-      fields.push_back(current);
-      current.clear();
-    } else {
-      current.push_back(c);
+bool HasNmcliError(const std::string& output) {
+  return output.find("Error:") != std::string::npos ||
+         output.find("error:") != std::string::npos;
+}
+
+bool WriteAllFd(int fd, const std::string& data) {
+  size_t off = 0;
+  while (off < data.size()) {
+    ssize_t n = HANDLE_EINTR(write(fd, data.data() + off, data.size() - off));
+    if (n <= 0) {
+      return false;
+    }
+    off += static_cast<size_t>(n);
+  }
+  return true;
+}
+
+std::string CreatePasswdTempFile(const std::string& password) {
+  std::unique_ptr<base::Environment> env = base::Environment::Create();
+  base::FilePath dir("/tmp");
+  if (auto runtime_dir = env->GetVar("XDG_RUNTIME_DIR");
+      runtime_dir && !runtime_dir->empty()) {
+    base::FilePath candidate(*runtime_dir);
+    if (base::DirectoryExists(candidate)) {
+      dir = candidate;
     }
   }
-  fields.push_back(current);
-  return fields;
+  std::string tmpl = dir.Append("amelia-nm-psk-XXXXXX").value();
+  std::vector<char> buf(tmpl.begin(), tmpl.end());
+  buf.push_back('\0');
+  int fd = mkstemp(buf.data());
+  if (fd < 0) {
+    return {};
+  }
+  base::ScopedFD scoped_fd(fd);
+  if (fchmod(fd, 0600) != 0) {
+    unlink(buf.data());
+    return {};
+  }
+  std::string content = "802-11-wireless-security.psk:" + password + "\n";
+  if (!WriteAllFd(fd, content)) {
+    unlink(buf.data());
+    return {};
+  }
+  return std::string(buf.data());
 }
 
-std::string RunNmcli(const std::vector<std::string>& args) {
-  std::vector<std::string> argv = {"nmcli"};
-  argv.insert(argv.end(), args.begin(), args.end());
-  std::string output;
-  base::GetAppOutput(argv, &output);
-  return output;
-}
-
-bool RunNmcliStatus(const std::vector<std::string>& args) {
-  std::vector<std::string> argv = {"nmcli"};
-  argv.insert(argv.end(), args.begin(), args.end());
-  std::string output;
-  return base::GetAppOutput(argv, &output);
+bool IsDeviceStateConnected(const std::string& state) {
+  return state == "connected" || state.starts_with("connected ");
 }
 
 std::string StripCidr(const std::string& addr) {
@@ -71,8 +127,12 @@ void QueryDeviceIpAndMac(const std::string& device,
   if (device.empty()) {
     return;
   }
-  std::string out = RunNmcli(
-      {"-t", "-f", "IP4.ADDRESS,GENERAL.HWADDR", "dev", "show", device});
+  std::string out;
+  if (!RunNmcli({"-t", "-f", "IP4.ADDRESS,GENERAL.HWADDR", "dev", "show", "--",
+                 device},
+                &out, 5)) {
+    return;
+  }
   for (const std::string& line :
        base::SplitString(out, "\n", base::TRIM_WHITESPACE,
                          base::SPLIT_WANT_NONEMPTY)) {
@@ -132,12 +192,14 @@ bool MatchesNetworkType(mojom::NetworkType network_type,
 NetworkSnapshot PollNetworkManagerBlocking(bool rescan_wifi) {
   NetworkSnapshot snap;
 
-  std::string radio = std::string(
-      base::TrimWhitespaceASCII(RunNmcli({"radio", "wifi"}), base::TRIM_ALL));
+  std::string radio_raw;
+  RunNmcli({"radio", "wifi"}, &radio_raw, 5);
+  std::string radio(base::TrimWhitespaceASCII(radio_raw, base::TRIM_ALL));
   snap.wifi_enabled = (radio == "enabled");
 
-  std::string dev_out =
-      RunNmcli({"-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "dev", "status"});
+  std::string dev_out;
+  RunNmcli({"-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "dev", "status"},
+           &dev_out, 5);
   for (const std::string& line :
        base::SplitString(dev_out, "\n", base::TRIM_WHITESPACE,
                          base::SPLIT_WANT_NONEMPTY)) {
@@ -155,7 +217,7 @@ NetworkSnapshot PollNetworkManagerBlocking(bool rescan_wifi) {
       if (snap.wifi_device.empty()) {
         snap.wifi_device = dev;
       }
-      if (state == "connected" && snap.wifi_ipv4.empty()) {
+      if (IsDeviceStateConnected(state) && snap.wifi_ipv4.empty()) {
         snap.wifi_device = dev;
         QueryDeviceIpAndMac(dev, &snap.wifi_ipv4, &snap.wifi_mac);
       }
@@ -164,7 +226,7 @@ NetworkSnapshot PollNetworkManagerBlocking(bool rescan_wifi) {
       eth.device = dev;
       eth.state = state;
       eth.connection = conn;
-      if (state == "connected") {
+      if (IsDeviceStateConnected(state)) {
         QueryDeviceIpAndMac(dev, &eth.ipv4, &eth.mac);
       }
       snap.eth_devs.push_back(std::move(eth));
@@ -172,7 +234,8 @@ NetworkSnapshot PollNetworkManagerBlocking(bool rescan_wifi) {
   }
 
   std::set<std::string> saved_wifi;
-  std::string con_out = RunNmcli({"-t", "-f", "NAME,TYPE", "con", "show"});
+  std::string con_out;
+  RunNmcli({"-t", "-f", "NAME,TYPE", "con", "show"}, &con_out, 5);
   for (const std::string& line :
        base::SplitString(con_out, "\n", base::TRIM_WHITESPACE,
                          base::SPLIT_WANT_NONEMPTY)) {
@@ -184,14 +247,10 @@ NetworkSnapshot PollNetworkManagerBlocking(bool rescan_wifi) {
   }
 
   if (snap.has_wifi_device && snap.wifi_enabled) {
-    std::vector<std::string> wifi_args = {
-        "-t", "-f", "ACTIVE,SSID,SIGNAL,SECURITY,BSSID,FREQ,DEVICE",
-        "dev", "wifi", "list"};
-    if (rescan_wifi) {
-      wifi_args.push_back("--rescan");
-      wifi_args.push_back("yes");
-    }
-    std::string wifi_out = RunNmcli(wifi_args);
+    std::string wifi_out;
+    RunNmcli({"-t", "-f", "ACTIVE,SSID,SIGNAL,SECURITY,BSSID,FREQ,DEVICE",
+              "dev", "wifi", "list", "--rescan", rescan_wifi ? "yes" : "no"},
+             &wifi_out, rescan_wifi ? 15 : 5);
     std::map<std::string, NetworkSnapshot::WifiAp> by_ssid;
 
     for (const std::string& line :
@@ -262,14 +321,146 @@ NetworkSnapshot PollNetworkManagerBlocking(bool rescan_wifi) {
 
 }
 
-NetworkSnapshot::NetworkSnapshot() = default;
-NetworkSnapshot::NetworkSnapshot(const NetworkSnapshot&) = default;
-NetworkSnapshot& NetworkSnapshot::operator=(const NetworkSnapshot&) = default;
-NetworkSnapshot::NetworkSnapshot(NetworkSnapshot&&) = default;
-NetworkSnapshot& NetworkSnapshot::operator=(NetworkSnapshot&&) = default;
-NetworkSnapshot::~NetworkSnapshot() = default;
+std::vector<std::string> SplitNmcliTerseLine(const std::string& line) {
+  std::vector<std::string> fields;
+  std::string current;
+  bool escaped = false;
+  for (char c : line) {
+    if (escaped) {
+      current.push_back(c);
+      escaped = false;
+    } else if (c == '\\') {
+      escaped = true;
+    } else if (c == ':') {
+      fields.push_back(current);
+      current.clear();
+    } else {
+      current.push_back(c);
+    }
+  }
+  fields.push_back(current);
+  return fields;
+}
 
-AmeliaCrosNetworkConfig::AmeliaCrosNetworkConfig() {
+bool RunNmcli(const std::vector<std::string>& args,
+              std::string* output,
+              int timeout_sec,
+              bool include_stderr) {
+  std::vector<std::string> argv = {"env", "LC_ALL=C", "nmcli"};
+  if (timeout_sec > 0) {
+    argv.push_back("-w");
+    argv.push_back(base::NumberToString(timeout_sec));
+  }
+  argv.insert(argv.end(), args.begin(), args.end());
+  std::string local_output;
+  bool ok = include_stderr
+                ? base::GetAppOutputAndError(argv, &local_output)
+                : base::GetAppOutput(argv, &local_output);
+  if (output) {
+    *output = std::move(local_output);
+  }
+  return ok;
+}
+
+bool ConnectWifiBlocking(const std::string& ssid,
+                         const std::string& password,
+                         bool is_saved,
+                         std::string* error_out) {
+  if (ssid.empty()) {
+    if (error_out) {
+      *error_out = "Missing network SSID.";
+    }
+    return false;
+  }
+
+  std::string output;
+  if (password.empty()) {
+    bool ok = false;
+    if (is_saved) {
+      ok = RunNmcli({"con", "up", "id", "--", ssid}, &output, 15, true) &&
+           !HasNmcliError(output);
+    }
+    if (!ok) {
+      ok = RunNmcli({"--", "device", "wifi", "connect", ssid}, &output, 15,
+                    true) &&
+           !HasNmcliError(output);
+    }
+    if (error_out) {
+      *error_out =
+          std::string(base::TrimWhitespaceASCII(output, base::TRIM_ALL));
+    }
+    return ok;
+  }
+
+  if (password.find('\n') != std::string::npos ||
+      password.find('\r') != std::string::npos) {
+    if (error_out) {
+      *error_out = "Password contains invalid newline characters.";
+    }
+    return false;
+  }
+
+  std::string passwd_file = CreatePasswdTempFile(password);
+  if (passwd_file.empty()) {
+    if (error_out) {
+      *error_out = "Failed to prepare credentials.";
+    }
+    return false;
+  }
+  base::ScopedClosureRunner cleanup_file(base::BindOnce(
+      [](std::string path) { unlink(path.c_str()); }, passwd_file));
+
+  std::string existing_type;
+  bool exists = RunNmcli({"-t", "-f", "TYPE", "con", "show", "id", "--", ssid},
+                         &existing_type, 5, false) &&
+                existing_type.find("802-11-wireless") != std::string::npos;
+  bool created = false;
+  if (!exists) {
+    bool added = RunNmcli({"con", "add", "type", "wifi", "ifname", "*", "--",
+                           "connection.id", ssid, "802-11-wireless.ssid", ssid,
+                           "802-11-wireless-security.key-mgmt", "wpa-psk"},
+                          &output, 15, true) &&
+                 !HasNmcliError(output);
+    if (!added) {
+      if (error_out) {
+        *error_out =
+            std::string(base::TrimWhitespaceASCII(output, base::TRIM_ALL));
+      }
+      return false;
+    }
+    created = true;
+  }
+
+  bool ok = RunNmcli({"con", "up", "id", "--", ssid, "passwd-file", passwd_file},
+                     &output, 15, true) &&
+            !HasNmcliError(output);
+  if (!ok && created) {
+    RunNmcli({"con", "delete", "id", "--", ssid}, nullptr, 10, false);
+  }
+  if (error_out) {
+    *error_out =
+        std::string(base::TrimWhitespaceASCII(output, base::TRIM_ALL));
+  }
+  return ok;
+}
+
+bool DisconnectWifiBlocking(const std::string& device,
+                            const std::string& ssid) {
+  if (!device.empty() &&
+      RunNmcli({"device", "disconnect", "--", device}, nullptr, 15, false)) {
+    return true;
+  }
+  return !ssid.empty() &&
+         RunNmcli({"con", "down", "id", "--", ssid}, nullptr, 15, false);
+}
+
+bool ForgetWifiBlocking(const std::string& ssid) {
+  return !ssid.empty() &&
+         RunNmcli({"con", "delete", "id", "--", ssid}, nullptr, 15, false);
+}
+
+AmeliaCrosNetworkConfig::AmeliaCrosNetworkConfig()
+    : snapshot_(std::make_unique<NetworkSnapshot>()) {
   g_network_config_instance = this;
 }
 
@@ -305,12 +496,18 @@ void AmeliaCrosNetworkConfig::SetPasswordPromptCallback(
 }
 
 void AmeliaCrosNetworkConfig::Poll(bool rescan_wifi, bool force_notify) {
-  if (poll_in_flight_ && !rescan_wifi) {
+  if (poll_in_flight_) {
+    pending_poll_ = true;
+    pending_rescan_ = pending_rescan_ || rescan_wifi;
+    pending_force_notify_ = pending_force_notify_ || force_notify;
     return;
   }
   poll_in_flight_ = true;
-  if (rescan_wifi) {
+  if (rescan_wifi && !scanning_wifi_) {
     scanning_wifi_ = true;
+    for (auto& observer : observers_) {
+      observer->OnDeviceStateListChanged();
+    }
   }
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
@@ -323,10 +520,18 @@ void AmeliaCrosNetworkConfig::OnSnapshotReady(bool force_notify,
                                               NetworkSnapshot snapshot) {
   poll_in_flight_ = false;
   scanning_wifi_ = false;
-  const bool changed = (snapshot.signature != snapshot_.signature);
-  snapshot_ = std::move(snapshot);
+  const bool changed = (snapshot.signature != snapshot_->signature);
+  *snapshot_ = std::move(snapshot);
   if (changed || force_notify) {
     NotifyObservers();
+  }
+  if (pending_poll_) {
+    const bool next_rescan = pending_rescan_;
+    const bool next_force = pending_force_notify_;
+    pending_poll_ = false;
+    pending_rescan_ = false;
+    pending_force_notify_ = false;
+    Poll(next_rescan, next_force);
   }
 }
 
@@ -348,14 +553,15 @@ AmeliaCrosNetworkConfig::BuildNetworkStates(
   std::vector<mojom::NetworkStatePropertiesPtr> result;
 
   if (MatchesNetworkType(mojom::NetworkType::kEthernet, network_type)) {
-    for (const auto& eth : snapshot_.eth_devs) {
-      const bool connected = (eth.state == "connected");
+    for (const auto& eth : snapshot_->eth_devs) {
+      const bool connected = IsDeviceStateConnected(eth.state);
       const bool connecting = eth.state.starts_with("connecting");
       const bool active = connected || connecting;
       if (filter_type == mojom::FilterType::kActive && !active) {
         continue;
       }
-      if (!active && eth.state == "unavailable") {
+      if (!active &&
+          (eth.state == "unavailable" || eth.state == "unmanaged")) {
         continue;
       }
       auto state = mojom::NetworkStateProperties::New();
@@ -379,8 +585,8 @@ AmeliaCrosNetworkConfig::BuildNetworkStates(
   }
 
   if (MatchesNetworkType(mojom::NetworkType::kWiFi, network_type) &&
-      snapshot_.wifi_enabled) {
-    for (const auto& ap : snapshot_.wifi_aps) {
+      snapshot_->wifi_enabled) {
+    for (const auto& ap : snapshot_->wifi_aps) {
       if (filter_type == mojom::FilterType::kActive && !ap.active) {
         continue;
       }
@@ -424,29 +630,29 @@ std::vector<mojom::DeviceStatePropertiesPtr>
 AmeliaCrosNetworkConfig::BuildDeviceStates() const {
   std::vector<mojom::DeviceStatePropertiesPtr> devices;
 
-  if (snapshot_.has_wifi_device) {
+  if (snapshot_->has_wifi_device) {
     auto dev = mojom::DeviceStateProperties::New();
     dev->type = mojom::NetworkType::kWiFi;
-    dev->device_state = snapshot_.wifi_enabled
+    dev->device_state = snapshot_->wifi_enabled
                             ? mojom::DeviceStateType::kEnabled
                             : mojom::DeviceStateType::kDisabled;
     dev->scanning = scanning_wifi_;
-    if (!snapshot_.wifi_mac.empty()) {
-      dev->mac_address = snapshot_.wifi_mac;
+    if (!snapshot_->wifi_mac.empty()) {
+      dev->mac_address = snapshot_->wifi_mac;
     }
     net::IPAddress ip;
-    if (!snapshot_.wifi_ipv4.empty() &&
-        ip.AssignFromIPLiteral(snapshot_.wifi_ipv4)) {
+    if (!snapshot_->wifi_ipv4.empty() &&
+        ip.AssignFromIPLiteral(snapshot_->wifi_ipv4)) {
       dev->ipv4_address = ip;
     }
     devices.push_back(std::move(dev));
   }
 
-  if (!snapshot_.eth_devs.empty()) {
+  if (!snapshot_->eth_devs.empty()) {
     auto dev = mojom::DeviceStateProperties::New();
     dev->type = mojom::NetworkType::kEthernet;
     dev->device_state = mojom::DeviceStateType::kEnabled;
-    for (const auto& eth : snapshot_.eth_devs) {
+    for (const auto& eth : snapshot_->eth_devs) {
       if (!eth.mac.empty()) {
         dev->mac_address = eth.mac;
       }
@@ -532,13 +738,7 @@ void AmeliaCrosNetworkConfig::ConfigureNetwork(
           FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
           base::BindOnce(
               [](const std::string& s, const std::string& p) {
-                std::vector<std::string> args = {"device", "wifi", "connect",
-                                                 s};
-                if (!p.empty()) {
-                  args.push_back("password");
-                  args.push_back(p);
-                }
-                return RunNmcliStatus(args);
+                return ConnectWifiBlocking(s, p, false, nullptr);
               },
               ssid, pass),
           base::BindOnce(
@@ -561,13 +761,13 @@ void AmeliaCrosNetworkConfig::ConfigureNetwork(
 void AmeliaCrosNetworkConfig::ForgetNetwork(const std::string& guid,
                                             ForgetNetworkCallback callback) {
   std::string name = guid.starts_with("wifi:") ? guid.substr(5) : guid;
+  if (name.empty()) {
+    std::move(callback).Run(false);
+    return;
+  }
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
-      base::BindOnce(
-          [](const std::string& n) {
-            return RunNmcliStatus({"con", "delete", n});
-          },
-          name),
+      base::BindOnce(&ForgetWifiBlocking, name),
       base::BindOnce(
           [](base::WeakPtr<AmeliaCrosNetworkConfig> self,
              ForgetNetworkCallback cb, bool ok) {
@@ -591,7 +791,7 @@ void AmeliaCrosNetworkConfig::SetNetworkTypeEnabledState(
       FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
       base::BindOnce(
           [](bool en) {
-            return RunNmcliStatus({"radio", "wifi", en ? "on" : "off"});
+            return RunNmcli({"radio", "wifi", en ? "on" : "off"}, nullptr, 10);
           },
           enabled),
       base::BindOnce(
@@ -635,13 +835,19 @@ void AmeliaCrosNetworkConfig::StartConnect(const std::string& guid,
                                            StartConnectCallback callback) {
   if (guid.starts_with("wifi:")) {
     std::string ssid = guid.substr(5);
+    if (ssid.empty()) {
+      std::move(callback).Run(mojom::StartConnectResult::kInvalidGuid,
+                              "invalid");
+      return;
+    }
     bool is_saved = false;
+    bool is_open = false;
     bool needs_password = false;
-    for (const auto& ap : snapshot_.wifi_aps) {
+    for (const auto& ap : snapshot_->wifi_aps) {
       if (ap.ssid == ssid) {
         is_saved = ap.saved;
-        needs_password =
-            !ap.saved && ParseSecurityType(ap.security) != mojom::SecurityType::kNone;
+        is_open = (ParseSecurityType(ap.security) == mojom::SecurityType::kNone);
+        needs_password = !ap.saved && !is_open;
         break;
       }
     }
@@ -658,18 +864,15 @@ void AmeliaCrosNetworkConfig::StartConnect(const std::string& guid,
         FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
         base::BindOnce(
             [](const std::string& s, bool saved) {
-              if (saved && RunNmcliStatus({"con", "up", s})) {
-                return true;
-              }
-              return RunNmcliStatus({"device", "wifi", "connect", s});
+              return ConnectWifiBlocking(s, std::string(), saved, nullptr);
             },
             ssid, is_saved),
         base::BindOnce(
             [](base::WeakPtr<AmeliaCrosNetworkConfig> self, std::string s,
-               StartConnectCallback cb, bool ok) {
+               bool open_network, StartConnectCallback cb, bool ok) {
               if (self) {
                 self->RefreshNow(false);
-                if (!ok && self->password_prompt_callback_) {
+                if (!ok && !open_network && self->password_prompt_callback_) {
                   self->password_prompt_callback_.Run(s);
                 }
               }
@@ -677,17 +880,22 @@ void AmeliaCrosNetworkConfig::StartConnect(const std::string& guid,
                                    : mojom::StartConnectResult::kNotConfigured,
                                 ok ? "" : "connect_failed");
             },
-            weak_factory_.GetWeakPtr(), ssid, std::move(callback)));
+            weak_factory_.GetWeakPtr(), ssid, is_open, std::move(callback)));
     return;
   }
 
   if (guid.starts_with("eth:")) {
     std::string dev = guid.substr(4);
+    if (dev.empty()) {
+      std::move(callback).Run(mojom::StartConnectResult::kInvalidGuid,
+                              "invalid");
+      return;
+    }
     base::ThreadPool::PostTaskAndReplyWithResult(
         FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
         base::BindOnce(
             [](const std::string& d) {
-              return RunNmcliStatus({"device", "connect", d});
+              return RunNmcli({"device", "connect", "--", d}, nullptr, 15);
             },
             dev),
         base::BindOnce(
@@ -710,23 +918,20 @@ void AmeliaCrosNetworkConfig::StartConnect(const std::string& guid,
 void AmeliaCrosNetworkConfig::StartDisconnect(
     const std::string& guid,
     StartDisconnectCallback callback) {
-  std::string dev = snapshot_.wifi_device;
-  if (guid.starts_with("eth:")) {
+  std::string dev;
+  std::string ssid;
+  if (guid.starts_with("wifi:")) {
+    dev = snapshot_->wifi_device;
+    ssid = guid.substr(5);
+  } else if (guid.starts_with("eth:")) {
     dev = guid.substr(4);
+  } else {
+    std::move(callback).Run(false);
+    return;
   }
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
-      base::BindOnce(
-          [](const std::string& d, const std::string& g) {
-            if (!d.empty() && RunNmcliStatus({"device", "disconnect", d})) {
-              return true;
-            }
-            if (g.starts_with("wifi:")) {
-              return RunNmcliStatus({"con", "down", g.substr(5)});
-            }
-            return false;
-          },
-          dev, guid),
+      base::BindOnce(&DisconnectWifiBlocking, dev, ssid),
       base::BindOnce(
           [](base::WeakPtr<AmeliaCrosNetworkConfig> self,
              StartDisconnectCallback cb, bool ok) {

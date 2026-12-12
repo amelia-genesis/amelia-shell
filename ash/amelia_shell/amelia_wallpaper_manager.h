@@ -59,6 +59,7 @@ class AmeliaWallpaperManager final : public ash::WallpaperControllerObserver {
   ash::WallpaperLayout last_applied_layout_ =
       ash::WALLPAPER_LAYOUT_CENTER_CROPPED;
   bool applying_wallpaper_ = false;
+  bool fallback_applied_ = false;
   int reapply_attempts_ = 0;
   std::unique_ptr<base::FilePathWatcher> watcher_;
   base::RepeatingClosure open_picker_callback_;

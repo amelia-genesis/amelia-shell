@@ -16,12 +16,15 @@
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
+#include "base/no_destructor.h"
 #include "base/path_service.h"
 #include "base/process/kill.h"
 #include "base/process/launch.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/task/thread_pool.h"
 #include "base/values.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/aura/window.h"
@@ -50,23 +53,35 @@ void WriteAtomicFile(const base::FilePath& target, const std::string& content) {
   }
 }
 
-void RunIsolatedGSettings(const std::vector<std::string>& argv) {
-  if (argv.empty()) {
+void RunGSettingsBatch(const std::vector<std::vector<std::string>>& commands) {
+  if (commands.empty()) {
     return;
   }
   std::unique_ptr<base::Environment> env = base::Environment::Create();
   std::string path_env =
       env->GetVar("PATH").value_or("/usr/local/bin:/usr/bin:/bin");
-  if (!IsExecutableAvailable(argv[0], path_env)) {
+  if (!IsExecutableAvailable("gsettings", path_env)) {
     return;
   }
-  base::LaunchOptions opts;
-  opts.new_process_group = true;
-  opts.environment["GSETTINGS_BACKEND"] = "keyfile";
-  base::Process proc = base::LaunchProcess(argv, opts);
-  if (proc.IsValid()) {
-    base::EnsureProcessGetsReaped(std::move(proc));
+  for (const auto& argv : commands) {
+    if (argv.empty()) {
+      continue;
+    }
+    base::LaunchOptions opts;
+    opts.environment["GSETTINGS_BACKEND"] = "keyfile";
+    base::Process proc = base::LaunchProcess(argv, opts);
+    if (proc.IsValid()) {
+      int exit_code = 0;
+      proc.WaitForExitWithTimeout(base::Seconds(2), &exit_code);
+    }
   }
+}
+
+base::SequencedTaskRunner* GetGSettingsRunner() {
+  static base::NoDestructor<scoped_refptr<base::SequencedTaskRunner>> runner(
+      base::ThreadPool::CreateSequencedTaskRunner(
+          {base::MayBlock(), base::TaskPriority::BEST_EFFORT}));
+  return runner->get();
 }
 
 base::FilePath GetXdgConfigHome() {
@@ -455,19 +470,23 @@ void AmeliaThemeSync::SyncNow() {
             "\n\n[main]\nfont=monospace:size=11\npad=12x12\n");
   }
 
-  RunIsolatedGSettings({"gsettings", "set", "org.gnome.desktop.interface",
-                        "color-scheme", is_dark ? "prefer-dark" : "default"});
-  RunIsolatedGSettings({"gsettings", "set", "org.gnome.desktop.interface",
-                        "gtk-theme", "Amelia-MD3"});
-  RunIsolatedGSettings({"gsettings", "set", "org.gnome.desktop.interface",
-                        "icon-theme", icon_theme});
-  RunIsolatedGSettings({"gsettings", "set", "org.gnome.desktop.interface",
-                        "font-name", ui_font + " " + std::to_string(gtk_pt)});
-  RunIsolatedGSettings({"gsettings", "set", "org.gnome.desktop.interface",
-                        "document-font-name",
-                        ui_font + " " + std::to_string(gtk_pt + 1)});
-  RunIsolatedGSettings({"gsettings", "set", "org.gnome.desktop.wm.preferences",
-                        "button-layout", ":minimize,maximize,close"});
+  std::vector<std::vector<std::string>> gsettings_cmds = {
+      {"gsettings", "set", "org.gnome.desktop.interface", "color-scheme",
+       is_dark ? "prefer-dark" : "default"},
+      {"gsettings", "set", "org.gnome.desktop.interface", "gtk-theme",
+       "Amelia-MD3"},
+      {"gsettings", "set", "org.gnome.desktop.interface", "icon-theme",
+       icon_theme},
+      {"gsettings", "set", "org.gnome.desktop.interface", "font-name",
+       ui_font + " " + std::to_string(gtk_pt)},
+      {"gsettings", "set", "org.gnome.desktop.interface", "document-font-name",
+       ui_font + " " + std::to_string(gtk_pt + 1)},
+      {"gsettings", "set", "org.gnome.desktop.wm.preferences", "button-layout",
+       ":minimize,maximize,close"},
+  };
+  GetGSettingsRunner()->PostTask(
+      FROM_HERE,
+      base::BindOnce(&RunGSettingsBatch, std::move(gsettings_cmds)));
 }
 
 }  // namespace ash::amelia

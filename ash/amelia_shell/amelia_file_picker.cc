@@ -4,6 +4,7 @@
 #include <memory>
 #include <utility>
 
+#include "ash/public/cpp/window_properties.h"
 #include "ash/shell.h"
 #include "ash/style/pill_button.h"
 #include "ash/style/rounded_container.h"
@@ -398,6 +399,9 @@ void ShowAmeliaFilePicker(
   views::Widget* widget = views::Widget::CreateWindowWithContext(
       delegate, ash::Shell::GetPrimaryRootWindow(),
       gfx::Rect(160, 90, 720, 500));
+  if (aura::Window* win = widget->GetNativeWindow()) {
+    win->SetProperty(ash::kHideInShelfKey, true);
+  }
   widget->Show();
 }
 

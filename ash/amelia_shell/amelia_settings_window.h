@@ -8,8 +8,7 @@
 namespace ash::amelia {
 
 void ShowAmeliaSettingsWindow(const PersonalizationCallbacks& callbacks,
-                              const std::string& section_id = "",
-                              const std::string& subpage_id = "");
+                              const std::string& section_id = "");
 
 }
 

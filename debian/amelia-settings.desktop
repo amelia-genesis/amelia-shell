@@ -8,4 +8,5 @@ Icon=preferences-system
 Terminal=false
 Categories=Settings;System;DesktopSettings;
 Keywords=settings;preferences;wifi;bluetooth;display;wallpaper;icons;fonts;personalization;
-StartupNotify=true
+OnlyShowIn=Ash;
+StartupNotify=false

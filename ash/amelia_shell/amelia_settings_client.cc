@@ -12,12 +12,15 @@
 #include <set>
 #include <utility>
 
+#include "ash/amelia_shell/amelia_network_config.h"
 #include "base/environment.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
+#include "base/no_destructor.h"
 #include "base/path_service.h"
+#include "base/posix/eintr_wrapper.h"
 #include "base/process/launch.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
@@ -50,25 +53,24 @@ bool RunCommandTrimmed(const std::vector<std::string>& argv, std::string* out) {
   return true;
 }
 
-std::vector<std::string> SplitNmcliTerseLine(const std::string& line) {
-  std::vector<std::string> fields;
-  std::string current;
-  bool escaped = false;
-  for (char c : line) {
-    if (escaped) {
-      current.push_back(c);
-      escaped = false;
-    } else if (c == '\\') {
-      escaped = true;
-    } else if (c == ':') {
-      fields.push_back(current);
-      current.clear();
-    } else {
-      current.push_back(c);
+bool IsDeviceStateConnected(const std::string& state) {
+  return state == "connected" || state.starts_with("connected ");
+}
+
+bool IsValidBluetoothMac(std::string_view mac) {
+  if (mac.size() != 17) {
+    return false;
+  }
+  for (size_t i = 0; i < 17; ++i) {
+    if (i % 3 == 2) {
+      if (mac[i] != ':') {
+        return false;
+      }
+    } else if (!base::IsHexDigit(mac[i])) {
+      return false;
     }
   }
-  fields.push_back(current);
-  return fields;
+  return true;
 }
 
 std::string ReadOsPrettyName() {
@@ -148,21 +150,46 @@ std::string ReadGpuModel() {
       if (line.find("VGA compatible controller:") != std::string_view::npos ||
           line.find("3D controller:") != std::string_view::npos ||
           line.find("Display controller:") != std::string_view::npos) {
-        size_t first_colon = line.find(':');
-        if (first_colon != std::string_view::npos) {
-          size_t second_colon = line.find(':', first_colon + 1);
-          if (second_colon != std::string_view::npos) {
-            std::string_view gpu = base::TrimWhitespaceASCII(
-                line.substr(second_colon + 1), base::TRIM_ALL);
-            if (!gpu.empty()) {
-              return std::string(gpu);
-            }
+        size_t pos = line.find("controller:");
+        if (pos != std::string_view::npos) {
+          std::string_view gpu = base::TrimWhitespaceASCII(
+              line.substr(pos + 11), base::TRIM_ALL);
+          if (!gpu.empty()) {
+            return std::string(gpu);
           }
         }
       }
     }
   }
   return "Integrated / DRM";
+}
+
+struct StaticHostInfo {
+  std::string os_pretty_name;
+  std::string cpu_model;
+  std::string memory_total;
+  std::string gpu_model;
+  std::string kernel_version;
+  std::string architecture;
+  std::string hostname;
+};
+
+const StaticHostInfo& GetStaticHostInfo() {
+  static base::NoDestructor<StaticHostInfo> cached([] {
+    StaticHostInfo info;
+    info.os_pretty_name = ReadOsPrettyName();
+    info.cpu_model = ReadCpuModel();
+    info.memory_total = ReadMemoryTotal();
+    info.gpu_model = ReadGpuModel();
+    struct utsname uts{};
+    if (uname(&uts) == 0) {
+      info.kernel_version = std::string(uts.sysname) + " " + uts.release;
+      info.architecture = uts.machine;
+      info.hostname = uts.nodename;
+    }
+    return info;
+  }());
+  return *cached;
 }
 
 void PopulateIpDetails(const std::string& device,
@@ -173,10 +200,9 @@ void PopulateIpDetails(const std::string& device,
     return;
   }
   std::string out;
-  if (!RunCommandTrimmed(
-          {"nmcli", "-t", "-f", "IP4.ADDRESS,IP4.GATEWAY,IP4.DNS", "dev",
-           "show", device},
-          &out)) {
+  if (!RunNmcli({"-t", "-f", "IP4.ADDRESS,IP4.GATEWAY,IP4.DNS", "dev", "show",
+                 "--", device},
+                &out, 5)) {
     return;
   }
   for (const std::string& line :
@@ -215,6 +241,9 @@ void ParseBluetoothDevices(const std::string& raw,
       continue;
     }
     std::string mac(rest.substr(0, sp));
+    if (!IsValidBluetoothMac(mac)) {
+      continue;
+    }
     std::string name(
         base::TrimWhitespaceASCII(rest.substr(sp + 1), base::TRIM_ALL));
     auto& entry = (*out)[mac];
@@ -287,18 +316,29 @@ std::optional<base::Value> AmeliaSettingsClient::RpcCall(
     return std::nullopt;
   }
   payload->push_back('\n');
-  ssize_t written = write(fd, payload->data(), payload->size());
-  if (written <= 0) {
-    close(fd);
-    return std::nullopt;
+  size_t total_written = 0;
+  while (total_written < payload->size()) {
+    ssize_t written = HANDLE_EINTR(send(
+        fd, payload->data() + total_written, payload->size() - total_written,
+        MSG_NOSIGNAL));
+    if (written <= 0) {
+      close(fd);
+      return std::nullopt;
+    }
+    total_written += static_cast<size_t>(written);
   }
 
+  constexpr size_t kMaxResponseBytes = 4 * 1024 * 1024;
   std::string response;
   char buf[4096];
   while (true) {
-    ssize_t n = read(fd, buf, sizeof(buf));
+    ssize_t n = HANDLE_EINTR(read(fd, buf, sizeof(buf)));
     if (n <= 0) {
       break;
+    }
+    if (response.size() + static_cast<size_t>(n) > kMaxResponseBytes) {
+      close(fd);
+      return std::nullopt;
     }
     response.append(buf, static_cast<size_t>(n));
     if (response.find('\n') != std::string::npos) {
@@ -307,8 +347,12 @@ std::optional<base::Value> AmeliaSettingsClient::RpcCall(
   }
   close(fd);
 
+  size_t nl = response.find('\n');
+  std::string_view json_slice =
+      nl == std::string::npos ? std::string_view(response)
+                              : std::string_view(response).substr(0, nl);
   std::optional<base::DictValue> parsed =
-      base::JSONReader::ReadDict(response, base::JSON_PARSE_RFC);
+      base::JSONReader::ReadDict(json_slice, base::JSON_PARSE_RFC);
   if (!parsed) {
     return std::nullopt;
   }
@@ -322,27 +366,23 @@ SystemSnapshot AmeliaSettingsClient::CollectSystemSnapshot(
     bool rescan_wifi) const {
   SystemSnapshot snap;
   snap.daemon_connected = IsDaemonAvailable();
-  snap.os_pretty_name = ReadOsPrettyName();
-  snap.cpu_model = ReadCpuModel();
-  snap.memory_total = ReadMemoryTotal();
-  snap.gpu_model = ReadGpuModel();
-
-  struct utsname uts{};
-  if (uname(&uts) == 0) {
-    snap.kernel_version = std::string(uts.sysname) + " " + uts.release;
-    snap.architecture = uts.machine;
-    snap.hostname = uts.nodename;
-  }
+  const StaticHostInfo& host = GetStaticHostInfo();
+  snap.os_pretty_name = host.os_pretty_name;
+  snap.cpu_model = host.cpu_model;
+  snap.memory_total = host.memory_total;
+  snap.gpu_model = host.gpu_model;
+  snap.kernel_version = host.kernel_version;
+  snap.architecture = host.architecture;
+  snap.hostname = host.hostname;
 
   std::string out;
-  if (RunCommandTrimmed({"nmcli", "radio", "wifi"}, &out)) {
-    snap.wifi_enabled = (base::ToLowerASCII(out) == "enabled");
+  if (RunNmcli({"radio", "wifi"}, &out, 5)) {
+    std::string radio(base::TrimWhitespaceASCII(out, base::TRIM_ALL));
+    snap.wifi_enabled = (base::ToLowerASCII(radio) == "enabled");
   }
 
-  if (RunCommandTrimmed(
-          {"nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "dev",
-           "status"},
-          &out)) {
+  if (RunNmcli({"-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "dev", "status"},
+               &out, 5)) {
     for (const std::string& line :
          base::SplitString(out, "\n", base::TRIM_WHITESPACE,
                            base::SPLIT_WANT_NONEMPTY)) {
@@ -357,15 +397,18 @@ SystemSnapshot AmeliaSettingsClient::CollectSystemSnapshot(
 
       if (type == "wifi") {
         snap.has_wifi_device = true;
-        if (snap.wifi_device.empty() || state == "connected") {
+        if (snap.wifi_device.empty() || IsDeviceStateConnected(state)) {
           snap.wifi_device = dev;
         }
       } else if (type == "ethernet") {
+        if (state == "unmanaged") {
+          continue;
+        }
         EthernetDeviceInfo eth;
         eth.device = dev;
         eth.state = state;
         eth.connection = conn;
-        if (state == "connected") {
+        if (IsDeviceStateConnected(state)) {
           PopulateIpDetails(dev, &eth.ipv4, nullptr, nullptr);
         }
         snap.ethernet_devices.push_back(std::move(eth));
@@ -374,8 +417,7 @@ SystemSnapshot AmeliaSettingsClient::CollectSystemSnapshot(
   }
 
   std::set<std::string> saved_set;
-  if (RunCommandTrimmed({"nmcli", "-t", "-f", "NAME,TYPE", "con", "show"},
-                        &out)) {
+  if (RunNmcli({"-t", "-f", "NAME,TYPE", "con", "show"}, &out, 5)) {
     for (const std::string& line :
          base::SplitString(out, "\n", base::TRIM_WHITESPACE,
                            base::SPLIT_WANT_NONEMPTY)) {
@@ -390,14 +432,9 @@ SystemSnapshot AmeliaSettingsClient::CollectSystemSnapshot(
   }
 
   if (snap.has_wifi_device && snap.wifi_enabled) {
-    std::vector<std::string> wifi_argv = {
-        "nmcli", "-t", "-f", "ACTIVE,SSID,SIGNAL,SECURITY,DEVICE",
-        "dev",   "wifi", "list"};
-    if (rescan_wifi) {
-      wifi_argv.push_back("--rescan");
-      wifi_argv.push_back("yes");
-    }
-    if (RunCommandTrimmed(wifi_argv, &out)) {
+    if (RunNmcli({"-t", "-f", "ACTIVE,SSID,SIGNAL,SECURITY,DEVICE", "dev",
+                  "wifi", "list", "--rescan", rescan_wifi ? "yes" : "no"},
+                 &out, rescan_wifi ? 15 : 5)) {
       std::map<std::string, WifiNetworkInfo> by_ssid;
       for (const std::string& line :
            base::SplitString(out, "\n", base::TRIM_WHITESPACE,
@@ -540,41 +577,29 @@ SystemSnapshot AmeliaSettingsClient::CollectSystemSnapshot(
 
 bool AmeliaSettingsClient::SetWifiEnabled(bool enabled) const {
   SetDaemonSetting("network.wifi.enabled", base::Value(enabled));
-  std::string out;
-  return RunCommandTrimmed(
-      {"nmcli", "radio", "wifi", enabled ? "on" : "off"}, &out);
+  return RunNmcli({"radio", "wifi", enabled ? "on" : "off"}, nullptr, 10);
 }
 
 bool AmeliaSettingsClient::ConnectSavedOrOpenWifi(const std::string& ssid,
                                                   bool is_saved) const {
-  std::string out;
-  if (is_saved && RunCommandTrimmed({"nmcli", "con", "up", ssid}, &out)) {
-    return true;
-  }
-  return RunCommandTrimmed({"nmcli", "device", "wifi", "connect", ssid}, &out);
+  return ConnectWifiBlocking(ssid, std::string(), is_saved, nullptr);
 }
 
 bool AmeliaSettingsClient::DisconnectWifi(const std::string& device,
                                           const std::string& ssid) const {
-  std::string out;
-  if (!device.empty() &&
-      RunCommandTrimmed({"nmcli", "device", "disconnect", device}, &out)) {
-    return true;
-  }
-  return !ssid.empty() && RunCommandTrimmed({"nmcli", "con", "down", ssid}, &out);
+  return DisconnectWifiBlocking(device, ssid);
 }
 
 bool AmeliaSettingsClient::ForgetWifi(const std::string& ssid) const {
-  std::string out;
-  return !ssid.empty() &&
-         RunCommandTrimmed({"nmcli", "con", "delete", ssid}, &out);
+  return ForgetWifiBlocking(ssid);
 }
 
 bool AmeliaSettingsClient::SetBluetoothEnabled(bool enabled) const {
   SetDaemonSetting("bluetooth.enabled", base::Value(enabled));
   std::string out;
   return RunCommandTrimmed(
-      {"bluetoothctl", "power", enabled ? "on" : "off"}, &out);
+      {"bluetoothctl", "--timeout", "5", "power", enabled ? "on" : "off"},
+      &out);
 }
 
 bool AmeliaSettingsClient::ScanBluetooth() const {
@@ -584,26 +609,45 @@ bool AmeliaSettingsClient::ScanBluetooth() const {
 }
 
 bool AmeliaSettingsClient::ConnectBluetooth(const std::string& mac) const {
+  if (!IsValidBluetoothMac(mac)) {
+    return false;
+  }
   std::string out;
-  return RunCommandTrimmed({"bluetoothctl", "connect", mac}, &out);
+  return RunCommandTrimmed(
+      {"bluetoothctl", "--timeout", "15", "connect", mac}, &out);
 }
 
 bool AmeliaSettingsClient::DisconnectBluetooth(const std::string& mac) const {
+  if (!IsValidBluetoothMac(mac)) {
+    return false;
+  }
   std::string out;
-  return RunCommandTrimmed({"bluetoothctl", "disconnect", mac}, &out);
+  return RunCommandTrimmed(
+      {"bluetoothctl", "--timeout", "15", "disconnect", mac}, &out);
 }
 
 bool AmeliaSettingsClient::PairAndConnectBluetooth(
     const std::string& mac) const {
+  if (!IsValidBluetoothMac(mac)) {
+    return false;
+  }
   std::string out;
-  RunCommandTrimmed({"bluetoothctl", "pair", mac}, &out);
-  RunCommandTrimmed({"bluetoothctl", "trust", mac}, &out);
-  return RunCommandTrimmed({"bluetoothctl", "connect", mac}, &out);
+  if (!RunCommandTrimmed(
+          {"bluetoothctl", "--timeout", "15", "pair", mac}, &out)) {
+    return false;
+  }
+  RunCommandTrimmed({"bluetoothctl", "--timeout", "10", "trust", mac}, &out);
+  return RunCommandTrimmed(
+      {"bluetoothctl", "--timeout", "15", "connect", mac}, &out);
 }
 
 bool AmeliaSettingsClient::RemoveBluetooth(const std::string& mac) const {
+  if (!IsValidBluetoothMac(mac)) {
+    return false;
+  }
   std::string out;
-  return RunCommandTrimmed({"bluetoothctl", "remove", mac}, &out);
+  return RunCommandTrimmed(
+      {"bluetoothctl", "--timeout", "15", "remove", mac}, &out);
 }
 
 bool AmeliaSettingsClient::SetMicMuted(bool muted) const {

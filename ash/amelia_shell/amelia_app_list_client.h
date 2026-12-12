@@ -50,7 +50,7 @@ class AmeliaAppListClient final : public ash::AppListClient,
   void SetNativeAppLauncher(NativeAppLauncher launcher);
   void SetWindowActivator(WindowActivator activator);
   void ReloadAppsAndIcons();
-  void LaunchById(const std::string& id);
+  void LaunchById(const std::string& id, bool force_new = false);
   void OpenInStore(const std::string& store_app_id);
 
   const DesktopAppEntry* FindEntryById(const std::string& id) const;

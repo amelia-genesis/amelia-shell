@@ -9,12 +9,19 @@
 #include "chromeos/ash/services/bluetooth_config/public/mojom/cros_bluetooth_config.mojom.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 
+class PrefRegistrySimple;
 class PrefService;
 
 namespace ash::bluetooth_config {
 
 class FastPairDelegate;
 class Initializer;
+
+COMPONENT_EXPORT(IN_PROCESS_BLUETOOTH_CONFIG)
+void RegisterLocalStatePrefs(PrefRegistrySimple* registry);
+
+COMPONENT_EXPORT(IN_PROCESS_BLUETOOTH_CONFIG)
+void RegisterProfilePrefs(PrefRegistrySimple* registry);
 
 COMPONENT_EXPORT(IN_PROCESS_BLUETOOTH_CONFIG)
 void Initialize(FastPairDelegate* fast_pair_delegate);

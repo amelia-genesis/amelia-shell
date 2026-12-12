@@ -176,8 +176,8 @@ void NetworkDetailedViewController::OnNetworkListItemSelected(
             LoginStatus::NOT_LOGGED_IN &&
         chromeos::network_config::StateIsConnected(network->connection_state) &&
         IsNetworkBehindPortalOrProxy(network->portal_state)) {
-      if (auto* network_connect = NetworkConnect::Get()) {
-        network_connect->ShowPortalSignin(
+      if (NetworkConnect::IsInitialized()) {
+        NetworkConnect::Get()->ShowPortalSignin(
             network->guid, NetworkConnect::Source::kQuickSettings);
       }
       return;
@@ -186,8 +186,8 @@ void NetworkDetailedViewController::OnNetworkListItemSelected(
     if (IsNetworkConnectable(network)) {
       base::RecordAction(
           UserMetricsAction("StatusArea_Network_ConnectConfigured"));
-      if (auto* network_connect = NetworkConnect::Get()) {
-        network_connect->ConnectToNetworkId(network->guid);
+      if (NetworkConnect::IsInitialized()) {
+        NetworkConnect::Get()->ConnectToNetworkId(network->guid);
       } else if (auto* config = model_->cros_network_config()) {
         config->StartConnect(network->guid, base::DoNothing());
       }

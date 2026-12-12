@@ -409,7 +409,8 @@ std::optional<DesktopAppEntry> ParseDesktopEntryContent(
       } else if (key == "Path") {
         entry.working_dir = UnescapeDesktopString(raw_val);
       } else if (key == "StartupWMClass") {
-        entry.startup_wm_class = UnescapeDesktopString(raw_val);
+        entry.startup_wm_class = UnescapeDesktopString(
+            base::TrimWhitespaceASCII(raw_val, base::TRIM_ALL));
       } else if (key == "Terminal") {
         entry.terminal =
             ParseBoolValue(base::TrimWhitespaceASCII(raw_val, base::TRIM_ALL));

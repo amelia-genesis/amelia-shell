@@ -99,6 +99,15 @@ const std::array<SectionMeta, 9>& GetSections() {
   return kSections;
 }
 
+std::string NormalizeSectionId(const std::string& id) {
+  for (const SectionMeta& meta : GetSections()) {
+    if (id == meta.id) {
+      return id;
+    }
+  }
+  return "network";
+}
+
 class SidebarNavButton : public views::Button {
   METADATA_HEADER(SidebarNavButton, views::Button)
 
@@ -259,7 +268,7 @@ class AmeliaSettingsWindowView final : public views::WidgetDelegate,
   AmeliaSettingsWindowView(const PersonalizationCallbacks& callbacks,
                            const std::string& initial_section)
       : callbacks_(callbacks),
-        active_section_(initial_section.empty() ? "network" : initial_section) {
+        active_section_(NormalizeSectionId(initial_section)) {
     SetTitle(u"Settings");
     SetCanResize(true);
     SetCanMaximize(true);
@@ -400,6 +409,7 @@ class AmeliaSettingsWindowView final : public views::WidgetDelegate,
 
  private:
   void RefreshSystemSnapshot(bool rescan_wifi) {
+    const uint64_t gen = ++snapshot_generation_;
     base::ThreadPool::PostTaskAndReplyWithResult(
         FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
         base::BindOnce(
@@ -409,10 +419,13 @@ class AmeliaSettingsWindowView final : public views::WidgetDelegate,
             },
             rescan_wifi),
         base::BindOnce(&AmeliaSettingsWindowView::OnSnapshotLoaded,
-                       weak_factory_.GetWeakPtr()));
+                       weak_factory_.GetWeakPtr(), gen));
   }
 
-  void OnSnapshotLoaded(SystemSnapshot snap) {
+  void OnSnapshotLoaded(uint64_t gen, SystemSnapshot snap) {
+    if (gen != snapshot_generation_) {
+      return;
+    }
     snapshot_ = std::move(snap);
     if (search_query_.empty() && active_section_ != "personalization") {
       RebuildContent();
@@ -1113,6 +1126,7 @@ class AmeliaSettingsWindowView final : public views::WidgetDelegate,
               weak_factory_.GetWeakPtr()));
       return;
     }
+    const bool is_open = (net.security == "Open");
     base::ThreadPool::PostTaskAndReplyWithResult(
         FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
         base::BindOnce(
@@ -1123,14 +1137,14 @@ class AmeliaSettingsWindowView final : public views::WidgetDelegate,
             net.ssid, net.saved),
         base::BindOnce(
             [](base::WeakPtr<AmeliaSettingsWindowView> self, std::string ssid,
-               bool ok) {
+               bool open_network, bool ok) {
               if (!self) {
                 return;
               }
               if (ok) {
                 self->NotifyQuickSettingsNetworkChanged();
                 self->RefreshSystemSnapshot(false);
-              } else {
+              } else if (!open_network) {
                 ShowAmeliaWifiPasswordDialog(
                     ssid,
                     base::BindOnce(
@@ -1142,9 +1156,11 @@ class AmeliaSettingsWindowView final : public views::WidgetDelegate,
                           }
                         },
                         self));
+              } else {
+                self->RefreshSystemSnapshot(false);
               }
             },
-            weak_factory_.GetWeakPtr(), net.ssid));
+            weak_factory_.GetWeakPtr(), net.ssid, is_open));
   }
 
   void OnDisconnectWifi(const std::string& device, const std::string& ssid) {
@@ -1255,6 +1271,7 @@ class AmeliaSettingsWindowView final : public views::WidgetDelegate,
   }
 
   PersonalizationCallbacks callbacks_;
+  uint64_t snapshot_generation_ = 0;
   std::string active_section_;
   std::string search_query_;
   SystemSnapshot snapshot_;
@@ -1270,13 +1287,11 @@ END_METADATA
 }
 
 void ShowAmeliaSettingsWindow(const PersonalizationCallbacks& callbacks,
-                              const std::string& section_id,
-                              const std::string& subpage_id) {
+                              const std::string& section_id) {
   if (!ash::Shell::HasInstance()) {
     return;
   }
-  const std::string target =
-      section_id.empty() ? std::string("network") : section_id;
+  const std::string target = NormalizeSectionId(section_id);
   if (g_settings_widget && !g_settings_widget->IsClosed()) {
     if (g_settings_view && !section_id.empty()) {
       g_settings_view->SelectSection(target);

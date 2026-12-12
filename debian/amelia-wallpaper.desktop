@@ -8,4 +8,5 @@ Icon=preferences-desktop-wallpaper
 Terminal=false
 Categories=Settings;DesktopSettings;
 Keywords=wallpaper;background;theme;personalization;style;
-StartupNotify=true
+OnlyShowIn=Ash;
+StartupNotify=false

@@ -13,6 +13,8 @@
 #include <set>
 #include <utility>
 
+#include "base/command_line.h"
+#include "base/containers/span.h"
 #include "base/environment.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_path.h"
@@ -87,7 +89,7 @@ int ConnectOrSpawnDaemon() {
     if (!base::PathExists(sock_path)) {
       return -1;
     }
-    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) {
       return -1;
     }
@@ -122,6 +124,14 @@ int ConnectOrSpawnDaemon() {
   if (fd >= 0) {
     return fd;
   }
+
+  static base::TimeTicks last_spawn_attempt;
+  const base::TimeTicks now = base::TimeTicks::Now();
+  if (!last_spawn_attempt.is_null() &&
+      (now - last_spawn_attempt) < base::Seconds(10)) {
+    return -1;
+  }
+  last_spawn_attempt = now;
 
   base::LaunchOptions opts;
   opts.new_process_group = true;
@@ -173,7 +183,7 @@ std::optional<base::DictValue> CallRpc(const std::string& method,
   size_t written = 0;
   while (written < line.size()) {
     ssize_t n = HANDLE_EINTR(
-        write(fd, line.data() + written, line.size() - written));
+        send(fd, line.data() + written, line.size() - written, MSG_NOSIGNAL));
     if (n <= 0) {
       close(fd);
       return std::nullopt;
@@ -181,12 +191,17 @@ std::optional<base::DictValue> CallRpc(const std::string& method,
     written += static_cast<size_t>(n);
   }
 
+  constexpr size_t kMaxRpcResponseBytes = 4 * 1024 * 1024;
   std::string buf;
   char chunk[4096];
   while (true) {
     ssize_t n = HANDLE_EINTR(read(fd, chunk, sizeof(chunk)));
     if (n <= 0) {
       break;
+    }
+    if (buf.size() + static_cast<size_t>(n) > kMaxRpcResponseBytes) {
+      close(fd);
+      return std::nullopt;
     }
     buf.append(chunk, static_cast<size_t>(n));
     size_t nl = std::string::npos;
@@ -215,6 +230,11 @@ std::string ResolveLocalPngIconUrl(const std::string& icon_name) {
         base::EndsWith(base::ToLowerASCII(icon_name), ".png")) {
       return "file://" + icon_name;
     }
+    return "";
+  }
+  if (icon_name.find('/') != std::string::npos ||
+      icon_name.find('\\') != std::string::npos ||
+      icon_name.find("..") != std::string::npos) {
     return "";
   }
   constexpr std::array<const char*, 9> kIconDirs = {
@@ -275,6 +295,116 @@ std::set<std::string> QueryUpgradableAptPackages() {
   return upgradable;
 }
 
+struct CuratedAptApp {
+  const char* pkg;
+  const char* name;
+  const char* summary;
+  const char* developer;
+  const char* category;
+  const char* icon;
+  const char* desktop_id;
+};
+
+constexpr std::array<CuratedAptApp, 20> kCuratedAptApps = {{
+    {"firefox-esr", "Firefox ESR", "Fast, private open-source web browser",
+     "Mozilla", "Network", "firefox-esr", "firefox-esr.desktop"},
+    {"vlc", "VLC Media Player", "Play almost any audio or video format",
+     "VideoLAN", "AudioVideo", "vlc", "vlc.desktop"},
+    {"gimp", "GIMP", "Create images and edit photographs", "The GIMP Team",
+     "Graphics", "gimp", "gimp.desktop"},
+    {"inkscape", "Inkscape", "Vector graphics editor for SVG illustration",
+     "Inkscape Project", "Graphics", "org.inkscape.Inkscape",
+     "org.inkscape.Inkscape.desktop"},
+    {"obs-studio", "OBS Studio", "Live streaming and screen recording",
+     "OBS Project", "AudioVideo", "com.obsproject.Studio",
+     "com.obsproject.Studio.desktop"},
+    {"libreoffice", "LibreOffice", "Complete open-source office suite",
+     "The Document Foundation", "Office", "libreoffice-startcenter",
+     "libreoffice-startcenter.desktop"},
+    {"audacity", "Audacity", "Multi-track audio editor and recorder",
+     "Audacity Team", "AudioVideo", "audacity", "audacity.desktop"},
+    {"blender", "Blender", "3D modeling, animation, and rendering suite",
+     "Blender Foundation", "Graphics", "blender", "blender.desktop"},
+    {"kdenlive", "Kdenlive", "Non-linear video editor", "KDE", "AudioVideo",
+     "kdenlive", "org.kde.kdenlive.desktop"},
+    {"qbittorrent", "qBittorrent", "Lightweight BitTorrent client",
+     "qBittorrent Project", "Network", "qbittorrent",
+     "org.qbittorrent.qBittorrent.desktop"},
+    {"keepassxc", "KeePassXC", "Offline cross-platform password manager",
+     "KeePassXC Team", "Utility", "keepassxc",
+     "org.keepassxc.KeePassXC.desktop"},
+    {"thunderbird", "Thunderbird", "Email, calendar, and contacts client",
+     "MZLA Technologies", "Office", "thunderbird", "thunderbird.desktop"},
+    {"neovim", "Neovim", "Hyperextensible Vim-based text editor",
+     "Neovim Contributors", "Development", "nvim", "nvim.desktop"},
+    {"geany", "Geany", "Fast and lightweight code editor and IDE",
+     "Geany Team", "Development", "geany", "geany.desktop"},
+    {"gparted", "GParted", "Disk partition editor", "GNOME", "System",
+     "gparted", "gparted.desktop"},
+    {"foot", "Foot Terminal", "Fast, lightweight Wayland terminal emulator",
+     "Codeberg / dnkl", "Development", "foot", "foot.desktop"},
+    {"supertuxkart", "SuperTuxKart", "3D open-source kart racing game",
+     "SuperTuxKart Team", "Game", "supertuxkart", "supertuxkart.desktop"},
+    {"0ad", "0 A.D.", "Real-time strategy game of ancient warfare",
+     "Wildfire Games", "Game", "0ad", "0ad.desktop"},
+    {"wesnoth", "Battle for Wesnoth", "Turn-based tactical fantasy strategy",
+     "Wesnoth Team", "Game", "wesnoth-icon", "wesnoth.desktop"},
+    {"luanti", "Luanti (Minetest)", "Open-source voxel sandbox game engine",
+     "Luanti Team", "Game", "luanti", "net.minetest.Minetest.desktop"},
+}};
+
+std::string LookupCuratedAptDesktopId(const std::string& pkg) {
+  for (const CuratedAptApp& item : kCuratedAptApps) {
+    if (pkg == item.pkg && item.desktop_id && *item.desktop_id) {
+      return item.desktop_id;
+    }
+  }
+  return pkg + ".desktop";
+}
+
+void ApplyStoreLaunchEnv(base::LaunchOptions* options) {
+  if (!options) {
+    return;
+  }
+  std::unique_ptr<base::Environment> env = base::Environment::Create();
+  if (auto child_wayland = env->GetVar("AMELIA_CHILD_WAYLAND_DISPLAY");
+      child_wayland && !child_wayland->empty()) {
+    options->environment["WAYLAND_DISPLAY"] = *child_wayland;
+  } else if (auto cur_wayland = env->GetVar("WAYLAND_DISPLAY");
+             !cur_wayland || cur_wayland->empty()) {
+    std::string exo_socket =
+        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
+            "wayland-server-socket");
+    options->environment["WAYLAND_DISPLAY"] =
+        exo_socket.empty() ? "wayland-0" : exo_socket;
+  }
+  if (auto child_display = env->GetVar("AMELIA_CHILD_DISPLAY");
+      child_display && !child_display->empty()) {
+    options->environment["DISPLAY"] = *child_display;
+  }
+  options->environment["GSETTINGS_BACKEND"] = "keyfile";
+  if (auto gsk = env->GetVar("GSK_RENDERER"); !gsk || gsk->empty()) {
+    options->environment["GSK_RENDERER"] = "gl";
+  }
+  if (auto gtk_theme = env->GetVar("GTK_THEME");
+      !gtk_theme || gtk_theme->empty()) {
+    options->environment["GTK_THEME"] = "Amelia-MD3";
+  }
+  base::FilePath cfg_dir;
+  if (auto cfg = env->GetVar("XDG_CONFIG_HOME"); cfg && !cfg->empty()) {
+    cfg_dir = base::FilePath(*cfg);
+  } else if (base::PathService::Get(base::DIR_HOME, &cfg_dir)) {
+    cfg_dir = cfg_dir.Append(".config");
+  }
+  if (!cfg_dir.empty()) {
+    base::FilePath fc_file =
+        cfg_dir.Append("amelia-shell").Append("fontconfig").Append("fonts.conf");
+    if (base::PathExists(fc_file)) {
+      options->environment["FONTCONFIG_FILE"] = fc_file.value();
+    }
+  }
+}
+
 StoreCatalogResult LoadLocalFallbackCatalog() {
   StoreCatalogResult out;
   out.ok = true;
@@ -291,65 +421,8 @@ StoreCatalogResult LoadLocalFallbackCatalog() {
       QueryInstalledDpkgVersions();
   std::set<std::string> apt_upgradable = QueryUpgradableAptPackages();
 
-  struct CuratedAptApp {
-    const char* pkg;
-    const char* name;
-    const char* summary;
-    const char* developer;
-    const char* category;
-    const char* icon;
-    const char* desktop_id;
-  };
-  constexpr std::array<CuratedAptApp, 20> kCurated = {{
-      {"firefox-esr", "Firefox ESR", "Fast, private open-source web browser",
-       "Mozilla", "Network", "firefox-esr", "firefox-esr.desktop"},
-      {"vlc", "VLC Media Player", "Play almost any audio or video format",
-       "VideoLAN", "AudioVideo", "vlc", "vlc.desktop"},
-      {"gimp", "GIMP", "Create images and edit photographs", "The GIMP Team",
-       "Graphics", "gimp", "gimp.desktop"},
-      {"inkscape", "Inkscape", "Vector graphics editor for SVG illustration",
-       "Inkscape Project", "Graphics", "org.inkscape.Inkscape",
-       "org.inkscape.Inkscape.desktop"},
-      {"obs-studio", "OBS Studio", "Live streaming and screen recording",
-       "OBS Project", "AudioVideo", "com.obsproject.Studio",
-       "com.obsproject.Studio.desktop"},
-      {"libreoffice", "LibreOffice", "Complete open-source office suite",
-       "The Document Foundation", "Office", "libreoffice-startcenter",
-       "libreoffice-startcenter.desktop"},
-      {"audacity", "Audacity", "Multi-track audio editor and recorder",
-       "Audacity Team", "AudioVideo", "audacity", "audacity.desktop"},
-      {"blender", "Blender", "3D modeling, animation, and rendering suite",
-       "Blender Foundation", "Graphics", "blender", "blender.desktop"},
-      {"kdenlive", "Kdenlive", "Non-linear video editor", "KDE", "AudioVideo",
-       "kdenlive", "org.kde.kdenlive.desktop"},
-      {"qbittorrent", "qBittorrent", "Lightweight BitTorrent client",
-       "qBittorrent Project", "Network", "qbittorrent",
-       "org.qbittorrent.qBittorrent.desktop"},
-      {"keepassxc", "KeePassXC", "Offline cross-platform password manager",
-       "KeePassXC Team", "Utility", "keepassxc",
-       "org.keepassxc.KeePassXC.desktop"},
-      {"thunderbird", "Thunderbird", "Email, calendar, and contacts client",
-       "MZLA Technologies", "Office", "thunderbird", "thunderbird.desktop"},
-      {"neovim", "Neovim", "Hyperextensible Vim-based text editor",
-       "Neovim Contributors", "Development", "nvim", "nvim.desktop"},
-      {"geany", "Geany", "Fast and lightweight code editor and IDE",
-       "Geany Team", "Development", "geany", "geany.desktop"},
-      {"gparted", "GParted", "Disk partition editor", "GNOME", "System",
-       "gparted", "gparted.desktop"},
-      {"foot", "Foot Terminal", "Fast, lightweight Wayland terminal emulator",
-       "Codeberg / dnkl", "Development", "foot", "foot.desktop"},
-      {"supertuxkart", "SuperTuxKart", "3D open-source kart racing game",
-       "SuperTuxKart Team", "Game", "supertuxkart", "supertuxkart.desktop"},
-      {"0ad", "0 A.D.", "Real-time strategy game of ancient warfare",
-       "Wildfire Games", "Game", "0ad", "0ad.desktop"},
-      {"wesnoth", "Battle for Wesnoth", "Turn-based tactical fantasy strategy",
-       "Wesnoth Team", "Game", "wesnoth-icon", "wesnoth.desktop"},
-      {"luanti", "Luanti (Minetest)", "Open-source voxel sandbox game engine",
-       "Luanti Team", "Game", "luanti", "net.minetest.Minetest.desktop"},
-  }};
-
   std::set<std::string> seen_desktop_ids;
-  for (const CuratedAptApp& item : kCurated) {
+  for (const CuratedAptApp& item : kCuratedAptApps) {
     StoreAppEntry e;
     e.app_id = std::string("apt:") + item.pkg;
     e.name = item.name;
@@ -408,13 +481,12 @@ StoreCatalogResult LoadLocalFallbackCatalog() {
     }
   }
 
-  std::vector<base::FilePath> desktop_dirs = {
-      base::FilePath("/usr/share/applications"),
-  };
+  std::vector<base::FilePath> desktop_dirs;
   base::FilePath home;
   if (base::PathService::Get(base::DIR_HOME, &home)) {
     desktop_dirs.push_back(home.Append(".local/share/applications"));
   }
+  desktop_dirs.push_back(base::FilePath("/usr/share/applications"));
   for (const base::FilePath& dir : desktop_dirs) {
     if (!base::DirectoryExists(dir)) {
       continue;
@@ -423,7 +495,7 @@ StoreCatalogResult LoadLocalFallbackCatalog() {
                             "*.desktop");
     for (base::FilePath p = fe.Next(); !p.empty(); p = fe.Next()) {
       std::string filename = p.BaseName().value();
-      if (seen_desktop_ids.count(filename) > 0) {
+      if (!seen_desktop_ids.insert(filename).second) {
         continue;
       }
       std::string raw;
@@ -473,7 +545,6 @@ StoreCatalogResult LoadLocalFallbackCatalog() {
       if (!is_app || no_display || name.empty()) {
         continue;
       }
-      seen_desktop_ids.insert(filename);
       StoreAppEntry e;
       e.app_id = "desktop:" + filename;
       e.name = name;
@@ -587,13 +658,15 @@ StoreCatalogResult LoadCatalogOnWorker(bool force_refresh) {
 }
 
 gfx::ImageSkia DecodeImageFile(const base::FilePath& path) {
-  std::optional<std::vector<uint8_t>> bytes = base::ReadFileToBytes(path);
-  if (!bytes || bytes->empty()) {
+  std::string raw;
+  if (!base::ReadFileToStringWithMaxSize(path, &raw, 16 * 1024 * 1024) ||
+      raw.empty()) {
     return gfx::ImageSkia();
   }
-  SkBitmap bmp = gfx::PNGCodec::Decode(*bytes);
+  base::span<const uint8_t> bytes = base::as_byte_span(raw);
+  SkBitmap bmp = gfx::PNGCodec::Decode(bytes);
   if (bmp.isNull()) {
-    bmp = gfx::JPEGCodec::Decode(*bytes);
+    bmp = gfx::JPEGCodec::Decode(bytes);
   }
   if (bmp.isNull()) {
     return gfx::ImageSkia();
@@ -632,7 +705,10 @@ std::pair<bool, std::string> RunLocalAppOp(const std::string& method,
       return {false, "Invalid APT package name."};
     }
     bool ok = base::GetAppOutputAndError(
-        {"pkexec", "apt-get", is_install ? "install" : "remove", "-y", pkg},
+        {"pkexec", "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-o",
+         "Dpkg::Options::=--force-confdef", "-o",
+         "Dpkg::Options::=--force-confold",
+         is_install ? "install" : "remove", "-y", pkg},
         &out);
     return {ok, ok ? (is_install ? "Installed " + pkg : "Removed " + pkg)
                    : "APT operation failed. Check polkit/network."};
@@ -643,7 +719,9 @@ std::pair<bool, std::string> RunLocalAppOp(const std::string& method,
       return {false, "Invalid Flatpak ID."};
     }
     bool ok = base::GetAppOutputAndError(
-        {"flatpak", is_install ? "install" : "uninstall", "-y", id}, &out);
+        {"flatpak", is_install ? "install" : "uninstall", "--noninteractive",
+         "-y", id},
+        &out);
     return {ok, ok ? (is_install ? "Installed " + id : "Removed " + id)
                    : "Flatpak operation failed."};
   }
@@ -731,7 +809,7 @@ void StoreRpcClient::UninstallApp(const std::string& app_id,
 }
 
 void StoreRpcClient::LaunchApp(const std::string& app_id) {
-  op_worker_->PostTask(
+  read_worker_->PostTask(
       FROM_HERE,
       base::BindOnce(
           [](std::string id) {
@@ -742,9 +820,13 @@ void StoreRpcClient::LaunchApp(const std::string& app_id) {
             }
             base::LaunchOptions opts;
             opts.new_process_group = true;
+            ApplyStoreLaunchEnv(&opts);
             std::vector<std::string> argv;
             if (id.starts_with("desktop:")) {
-              argv = {"gtk-launch", id.substr(8)};
+              std::string desktop_id = id.substr(8);
+              if (IsSafeToken(desktop_id)) {
+                argv = {"gtk-launch", "--", desktop_id};
+              }
             } else if (id.starts_with("flatpak:")) {
               std::string fp = id.substr(8);
               if (IsSafeToken(fp)) {
@@ -753,7 +835,10 @@ void StoreRpcClient::LaunchApp(const std::string& app_id) {
             } else if (id.starts_with("apt:")) {
               std::string pkg = id.substr(4);
               if (IsSafeToken(pkg)) {
-                argv = {"gtk-launch", pkg + ".desktop"};
+                std::string desktop_id = LookupCuratedAptDesktopId(pkg);
+                if (IsSafeToken(desktop_id)) {
+                  argv = {"gtk-launch", "--", desktop_id};
+                }
               }
             }
             if (!argv.empty()) {

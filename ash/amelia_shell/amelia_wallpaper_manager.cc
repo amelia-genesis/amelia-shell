@@ -4,7 +4,9 @@
 
 #include "ash/amelia_shell/amelia_wallpaper_manager.h"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -29,6 +31,8 @@
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkCanvas.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "third_party/skia/include/core/SkRect.h"
+#include "third_party/skia/include/core/SkSamplingOptions.h"
 #include "ui/gfx/codec/jpeg_codec.h"
 #include "ui/gfx/codec/png_codec.h"
 
@@ -61,13 +65,30 @@ SkBitmap NormalizeWallpaperBitmap(const SkBitmap& src) {
   if (src.drawsNothing() || src.width() <= 0 || src.height() <= 0) {
     return SkBitmap();
   }
+  int target_w = src.width();
+  int target_h = src.height();
+  if (target_w > kMaxWallpaperDimension || target_h > kMaxWallpaperDimension) {
+    const double scale =
+        static_cast<double>(kMaxWallpaperDimension) /
+        static_cast<double>(std::max(target_w, target_h));
+    target_w = std::max(1, static_cast<int>(std::lround(target_w * scale)));
+    target_h = std::max(1, static_cast<int>(std::lround(target_h * scale)));
+  }
   SkBitmap normalized;
-  if (!normalized.tryAllocN32Pixels(src.width(), src.height(), false)) {
+  if (!normalized.tryAllocN32Pixels(target_w, target_h, false)) {
     return SkBitmap();
   }
   normalized.eraseColor(SK_ColorBLACK);
   SkCanvas canvas(normalized);
-  canvas.drawImage(src.asImage(), 0, 0);
+  if (target_w == src.width() && target_h == src.height()) {
+    canvas.drawImage(src.asImage(), 0, 0);
+  } else {
+    canvas.drawImageRect(
+        src.asImage(), SkRect::MakeIWH(src.width(), src.height()),
+        SkRect::MakeIWH(target_w, target_h),
+        SkSamplingOptions(SkFilterMode::kLinear), nullptr,
+        SkCanvas::kFast_SrcRectConstraint);
+  }
   normalized.setImmutable();
   return normalized;
 }
@@ -157,8 +178,18 @@ void AmeliaWallpaperManager::Initialize(
   ReloadFromConfig();
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
       FROM_HERE,
-      base::BindOnce(&AmeliaWallpaperManager::ForceReloadFromConfig,
-                     weak_factory_.GetWeakPtr()),
+      base::BindOnce(
+          [](base::WeakPtr<AmeliaWallpaperManager> self) {
+            if (!self || !self->controller_) {
+              return;
+            }
+            if (self->controller_->GetWallpaperType() ==
+                ash::WallpaperType::kCustomized) {
+              return;
+            }
+            self->ForceReloadFromConfig();
+          },
+          weak_factory_.GetWeakPtr()),
       base::Milliseconds(350));
 
   if (!config_dir_.empty()) {
@@ -175,6 +206,7 @@ void AmeliaWallpaperManager::Initialize(
 }
 
 void AmeliaWallpaperManager::Shutdown() {
+  weak_factory_.InvalidateWeakPtrs();
   watcher_.reset();
   if (controller_) {
     controller_->RemoveObserver(this);
@@ -184,6 +216,7 @@ void AmeliaWallpaperManager::Shutdown() {
 
 void AmeliaWallpaperManager::ForceReloadFromConfig() {
   last_applied_path_.clear();
+  fallback_applied_ = false;
   ReloadFromConfig();
 }
 
@@ -230,7 +263,8 @@ void AmeliaWallpaperManager::ReloadFromConfig() {
     }
   }
 
-  if (last_applied_path_.empty()) {
+  if (last_applied_path_.empty() && !fallback_applied_) {
+    fallback_applied_ = true;
     base::AutoReset<bool> applying(&applying_wallpaper_, true);
     controller_->SetDecodedCustomWallpaper(
         account_id_, "amelia-fallback.png",
@@ -294,6 +328,7 @@ bool AmeliaWallpaperManager::ApplyWallpaperFile(
   gfx::ImageSkia image = gfx::ImageSkia::CreateFrom1xBitmap(bmp);
   last_applied_path_ = image_path;
   last_applied_layout_ = layout;
+  fallback_applied_ = false;
   base::AutoReset<bool> applying(&applying_wallpaper_, true);
   controller_->SetDecodedCustomWallpaper(
       account_id_, image_path.BaseName().value(), layout, false,

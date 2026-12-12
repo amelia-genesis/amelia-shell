@@ -9,7 +9,9 @@
 #include "ash/constants/ash_features.h"
 #include "base/check.h"
 #include "base/functional/bind.h"
+#include "chromeos/ash/services/bluetooth_config/bluetooth_power_controller_impl.h"
 #include "chromeos/ash/services/bluetooth_config/cros_bluetooth_config.h"
+#include "chromeos/ash/services/bluetooth_config/device_name_manager_impl.h"
 #include "chromeos/ash/services/bluetooth_config/fast_pair_delegate.h"
 #include "chromeos/ash/services/bluetooth_config/initializer_impl.h"
 #include "components/device_event_log/device_event_log.h"
@@ -54,6 +56,15 @@ void OnBluetoothAdapter(
 }
 
 }  // namespace
+
+void RegisterLocalStatePrefs(PrefRegistrySimple* registry) {
+  BluetoothPowerControllerImpl::RegisterLocalStatePrefs(registry);
+  DeviceNameManagerImpl::RegisterLocalStatePrefs(registry);
+}
+
+void RegisterProfilePrefs(PrefRegistrySimple* registry) {
+  BluetoothPowerControllerImpl::RegisterProfilePrefs(registry);
+}
 
 void Initialize(FastPairDelegate* delegate) {
   BLUETOOTH_LOG(EVENT) << "Beginning CrosBluetoothConfig initialization";
