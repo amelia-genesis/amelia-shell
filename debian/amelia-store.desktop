@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Amelia Store
+GenericName=Software
+Comment=Install, update, and remove Debian and Flatpak applications
+Exec=amelia-shell-ctl open:store
+Icon=system-software-install
+Terminal=false
+Categories=System;PackageManager;
+Keywords=store;software;apps;install;update;flatpak;apt;debian;
+OnlyShowIn=Ash;
+StartupNotify=false

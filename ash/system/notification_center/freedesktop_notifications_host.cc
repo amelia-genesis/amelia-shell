@@ -9,6 +9,7 @@
 #include <cstring>
 #include <utility>
 
+#include "base/functional/callback_helpers.h"
 #include "base/functional/bind.h"
 #include "base/containers/span.h"
 #include "base/logging.h"
@@ -214,6 +215,7 @@ FreedesktopNotificationsHost::Create() {
   dbus::Bus::Options options;
   options.bus_type = dbus::Bus::SESSION;
   options.connection_type = dbus::Bus::PRIVATE;
+  options.disconnected_callback = base::DoNothing();
   auto host = std::unique_ptr<FreedesktopNotificationsHost>(
       new FreedesktopNotificationsHost(
           base::MakeRefCounted<dbus::Bus>(std::move(options))));

@@ -11,6 +11,7 @@
 #include "ash/shell.h"
 #include "ash/system/status_area_widget.h"
 #include "ash/system/tray/imaged_tray_icon.h"
+#include "base/functional/callback_helpers.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/strings/utf_string_conversions.h"
@@ -195,6 +196,7 @@ std::unique_ptr<SniTrayHost> SniTrayHost::Create() {
   dbus::Bus::Options options;
   options.bus_type = dbus::Bus::SESSION;
   options.connection_type = dbus::Bus::PRIVATE;
+  options.disconnected_callback = base::DoNothing();
   auto host = std::unique_ptr<SniTrayHost>(
       new SniTrayHost(base::MakeRefCounted<dbus::Bus>(std::move(options))));
   host->watcher_service_ = CrosDBusService::Create(

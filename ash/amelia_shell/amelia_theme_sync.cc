@@ -188,6 +188,20 @@ void WriteIsolatedFontconfig(const base::FilePath& config_home,
       (ui_font == "Roboto" || ui_font.empty())
           ? ""
           : "      <family>Roboto</family>\n";
+  std::string match_rules;
+  for (const char* family : {"Noto Sans", "Adwaita Sans", "Cantarell"}) {
+    if (ui_font == family) {
+      continue;
+    }
+    match_rules += std::string("  <match target=\"pattern\">\n"
+                               "    <test name=\"family\" compare=\"eq\"><string>") +
+                   family +
+                   "</string></test>\n"
+                   "    <edit name=\"family\" mode=\"prepend\" binding=\"strong\"><string>" +
+                   xml_font +
+                   "</string></edit>\n"
+                   "  </match>\n";
+  }
   const std::string content =
       "<?xml version=\"1.0\"?>\n"
       "<!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\">\n"
@@ -205,21 +219,7 @@ void WriteIsolatedFontconfig(const base::FilePath& config_home,
       "      <family>" + xml_font + "</family>\n" + fallback_roboto +
       "    </prefer>\n"
       "  </alias>\n"
-      "  <match target=\"pattern\">\n"
-      "    <test name=\"family\" compare=\"eq\"><string>Noto Sans</string></test>\n"
-      "    <edit name=\"family\" mode=\"prepend\" binding=\"strong\"><string>" +
-      xml_font + "</string></edit>\n"
-      "  </match>\n"
-      "  <match target=\"pattern\">\n"
-      "    <test name=\"family\" compare=\"eq\"><string>Adwaita Sans</string></test>\n"
-      "    <edit name=\"family\" mode=\"prepend\" binding=\"strong\"><string>" +
-      xml_font + "</string></edit>\n"
-      "  </match>\n"
-      "  <match target=\"pattern\">\n"
-      "    <test name=\"family\" compare=\"eq\"><string>Cantarell</string></test>\n"
-      "    <edit name=\"family\" mode=\"prepend\" binding=\"strong\"><string>" +
-      xml_font + "</string></edit>\n"
-      "  </match>\n"
+      match_rules +
       "</fontconfig>\n";
   WriteAtomicFile(
       config_home.Append("amelia-shell").Append("fontconfig").Append("fonts.conf"),
@@ -433,16 +433,8 @@ void AmeliaThemeSync::SyncNow() {
       ToHexRgb(header).c_str(), ToHexRgb(on_surface).c_str());
 
   WriteAtomicFile(theme_dir.Append("gtk-3.0").Append("gtk.css"), gtk3_css);
-  const std::string gtk_settings =
-      "[Settings]\n"
-      "gtk-decoration-layout=:minimize,maximize,close\n"
-      "gtk-font-name=" + ui_font + " " + std::to_string(gtk_pt) + "\n"
-      "gtk-icon-theme-name=" + icon_theme + "\n"
-      "gtk-application-prefer-dark-theme=" + (is_dark ? "1" : "0") + "\n";
-  WriteAtomicFile(theme_dir.Append("gtk-3.0").Append("settings.ini"),
-                  gtk_settings);
-  WriteAtomicFile(theme_dir.Append("gtk-4.0").Append("settings.ini"),
-                  gtk_settings);
+  base::DeleteFile(theme_dir.Append("gtk-3.0").Append("settings.ini"));
+  base::DeleteFile(theme_dir.Append("gtk-4.0").Append("settings.ini"));
 
   const base::FilePath foot_dir =
       config_home.Append("amelia-shell").Append("foot");

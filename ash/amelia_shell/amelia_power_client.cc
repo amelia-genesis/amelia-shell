@@ -453,6 +453,7 @@ bool AmeliaPowerManagerClient::EnsureSystemBus() {
   options.bus_type = dbus::Bus::SYSTEM;
   options.connection_type = dbus::Bus::PRIVATE;
   options.dbus_task_runner = dbus_thread_->task_runner();
+  options.disconnected_callback = base::DoNothing();
   system_bus_ = base::MakeRefCounted<dbus::Bus>(std::move(options));
   return system_bus_ != nullptr;
 }

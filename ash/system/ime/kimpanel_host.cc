@@ -11,6 +11,7 @@
 
 #include "ash/shell.h"
 #include "ash/system/status_area_widget.h"
+#include "base/functional/callback_helpers.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/strings/string_split.h"
@@ -613,6 +614,7 @@ std::unique_ptr<KimpanelHost> KimpanelHost::Create() {
   dbus::Bus::Options options;
   options.bus_type = dbus::Bus::SESSION;
   options.connection_type = dbus::Bus::PRIVATE;
+  options.disconnected_callback = base::DoNothing();
   auto host = std::unique_ptr<KimpanelHost>(
       new KimpanelHost(base::MakeRefCounted<dbus::Bus>(std::move(options))));
   host->Init();

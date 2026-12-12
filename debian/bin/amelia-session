@@ -396,6 +396,11 @@ if [[ "$IS_NESTED" == "0" ]] && [[ "${AMELIA_START_PORTALS:-1}" != "0" ]] && [[ 
   fi
 fi
 
+if [[ "$IS_NESTED" == "1" ]] && [[ "${AMELIA_START_PORTALS:-1}" != "0" ]] && [[ -x "$PORTAL_ASH_BIN" ]] && [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
+  "$PORTAL_ASH_BIN" &
+  PIDS+=($!)
+fi
+
 if [[ -n "${AMELIA_SESSION_EXEC:-}" ]]; then
   bash -lc "$AMELIA_SESSION_EXEC"
   rc=$?

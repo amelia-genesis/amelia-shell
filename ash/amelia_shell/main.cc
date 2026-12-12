@@ -1291,6 +1291,7 @@ int main(int argc, char** argv) {
     bus_options.bus_type = dbus::Bus::SYSTEM;
     bus_options.connection_type = dbus::Bus::PRIVATE;
     bus_options.dbus_task_runner = io_thread.task_runner();
+    bus_options.disconnected_callback = base::DoNothing();
     system_bus = base::MakeRefCounted<dbus::Bus>(std::move(bus_options));
   }
   if (floss::features::IsFlossEnabled()) {
