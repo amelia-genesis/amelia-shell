@@ -218,7 +218,7 @@ void WriteIsolatedFontconfig(const base::FilePath& config_home,
       "    <prefer>\n"
       "      <family>" + xml_font + "</family>\n" + fallback_roboto +
       "    </prefer>\n"
-      "  </alias>\n"
+      "  </alias>\n" +
       match_rules +
       "</fontconfig>\n";
   WriteAtomicFile(
