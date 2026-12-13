@@ -1,5 +1,7 @@
 #include "ash/amelia_shell/amelia_settings_client.h"
 
+#include <grp.h>
+#include <pwd.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/un.h>
@@ -7,13 +9,18 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <map>
 #include <set>
 #include <utility>
 
+#include "ash/amelia_shell/amelia_desktop_entry.h"
 #include "ash/amelia_shell/amelia_network_config.h"
+#include "base/command_line.h"
+#include "base/containers/span.h"
 #include "base/environment.h"
+#include "base/files/file_enumerator.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/json/json_reader.h"
@@ -26,6 +33,7 @@
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
+#include "ui/gfx/codec/png_codec.h"
 
 namespace ash::amelia {
 namespace {
@@ -42,6 +50,14 @@ base::FilePath GetSettingsDaemonSocketPath() {
   return base::FilePath("/tmp/amelia-settings.sock");
 }
 
+base::FilePath GetHomeDir() {
+  base::FilePath home;
+  if (base::PathService::Get(base::DIR_HOME, &home)) {
+    return home;
+  }
+  return base::FilePath("/tmp");
+}
+
 bool RunCommandTrimmed(const std::vector<std::string>& argv, std::string* out) {
   std::string raw;
   if (!base::GetAppOutput(argv, &raw)) {
@@ -51,6 +67,57 @@ bool RunCommandTrimmed(const std::vector<std::string>& argv, std::string* out) {
     *out = std::string(base::TrimWhitespaceASCII(raw, base::TRIM_ALL));
   }
   return true;
+}
+
+bool RunGsettingsCommand(const std::vector<std::string>& args,
+                         std::string* out = nullptr) {
+  std::vector<std::string> argv = {"env", "GSETTINGS_BACKEND=keyfile",
+                                   "gsettings"};
+  argv.insert(argv.end(), args.begin(), args.end());
+  std::string raw;
+  int exit_code = -1;
+  if (!base::GetAppOutputWithExitCode(argv, &raw, &exit_code) ||
+      exit_code != 0) {
+    return false;
+  }
+  if (out) {
+    *out = std::string(base::TrimWhitespaceASCII(raw, base::TRIM_ALL));
+  }
+  return true;
+}
+
+bool ReadGsettingsBool(const std::string& schema,
+                       const std::string& key,
+                       bool default_value) {
+  std::string out;
+  if (!RunGsettingsCommand({"get", schema, key}, &out)) {
+    return default_value;
+  }
+  if (out == "true") {
+    return true;
+  }
+  if (out == "false") {
+    return false;
+  }
+  return default_value;
+}
+
+int ReadGsettingsUint(const std::string& schema,
+                      const std::string& key,
+                      int default_value) {
+  std::string out;
+  if (!RunGsettingsCommand({"get", schema, key}, &out)) {
+    return default_value;
+  }
+  auto parts = base::SplitStringPiece(out, " ", base::TRIM_WHITESPACE,
+                                      base::SPLIT_WANT_NONEMPTY);
+  if (!parts.empty()) {
+    int v = default_value;
+    if (base::StringToInt(parts.back(), &v)) {
+      return v;
+    }
+  }
+  return default_value;
 }
 
 bool IsDeviceStateConnected(const std::string& state) {
@@ -73,25 +140,105 @@ bool IsValidBluetoothMac(std::string_view mac) {
   return true;
 }
 
-std::string ReadOsPrettyName() {
+std::string ReadTrimmedFile(const base::FilePath& path) {
   std::string raw;
-  if (!base::ReadFileToString(base::FilePath("/etc/os-release"), &raw)) {
-    return "Amelia Linux";
+  if (!base::ReadFileToString(path, &raw)) {
+    return "";
   }
-  for (std::string_view line :
-       base::SplitStringPiece(raw, "\n", base::TRIM_WHITESPACE,
-                              base::SPLIT_WANT_NONEMPTY)) {
-    if (line.starts_with("PRETTY_NAME=")) {
-      std::string_view val = line.substr(12);
-      if (val.size() >= 2 && val.front() == '"' && val.back() == '"') {
-        val = val.substr(1, val.size() - 2);
-      }
-      if (!val.empty()) {
-        return std::string(val);
+  return std::string(base::TrimWhitespaceASCII(raw, base::TRIM_ALL));
+}
+
+std::string ResolveDistroLogoPath(const OsReleaseInfo& os) {
+  std::vector<std::string> names;
+  if (!os.logo.empty() && IsValidSafeToken(os.logo)) {
+    names.push_back(os.logo);
+  }
+  if (!os.id.empty() && IsValidSafeToken(os.id)) {
+    names.push_back(os.id + "-logo");
+    names.push_back("distributor-logo-" + os.id);
+    names.push_back("emblem-" + os.id);
+    names.push_back(os.id);
+  }
+  names.push_back("distributor-logo");
+
+  for (const std::string& name : names) {
+    base::FilePath pix = base::FilePath("/usr/share/pixmaps")
+                             .Append(name + ".png");
+    if (base::PathExists(pix)) {
+      return pix.value();
+    }
+  }
+
+  constexpr std::array<const char*, 5> kSizes = {"256x256", "128x128", "96x96",
+                                                 "64x64", "48x48"};
+  constexpr std::array<const char*, 2> kCats = {"emblems", "apps"};
+  for (const char* sz : kSizes) {
+    for (const char* cat : kCats) {
+      for (const std::string& name : names) {
+        base::FilePath p = base::FilePath("/usr/share/icons/hicolor")
+                               .Append(sz)
+                               .Append(cat)
+                               .Append(name + ".png");
+        if (base::PathExists(p)) {
+          return p.value();
+        }
       }
     }
   }
-  return "Amelia Linux";
+  return "";
+}
+
+SkBitmap LoadPngBitmap(const base::FilePath& path) {
+  if (path.empty() || !base::PathExists(path)) {
+    return SkBitmap();
+  }
+  std::string raw;
+  if (!base::ReadFileToStringWithMaxSize(path, &raw, 4 * 1024 * 1024) ||
+      raw.empty()) {
+    return SkBitmap();
+  }
+  return gfx::PNGCodec::Decode(base::as_byte_span(raw));
+}
+
+std::string ReadHardwareModel() {
+  std::string vendor =
+      ReadTrimmedFile(base::FilePath("/sys/devices/virtual/dmi/id/sys_vendor"));
+  std::string product = ReadTrimmedFile(
+      base::FilePath("/sys/devices/virtual/dmi/id/product_name"));
+  if (vendor.empty() && product.empty()) {
+    return "Unknown";
+  }
+  if (vendor.empty()) {
+    return product;
+  }
+  if (product.empty()) {
+    return vendor;
+  }
+  if (base::StartsWith(product, vendor, base::CompareCase::INSENSITIVE_ASCII)) {
+    return product;
+  }
+  return vendor + " " + product;
+}
+
+std::string ReadDiskCapacity() {
+  std::string out;
+  if (RunCommandTrimmed({"lsblk", "-b", "-d", "-n", "-o", "SIZE,TYPE"}, &out)) {
+    uint64_t total = ParseLsblkDiskTotalBytes(out);
+    if (total > 0) {
+      return FormatBytesHuman(total);
+    }
+  }
+  if (RunCommandTrimmed({"df", "-B1", "--output=size", "/"}, &out)) {
+    auto lines = base::SplitStringPiece(out, "\n", base::TRIM_WHITESPACE,
+                                        base::SPLIT_WANT_NONEMPTY);
+    if (lines.size() >= 2) {
+      uint64_t sz = 0;
+      if (base::StringToUint64(lines[1], &sz) && sz > 0) {
+        return FormatBytesHuman(sz);
+      }
+    }
+  }
+  return "Unknown";
 }
 
 std::string ReadCpuModel() {
@@ -165,19 +312,42 @@ std::string ReadGpuModel() {
 }
 
 struct StaticHostInfo {
-  std::string os_pretty_name;
+  OsReleaseInfo os;
+  std::string distro_logo_path;
+  SkBitmap distro_logo_bitmap;
+  std::string hardware_model;
+  std::string disk_capacity;
   std::string cpu_model;
   std::string memory_total;
   std::string gpu_model;
   std::string kernel_version;
   std::string architecture;
-  std::string hostname;
+  std::string os_type;
+  std::string windowing_system;
+  std::vector<std::string> timezones;
+  std::vector<std::string> locales;
+  std::vector<std::string> keymaps;
+  std::string user_username;
+  std::string user_full_name;
+  std::string user_account_type;
+  int user_uid = 1000;
+  std::string user_shell;
+  std::string user_home;
 };
 
 const StaticHostInfo& GetStaticHostInfo() {
   static base::NoDestructor<StaticHostInfo> cached([] {
     StaticHostInfo info;
-    info.os_pretty_name = ReadOsPrettyName();
+    std::string os_raw;
+    base::ReadFileToString(base::FilePath("/etc/os-release"), &os_raw);
+    info.os = ParseOsReleaseContent(os_raw);
+    info.distro_logo_path = ResolveDistroLogoPath(info.os);
+    if (!info.distro_logo_path.empty()) {
+      info.distro_logo_bitmap =
+          LoadPngBitmap(base::FilePath(info.distro_logo_path));
+    }
+    info.hardware_model = ReadHardwareModel();
+    info.disk_capacity = ReadDiskCapacity();
     info.cpu_model = ReadCpuModel();
     info.memory_total = ReadMemoryTotal();
     info.gpu_model = ReadGpuModel();
@@ -185,11 +355,266 @@ const StaticHostInfo& GetStaticHostInfo() {
     if (uname(&uts) == 0) {
       info.kernel_version = std::string(uts.sysname) + " " + uts.release;
       info.architecture = uts.machine;
-      info.hostname = uts.nodename;
+      info.os_type =
+          (info.architecture.find("64") != std::string::npos) ? "64-bit"
+                                                              : "32-bit";
+    } else {
+      info.os_type = "64-bit";
+    }
+    std::string platform =
+        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
+            "ozone-platform");
+    info.windowing_system =
+        (platform == "x11") ? "Wayland (Exo, nested on X11)" : "Wayland (Exo)";
+
+    std::string out;
+    if (RunCommandTrimmed({"timedatectl", "list-timezones"}, &out)) {
+      info.timezones = base::SplitString(out, "\n", base::TRIM_WHITESPACE,
+                                         base::SPLIT_WANT_NONEMPTY);
+    }
+    if (RunCommandTrimmed({"localectl", "list-locales"}, &out)) {
+      info.locales = base::SplitString(out, "\n", base::TRIM_WHITESPACE,
+                                       base::SPLIT_WANT_NONEMPTY);
+    }
+    if (RunCommandTrimmed({"localectl", "list-x11-keymap-layouts"}, &out)) {
+      info.keymaps = base::SplitString(out, "\n", base::TRIM_WHITESPACE,
+                                       base::SPLIT_WANT_NONEMPTY);
+    }
+
+    uid_t uid = getuid();
+    info.user_uid = static_cast<int>(uid);
+    if (struct passwd* pw = getpwuid(uid)) {
+      info.user_username = pw->pw_name ? pw->pw_name : "user";
+      std::string gecos = pw->pw_gecos ? pw->pw_gecos : "";
+      size_t comma = gecos.find(',');
+      if (comma != std::string::npos) {
+        gecos = gecos.substr(0, comma);
+      }
+      info.user_full_name = gecos.empty() ? info.user_username : gecos;
+      info.user_shell = pw->pw_shell ? pw->pw_shell : "/bin/bash";
+      info.user_home = pw->pw_dir ? pw->pw_dir : GetHomeDir().value();
+
+      int ngroups = 32;
+      std::vector<gid_t> groups(ngroups);
+      if (getgrouplist(pw->pw_name, pw->pw_gid, groups.data(), &ngroups) ==
+          -1) {
+        groups.resize(ngroups);
+        getgrouplist(pw->pw_name, pw->pw_gid, groups.data(), &ngroups);
+      }
+      bool is_admin = (uid == 0);
+      for (int i = 0; i < ngroups && !is_admin; ++i) {
+        if (struct group* gr = getgrgid(groups[i])) {
+          std::string gname = gr->gr_name ? gr->gr_name : "";
+          if (gname == "sudo" || gname == "wheel" || gname == "admin") {
+            is_admin = true;
+          }
+        }
+      }
+      info.user_account_type = is_admin ? "Administrator" : "Standard";
     }
     return info;
   }());
   return *cached;
+}
+
+std::string DetectFirewallBackend() {
+  for (const char* p : {"/usr/sbin/ufw", "/sbin/ufw", "/usr/bin/ufw"}) {
+    if (base::PathExists(base::FilePath(p))) {
+      return "ufw";
+    }
+  }
+  for (const char* p :
+       {"/usr/bin/firewall-cmd", "/usr/sbin/firewalld", "/sbin/firewalld"}) {
+    if (base::PathExists(base::FilePath(p))) {
+      return "firewalld";
+    }
+  }
+  if (base::PathExists(base::FilePath("/usr/sbin/nft")) ||
+      base::PathExists(base::FilePath("/sbin/nft"))) {
+    return "nftables";
+  }
+  return "";
+}
+
+bool IsUfwEnabledInConfig() {
+  std::string raw;
+  if (!base::ReadFileToString(base::FilePath("/etc/ufw/ufw.conf"), &raw)) {
+    return false;
+  }
+  for (std::string_view line :
+       base::SplitStringPiece(raw, "\n", base::TRIM_WHITESPACE,
+                              base::SPLIT_WANT_NONEMPTY)) {
+    if (line.starts_with("ENABLED=")) {
+      return line.substr(8) == "yes";
+    }
+  }
+  return false;
+}
+
+void CollectStartupApps(std::vector<StartupAppInfo>* out) {
+  out->clear();
+  std::map<std::string, StartupAppInfo> by_file;
+  base::FilePath sys_dir("/etc/xdg/autostart");
+  base::FilePath usr_dir = GetHomeDir().Append(".config/autostart");
+
+  auto scan_dir = [&](const base::FilePath& dir, bool is_system) {
+    if (!base::DirectoryExists(dir)) {
+      return;
+    }
+    base::FileEnumerator fe(dir, false, base::FileEnumerator::FILES,
+                            "*.desktop");
+    for (base::FilePath p = fe.Next(); !p.empty(); p = fe.Next()) {
+      std::string raw;
+      if (!base::ReadFileToString(p, &raw)) {
+        continue;
+      }
+      std::string fname = p.BaseName().value();
+      auto parsed = ParseDesktopEntryContent(raw, fname);
+      if (!parsed) {
+        continue;
+      }
+      StartupAppInfo item;
+      item.filename = fname;
+      item.name = parsed->name.empty() ? fname : parsed->name;
+      item.comment = parsed->comment;
+      item.enabled = !parsed->hidden;
+      item.is_system = is_system;
+      by_file[fname] = std::move(item);
+    }
+  };
+
+  scan_dir(sys_dir, true);
+  scan_dir(usr_dir, false);
+  for (auto& kv : by_file) {
+    out->push_back(std::move(kv.second));
+  }
+  std::sort(out->begin(), out->end(),
+            [](const StartupAppInfo& a, const StartupAppInfo& b) {
+              return base::CompareCaseInsensitiveASCII(a.name, b.name) < 0;
+            });
+}
+
+BatterySnapshotInfo ReadBatterySnapshot() {
+  BatterySnapshotInfo info;
+  base::FilePath root("/sys/class/power_supply");
+  if (!base::DirectoryExists(root)) {
+    return info;
+  }
+  base::FileEnumerator fe(root, false, base::FileEnumerator::DIRECTORIES, "BAT*");
+  base::FilePath bat = fe.Next();
+  if (bat.empty()) {
+    return info;
+  }
+  info.present = true;
+  base::StringToInt(ReadTrimmedFile(bat.Append("capacity")),
+                    &info.capacity_percent);
+  info.capacity_percent = std::clamp(info.capacity_percent, 0, 100);
+  info.status = ReadTrimmedFile(bat.Append("status"));
+  uint64_t full = 0;
+  uint64_t design = 0;
+  base::StringToUint64(ReadTrimmedFile(bat.Append("charge_full")), &full);
+  base::StringToUint64(ReadTrimmedFile(bat.Append("charge_full_design")),
+                       &design);
+  if (full == 0 || design == 0) {
+    base::StringToUint64(ReadTrimmedFile(bat.Append("energy_full")), &full);
+    base::StringToUint64(ReadTrimmedFile(bat.Append("energy_full_design")),
+                         &design);
+  }
+  if (design > 0 && full > 0) {
+    info.health_percent =
+        std::clamp(static_cast<int>((full * 100ULL) / design), 0, 100);
+  }
+  return info;
+}
+
+void CollectDefaultApps(std::vector<DefaultAppSlotInfo>* out) {
+  out->clear();
+  struct SlotSpec {
+    const char* mime;
+    const char* label;
+    const char* xdg_mime;
+  };
+  constexpr std::array<SlotSpec, 5> kSlots = {{
+      {"x-scheme-handler/http", "Web Browser", "x-scheme-handler/http"},
+      {"inode/directory", "File Manager", "inode/directory"},
+      {"text/plain", "Text Editor", "text/plain"},
+      {"image/png", "Image Viewer", "image/png"},
+      {"video/mp4", "Video Player", "video/mp4"},
+  }};
+
+  std::map<std::string, std::vector<DefaultAppCandidate>> candidates_by_mime;
+  std::vector<base::FilePath> dirs = GetXdgApplicationDirs();
+  std::set<std::string> seen_desktops;
+  for (const base::FilePath& dir : dirs) {
+    if (!base::DirectoryExists(dir)) {
+      continue;
+    }
+    base::FileEnumerator fe(dir, false, base::FileEnumerator::FILES,
+                            "*.desktop");
+    for (base::FilePath p = fe.Next(); !p.empty(); p = fe.Next()) {
+      std::string id = p.BaseName().value();
+      if (id.starts_with("chrome-") || id.starts_with("msedge-") ||
+          id.starts_with("brave-") || !seen_desktops.insert(id).second) {
+        continue;
+      }
+      std::string raw;
+      if (!base::ReadFileToString(p, &raw)) {
+        continue;
+      }
+      auto entry = ParseDesktopEntryContent(raw, id);
+      if (!entry || !entry->is_application || entry->no_display ||
+          entry->hidden || entry->name.empty()) {
+        continue;
+      }
+      std::string mime_line;
+      for (std::string_view line :
+           base::SplitStringPiece(raw, "\n", base::TRIM_WHITESPACE,
+                                  base::SPLIT_WANT_NONEMPTY)) {
+        if (line.starts_with("MimeType=")) {
+          mime_line = std::string(line.substr(9));
+          break;
+        }
+      }
+      if (mime_line.empty()) {
+        continue;
+      }
+      auto mimes = base::SplitStringPiece(mime_line, ";", base::TRIM_WHITESPACE,
+                                          base::SPLIT_WANT_NONEMPTY);
+      for (const auto& spec : kSlots) {
+        bool matches = false;
+        for (std::string_view m : mimes) {
+          if (m == spec.mime ||
+              (std::string_view(spec.mime) == "x-scheme-handler/http" &&
+               m == "x-scheme-handler/https")) {
+            matches = true;
+            break;
+          }
+        }
+        if (matches) {
+          candidates_by_mime[spec.mime].push_back({id, entry->name});
+        }
+      }
+    }
+  }
+
+  for (const auto& spec : kSlots) {
+    DefaultAppSlotInfo slot;
+    slot.mime_type = spec.mime;
+    slot.label = spec.label;
+    std::string cur;
+    if (std::string_view(spec.mime) == "x-scheme-handler/http") {
+      RunCommandTrimmed({"xdg-settings", "get", "default-web-browser"}, &cur);
+    } else {
+      RunCommandTrimmed({"xdg-mime", "query", "default", spec.xdg_mime}, &cur);
+    }
+    slot.current_desktop_id = cur;
+    slot.candidates = candidates_by_mime[spec.mime];
+    std::sort(slot.candidates.begin(), slot.candidates.end(),
+              [](const DefaultAppCandidate& a, const DefaultAppCandidate& b) {
+                return base::CompareCaseInsensitiveASCII(a.name, b.name) < 0;
+              });
+    out->push_back(std::move(slot));
+  }
 }
 
 void PopulateIpDetails(const std::string& device,
@@ -263,6 +688,15 @@ void ParseBluetoothDevices(const std::string& raw,
 }
 
 }
+
+DefaultAppSlotInfo::DefaultAppSlotInfo() = default;
+DefaultAppSlotInfo::DefaultAppSlotInfo(const DefaultAppSlotInfo&) = default;
+DefaultAppSlotInfo& DefaultAppSlotInfo::operator=(const DefaultAppSlotInfo&) =
+    default;
+DefaultAppSlotInfo::DefaultAppSlotInfo(DefaultAppSlotInfo&&) = default;
+DefaultAppSlotInfo& DefaultAppSlotInfo::operator=(DefaultAppSlotInfo&&) =
+    default;
+DefaultAppSlotInfo::~DefaultAppSlotInfo() = default;
 
 SystemSnapshot::SystemSnapshot() = default;
 SystemSnapshot::SystemSnapshot(const SystemSnapshot&) = default;
@@ -367,13 +801,35 @@ SystemSnapshot AmeliaSettingsClient::CollectSystemSnapshot(
   SystemSnapshot snap;
   snap.daemon_connected = IsDaemonAvailable();
   const StaticHostInfo& host = GetStaticHostInfo();
-  snap.os_pretty_name = host.os_pretty_name;
+  snap.os_pretty_name = host.os.pretty_name;
+  snap.os_name = host.os.name;
+  snap.os_id = host.os.id;
+  snap.os_version_id = host.os.version_id;
+  snap.os_type = host.os_type;
+  snap.distro_logo_path = host.distro_logo_path;
+  snap.distro_logo_bitmap = host.distro_logo_bitmap;
+  snap.hardware_model = host.hardware_model;
+  snap.disk_capacity = host.disk_capacity;
   snap.cpu_model = host.cpu_model;
   snap.memory_total = host.memory_total;
   snap.gpu_model = host.gpu_model;
   snap.kernel_version = host.kernel_version;
   snap.architecture = host.architecture;
-  snap.hostname = host.hostname;
+  snap.windowing_system = host.windowing_system;
+  snap.available_timezones = host.timezones;
+  snap.available_locales = host.locales;
+  snap.available_keymaps = host.keymaps;
+  snap.user_username = host.user_username;
+  snap.user_full_name = host.user_full_name;
+  snap.user_account_type = host.user_account_type;
+  snap.user_uid = host.user_uid;
+  snap.user_shell = host.user_shell;
+  snap.user_home = host.user_home;
+
+  struct utsname uts{};
+  if (uname(&uts) == 0) {
+    snap.hostname = uts.nodename;
+  }
 
   std::string out;
   if (RunNmcli({"radio", "wifi"}, &out, 5)) {
@@ -520,57 +976,148 @@ SystemSnapshot AmeliaSettingsClient::CollectSystemSnapshot(
               });
   }
 
-  if (RunCommandTrimmed({"pactl", "get-sink-volume", "@DEFAULT_SINK@"}, &out)) {
-    size_t pct = out.find('%');
-    if (pct != std::string::npos) {
-      size_t start = pct;
-      while (start > 0 && base::IsAsciiDigit(out[start - 1])) {
-        --start;
+  if (base::PathExists(base::FilePath("/usr/bin/wpctl"))) {
+    if (RunCommandTrimmed({"wpctl", "status"}, &out)) {
+      ParseWpctlStatusOutput(out, &snap.audio_sinks, &snap.audio_sources);
+    }
+    if (RunCommandTrimmed({"wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"},
+                          &out)) {
+      int pct = ParseWpctlVolumePercent(out);
+      if (pct >= 0) {
+        snap.audio_volume_percent = pct;
+        snap.audio_volume = std::to_string(pct) + "%";
       }
-      snap.audio_volume = out.substr(start, pct - start + 1);
+      snap.audio_muted = (out.find("[MUTED]") != std::string::npos);
+    }
+    if (RunCommandTrimmed({"wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@"},
+                          &out)) {
+      snap.mic_muted = (out.find("[MUTED]") != std::string::npos);
+    }
+  } else {
+    if (RunCommandTrimmed({"pactl", "get-sink-volume", "@DEFAULT_SINK@"},
+                          &out)) {
+      size_t pct = out.find('%');
+      if (pct != std::string::npos) {
+        size_t start = pct;
+        while (start > 0 && base::IsAsciiDigit(out[start - 1])) {
+          --start;
+        }
+        snap.audio_volume = out.substr(start, pct - start + 1);
+        base::StringToInt(out.substr(start, pct - start),
+                          &snap.audio_volume_percent);
+      }
+    }
+    if (RunCommandTrimmed({"pactl", "get-sink-mute", "@DEFAULT_SINK@"}, &out)) {
+      snap.audio_muted = (out.find("yes") != std::string::npos);
+    }
+    if (RunCommandTrimmed({"pactl", "get-source-mute", "@DEFAULT_SOURCE@"},
+                          &out)) {
+      snap.mic_muted = (out.find("yes") != std::string::npos);
     }
   }
 
-  if (RunCommandTrimmed({"pactl", "get-source-mute", "@DEFAULT_SOURCE@"},
-                        &out)) {
-    snap.mic_muted = (out.find("yes") != std::string::npos);
+  snap.firewall_engine = DetectFirewallBackend();
+  if (snap.firewall_engine == "ufw") {
+    bool svc = RunCommandTrimmed({"systemctl", "is-active", "ufw"}, &out) &&
+               out == "active";
+    snap.firewall_active = svc && IsUfwEnabledInConfig();
+    snap.firewall_status =
+        snap.firewall_active ? "Active (UFW)" : "Inactive (UFW)";
+  } else if (snap.firewall_engine == "firewalld") {
+    snap.firewall_active =
+        RunCommandTrimmed({"systemctl", "is-active", "firewalld"}, &out) &&
+        out == "active";
+    snap.firewall_status =
+        snap.firewall_active ? "Active (firewalld)" : "Inactive (firewalld)";
+  } else if (snap.firewall_engine == "nftables") {
+    snap.firewall_active =
+        RunCommandTrimmed({"systemctl", "is-active", "nftables"}, &out) &&
+        out == "active";
+    snap.firewall_status =
+        snap.firewall_active ? "Active (nftables)" : "Inactive (nftables)";
+  } else {
+    snap.firewall_active = false;
+    snap.firewall_status = "No firewall installed";
   }
 
-  if (RunCommandTrimmed({"systemctl", "is-active", "ufw"}, &out) &&
-      out == "active") {
-    snap.firewall_status = "Active (UFW)";
-  } else if (RunCommandTrimmed({"systemctl", "is-active", "nftables"}, &out) &&
-             out == "active") {
-    snap.firewall_status = "Active (nftables)";
-  } else if (RunCommandTrimmed({"systemctl", "is-active", "firewalld"}, &out) &&
-             out == "active") {
-    snap.firewall_status = "Active (firewalld)";
-  } else {
-    snap.firewall_status = "Inactive";
+  snap.location_enabled =
+      ReadGsettingsBool("org.gnome.system.location", "enabled", false);
+  snap.remember_recent_files = ReadGsettingsBool(
+      "org.gnome.desktop.privacy", "remember-recent-files", true);
+  snap.auto_delete_trash = ReadGsettingsBool(
+      "org.gnome.desktop.privacy", "remove-old-trash-files", false);
+  snap.auto_delete_temp = ReadGsettingsBool(
+      "org.gnome.desktop.privacy", "remove-old-temp-files", false);
+  snap.old_files_age_days =
+      ReadGsettingsUint("org.gnome.desktop.privacy", "old-files-age", 30);
+
+  base::FilePath home = GetHomeDir();
+  base::FilePath trash_files = home.Append(".local/share/Trash/files");
+  if (base::DirectoryExists(trash_files)) {
+    snap.trash_bytes =
+        static_cast<uint64_t>(base::ComputeDirectorySize(trash_files));
+  }
+  base::FilePath thumb_cache = home.Append(".cache/thumbnails");
+  if (base::DirectoryExists(thumb_cache)) {
+    snap.cache_thumbnails_bytes =
+        static_cast<uint64_t>(base::ComputeDirectorySize(thumb_cache));
   }
 
   if (RunCommandTrimmed({"powerprofilesctl", "get"}, &out) && !out.empty()) {
     snap.power_profile = out;
   }
+  snap.battery = ReadBatterySnapshot();
 
-  if (RunCommandTrimmed(
-          {"timedatectl", "show", "-p", "Timezone", "--value"}, &out) &&
-      !out.empty()) {
-    snap.timezone = out;
-  }
-
-  std::unique_ptr<base::Environment> env = base::Environment::Create();
-  if (auto lang = env->GetVar("LANG"); lang && !lang->empty()) {
-    snap.locale = *lang;
-  }
-
-  if (RunCommandTrimmed({"df", "-h", "/"}, &out)) {
-    std::vector<std::string_view> lines = base::SplitStringPiece(
-        out, "\n", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
-    if (lines.size() >= 2) {
-      snap.storage_summary = std::string(lines[1]);
+  if (RunCommandTrimmed({"timedatectl", "show", "-p", "Timezone", "-p", "NTP"},
+                        &out)) {
+    for (std::string_view line :
+         base::SplitStringPiece(out, "\n", base::TRIM_WHITESPACE,
+                                base::SPLIT_WANT_NONEMPTY)) {
+      if (line.starts_with("Timezone=")) {
+        snap.timezone = std::string(line.substr(9));
+      } else if (line.starts_with("NTP=")) {
+        snap.ntp_enabled = (line.substr(4) == "yes");
+      }
     }
   }
+
+  if (RunCommandTrimmed({"localectl", "status"}, &out)) {
+    for (std::string_view line :
+         base::SplitStringPiece(out, "\n", base::TRIM_WHITESPACE,
+                                base::SPLIT_WANT_NONEMPTY)) {
+      if (line.starts_with("System Locale:")) {
+        size_t lang_pos = line.find("LANG=");
+        if (lang_pos != std::string_view::npos) {
+          snap.locale = std::string(line.substr(lang_pos + 5));
+        }
+      } else if (line.starts_with("X11 Layout:")) {
+        snap.keyboard_layout = std::string(base::TrimWhitespaceASCII(
+            line.substr(11), base::TRIM_ALL));
+      }
+    }
+  }
+  if (snap.locale.empty()) {
+    std::unique_ptr<base::Environment> env = base::Environment::Create();
+    if (auto lang = env->GetVar("LANG"); lang && !lang->empty()) {
+      snap.locale = *lang;
+    }
+  }
+
+  if (RunCommandTrimmed(
+          {"df", "-B1", "--output=source,fstype,size,used,avail,target", "-x",
+           "tmpfs", "-x", "devtmpfs", "-x", "squashfs", "-x", "overlay", "-x",
+           "efivarfs"},
+          &out)) {
+    snap.storage_volumes = ParseDfB1Output(out);
+    if (!snap.storage_volumes.empty()) {
+      const auto& root_vol = snap.storage_volumes.front();
+      snap.storage_summary = FormatBytesHuman(root_vol.used_bytes) + " / " +
+                             FormatBytesHuman(root_vol.size_bytes);
+    }
+  }
+
+  CollectStartupApps(&snap.startup_apps);
+  CollectDefaultApps(&snap.default_apps);
 
   return snap;
 }
@@ -652,12 +1199,20 @@ bool AmeliaSettingsClient::RemoveBluetooth(const std::string& mac) const {
 
 bool AmeliaSettingsClient::SetMicMuted(bool muted) const {
   std::string out;
+  if (base::PathExists(base::FilePath("/usr/bin/wpctl"))) {
+    return RunCommandTrimmed(
+        {"wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", muted ? "1" : "0"},
+        &out);
+  }
   return RunCommandTrimmed(
       {"pactl", "set-source-mute", "@DEFAULT_SOURCE@", muted ? "1" : "0"},
       &out);
 }
 
 bool AmeliaSettingsClient::SetPowerProfile(const std::string& profile) const {
+  if (!IsValidSafeToken(profile)) {
+    return false;
+  }
   SetDaemonSetting("power.profile", base::Value(profile));
   std::string out;
   return RunCommandTrimmed({"powerprofilesctl", "set", profile}, &out);
@@ -665,14 +1220,248 @@ bool AmeliaSettingsClient::SetPowerProfile(const std::string& profile) const {
 
 bool AmeliaSettingsClient::AdjustAudioVolume(const std::string& delta) const {
   std::string out;
+  if (base::PathExists(base::FilePath("/usr/bin/wpctl"))) {
+    std::string val = delta;
+    if (val == "+5%") {
+      val = "5%+";
+    } else if (val == "-5%") {
+      val = "5%-";
+    }
+    return RunCommandTrimmed(
+        {"wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", val},
+        &out);
+  }
   return RunCommandTrimmed(
       {"pactl", "set-sink-volume", "@DEFAULT_SINK@", delta}, &out);
 }
 
+bool AmeliaSettingsClient::SetAudioVolumePercent(int percent) const {
+  percent = std::clamp(percent, 0, 100);
+  std::string out;
+  if (base::PathExists(base::FilePath("/usr/bin/wpctl"))) {
+    return RunCommandTrimmed({"wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@",
+                              std::to_string(percent) + "%"},
+                             &out);
+  }
+  return RunCommandTrimmed({"pactl", "set-sink-volume", "@DEFAULT_SINK@",
+                            std::to_string(percent) + "%"},
+                           &out);
+}
+
 bool AmeliaSettingsClient::ToggleAudioMute() const {
   std::string out;
+  if (base::PathExists(base::FilePath("/usr/bin/wpctl"))) {
+    return RunCommandTrimmed(
+        {"wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"}, &out);
+  }
   return RunCommandTrimmed(
       {"pactl", "set-sink-mute", "@DEFAULT_SINK@", "toggle"}, &out);
+}
+
+bool AmeliaSettingsClient::SetDefaultAudioSink(const std::string& id) const {
+  if (!IsValidSafeToken(id)) {
+    return false;
+  }
+  std::string out;
+  if (base::PathExists(base::FilePath("/usr/bin/wpctl"))) {
+    return RunCommandTrimmed({"wpctl", "set-default", id}, &out);
+  }
+  return RunCommandTrimmed({"pactl", "set-default-sink", id}, &out);
+}
+
+bool AmeliaSettingsClient::SetDefaultAudioSource(const std::string& id) const {
+  if (!IsValidSafeToken(id)) {
+    return false;
+  }
+  std::string out;
+  if (base::PathExists(base::FilePath("/usr/bin/wpctl"))) {
+    return RunCommandTrimmed({"wpctl", "set-default", id}, &out);
+  }
+  return RunCommandTrimmed({"pactl", "set-default-source", id}, &out);
+}
+
+bool AmeliaSettingsClient::SetHostname(const std::string& hostname) const {
+  if (!IsValidHostname(hostname)) {
+    return false;
+  }
+  std::string out;
+  return RunCommandTrimmed({"hostnamectl", "set-hostname", hostname}, &out);
+}
+
+bool AmeliaSettingsClient::SetFirewallEnabled(
+    bool enabled,
+    const std::string& engine) const {
+  std::string out;
+  if (engine == "ufw") {
+    if (enabled) {
+      return RunCommandTrimmed({"pkexec", "ufw", "--force", "enable"}, &out);
+    }
+    return RunCommandTrimmed({"pkexec", "ufw", "disable"}, &out);
+  }
+  if (engine == "firewalld") {
+    return RunCommandTrimmed({"pkexec", "systemctl",
+                              enabled ? "enable" : "disable", "--now",
+                              "firewalld"},
+                             &out);
+  }
+  if (engine == "nftables") {
+    return RunCommandTrimmed({"pkexec", "systemctl",
+                              enabled ? "enable" : "disable", "--now",
+                              "nftables"},
+                             &out);
+  }
+  return false;
+}
+
+bool AmeliaSettingsClient::SetLocationEnabled(bool enabled) const {
+  return RunGsettingsCommand(
+      {"set", "org.gnome.system.location", "enabled",
+       enabled ? "true" : "false"});
+}
+
+bool AmeliaSettingsClient::SetRememberRecentFiles(bool enabled) const {
+  return RunGsettingsCommand(
+      {"set", "org.gnome.desktop.privacy", "remember-recent-files",
+       enabled ? "true" : "false"});
+}
+
+bool AmeliaSettingsClient::SetRemoveOldTrash(bool enabled) const {
+  return RunGsettingsCommand(
+      {"set", "org.gnome.desktop.privacy", "remove-old-trash-files",
+       enabled ? "true" : "false"});
+}
+
+bool AmeliaSettingsClient::SetRemoveOldTemp(bool enabled) const {
+  return RunGsettingsCommand(
+      {"set", "org.gnome.desktop.privacy", "remove-old-temp-files",
+       enabled ? "true" : "false"});
+}
+
+bool AmeliaSettingsClient::SetOldFilesAgeDays(int days) const {
+  days = std::clamp(days, 1, 365);
+  return RunGsettingsCommand({"set", "org.gnome.desktop.privacy",
+                              "old-files-age", std::to_string(days)});
+}
+
+bool AmeliaSettingsClient::EmptyTrash() const {
+  base::FilePath trash = GetHomeDir().Append(".local/share/Trash");
+  bool ok = true;
+  for (const char* sub : {"files", "info"}) {
+    base::FilePath dir = trash.Append(sub);
+    if (!base::DirectoryExists(dir)) {
+      continue;
+    }
+    base::FileEnumerator fe(
+        dir, false,
+        base::FileEnumerator::FILES | base::FileEnumerator::DIRECTORIES);
+    for (base::FilePath p = fe.Next(); !p.empty(); p = fe.Next()) {
+      if (!base::DeletePathRecursively(p)) {
+        ok = false;
+      }
+    }
+  }
+  return ok;
+}
+
+bool AmeliaSettingsClient::ClearThumbnailCache() const {
+  base::FilePath cache = GetHomeDir().Append(".cache/thumbnails");
+  if (!base::DirectoryExists(cache)) {
+    return true;
+  }
+  bool ok = true;
+  base::FileEnumerator fe(
+      cache, false,
+      base::FileEnumerator::FILES | base::FileEnumerator::DIRECTORIES);
+  for (base::FilePath p = fe.Next(); !p.empty(); p = fe.Next()) {
+    if (!base::DeletePathRecursively(p)) {
+      ok = false;
+    }
+  }
+  return ok;
+}
+
+bool AmeliaSettingsClient::SetNtpEnabled(bool enabled) const {
+  std::string out;
+  return RunCommandTrimmed(
+      {"timedatectl", "set-ntp", enabled ? "true" : "false"}, &out);
+}
+
+bool AmeliaSettingsClient::SetTimezone(const std::string& timezone) const {
+  if (!IsValidSafeToken(timezone)) {
+    return false;
+  }
+  std::string out;
+  return RunCommandTrimmed({"timedatectl", "set-timezone", timezone}, &out);
+}
+
+bool AmeliaSettingsClient::SetLocale(const std::string& locale) const {
+  if (!IsValidSafeToken(locale)) {
+    return false;
+  }
+  std::string out;
+  return RunCommandTrimmed({"localectl", "set-locale", "LANG=" + locale}, &out);
+}
+
+bool AmeliaSettingsClient::SetKeyboardLayout(const std::string& layout) const {
+  if (!IsValidSafeToken(layout)) {
+    return false;
+  }
+  std::string out;
+  return RunCommandTrimmed({"localectl", "set-x11-keymap", layout}, &out);
+}
+
+bool AmeliaSettingsClient::SetStartupAppEnabled(const std::string& filename,
+                                                bool enabled) const {
+  if (filename.empty() || filename.find('/') != std::string::npos ||
+      filename.find("..") != std::string::npos ||
+      !filename.ends_with(".desktop")) {
+    return false;
+  }
+  base::FilePath user_dir = GetHomeDir().Append(".config/autostart");
+  if (!base::CreateDirectory(user_dir)) {
+    return false;
+  }
+  base::FilePath user_file = user_dir.Append(filename);
+  std::string content;
+  if (!base::ReadFileToString(user_file, &content)) {
+    base::FilePath sys_file = base::FilePath("/etc/xdg/autostart").Append(filename);
+    if (!base::ReadFileToString(sys_file, &content)) {
+      return false;
+    }
+  }
+
+  std::vector<std::string> lines = base::SplitString(
+      content, "\n", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
+  bool updated = false;
+  for (std::string& line : lines) {
+    if (line.starts_with("Hidden=")) {
+      line = enabled ? "Hidden=false" : "Hidden=true";
+      updated = true;
+    }
+  }
+  if (!updated) {
+    lines.push_back(enabled ? "Hidden=false" : "Hidden=true");
+  }
+  std::string out = base::JoinString(lines, "\n");
+  if (!out.empty() && out.back() != '\n') {
+    out.push_back('\n');
+  }
+  return base::WriteFile(user_file, out);
+}
+
+bool AmeliaSettingsClient::SetDefaultAppForMime(
+    const std::string& mime_type,
+    const std::string& desktop_id) const {
+  if (!IsValidSafeToken(mime_type) || !IsValidSafeToken(desktop_id)) {
+    return false;
+  }
+  std::string out;
+  if (mime_type == "x-scheme-handler/http") {
+    return RunCommandTrimmed(
+        {"xdg-settings", "set", "default-web-browser", desktop_id}, &out);
+  }
+  return RunCommandTrimmed({"xdg-mime", "default", desktop_id, mime_type},
+                           &out);
 }
 
 bool AmeliaSettingsClient::SetDaemonSetting(const std::string& key,

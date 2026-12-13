@@ -8,15 +8,14 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <cstdint>
 #include <cstring>
-#include <map>
-#include <set>
 #include <utility>
 
+#include "ash/amelia_store/store_appstream_provider.h"
 #include "base/command_line.h"
 #include "base/containers/span.h"
 #include "base/environment.h"
-#include "base/files/file_enumerator.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/json/json_reader.h"
@@ -26,7 +25,7 @@
 #include "base/posix/eintr_wrapper.h"
 #include "base/process/kill.h"
 #include "base/process/launch.h"
-#include "base/strings/string_split.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/synchronization/lock.h"
 #include "base/task/bind_post_task.h"
@@ -55,13 +54,50 @@ base::FilePath GetSocketPath() {
   return base::FilePath("/tmp/amelia-shell-store.sock");
 }
 
+base::FilePath GetMediaCacheDir() {
+  std::unique_ptr<base::Environment> env = base::Environment::Create();
+  std::optional<std::string> xdg_cache = env->GetVar("XDG_CACHE_HOME");
+  base::FilePath base_dir;
+  if (xdg_cache && !xdg_cache->empty()) {
+    base_dir = base::FilePath(*xdg_cache);
+  } else if (!base::PathService::Get(base::DIR_HOME, &base_dir)) {
+    base_dir = base::FilePath("/tmp");
+  } else {
+    base_dir = base_dir.Append(".cache");
+  }
+  return base_dir.Append("amelia-shell/store-media");
+}
+
+std::string HashUrl(const std::string& url) {
+  uint64_t h = 14695981039346656037ULL;
+  for (unsigned char c : url) {
+    h ^= c;
+    h *= 1099511628211ULL;
+  }
+  return base::HexEncode(base::byte_span_from_ref(h));
+}
+
 bool IsSafeToken(const std::string& token) {
-  if (token.empty() || token.size() > 128 || token[0] == '-') {
+  if (token.empty() || token.size() > 160 || token[0] == '-') {
     return false;
   }
   for (char c : token) {
     if (!base::IsAsciiAlpha(c) && !base::IsAsciiDigit(c) && c != '.' &&
-        c != '-' && c != '_' && c != '+') {
+        c != '-' && c != '_' && c != '+' && c != ':') {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool IsSafeRemoteUrl(const std::string& url) {
+  if (url.size() > 1024 ||
+      (!url.starts_with("https://") && !url.starts_with("http://"))) {
+    return false;
+  }
+  for (unsigned char c : url) {
+    if (c <= 32 || c == '"' || c == '\'' || c == '<' || c == '>' ||
+        c == '\\') {
       return false;
     }
   }
@@ -191,7 +227,7 @@ std::optional<base::DictValue> CallRpc(const std::string& method,
     written += static_cast<size_t>(n);
   }
 
-  constexpr size_t kMaxRpcResponseBytes = 4 * 1024 * 1024;
+  constexpr size_t kMaxRpcResponseBytes = 8 * 1024 * 1024;
   std::string buf;
   char chunk[4096];
   while (true) {
@@ -221,145 +257,51 @@ std::optional<base::DictValue> CallRpc(const std::string& method,
   return std::nullopt;
 }
 
-std::string ResolveLocalPngIconUrl(const std::string& icon_name) {
-  if (icon_name.empty()) {
-    return "";
-  }
-  if (icon_name[0] == '/') {
-    if (base::PathExists(base::FilePath(icon_name)) &&
-        base::EndsWith(base::ToLowerASCII(icon_name), ".png")) {
-      return "file://" + icon_name;
-    }
-    return "";
-  }
-  if (icon_name.find('/') != std::string::npos ||
-      icon_name.find('\\') != std::string::npos ||
-      icon_name.find("..") != std::string::npos) {
-    return "";
-  }
-  constexpr std::array<const char*, 9> kIconDirs = {
-      "/usr/share/icons/hicolor/128x128/apps",
-      "/usr/share/icons/hicolor/64x64/apps",
-      "/usr/share/icons/hicolor/48x48/apps",
-      "/usr/share/icons/Papirus/64x64/apps",
-      "/usr/share/icons/Papirus/48x48/apps",
-      "/usr/share/pixmaps",
-      "/var/lib/flatpak/exports/share/icons/hicolor/128x128/apps",
-      "/var/lib/flatpak/exports/share/icons/hicolor/64x64/apps",
-      "/usr/share/icons/Adwaita/64x64/apps",
+StoreCatalogResult BuildEmergencyCuratedFallback() {
+  StoreCatalogResult out;
+  out.ok = true;
+  out.providers.push_back({"apt", "Debian APT"});
+  struct CuratedItem {
+    const char* pkg;
+    const char* name;
+    const char* summary;
+    const char* developer;
+    const char* category;
+    const char* icon;
+    const char* desktop_id;
   };
-  for (const char* dir : kIconDirs) {
-    base::FilePath candidate = base::FilePath(dir).Append(icon_name + ".png");
-    if (base::PathExists(candidate)) {
-      return "file://" + candidate.value();
-    }
+  constexpr std::array<CuratedItem, 6> kEmergency = {{
+      {"firefox-esr", "Firefox ESR", "Fast, private open-source web browser",
+       "Mozilla", "Network", "firefox-esr", "firefox-esr.desktop"},
+      {"vlc", "VLC Media Player", "Play almost any audio or video format",
+       "VideoLAN", "AudioVideo", "vlc", "vlc.desktop"},
+      {"gimp", "GIMP", "Create images and edit photographs", "The GIMP Team",
+       "Graphics", "gimp", "gimp.desktop"},
+      {"inkscape", "Inkscape", "Vector graphics editor", "Inkscape Project",
+       "Graphics", "org.inkscape.Inkscape", "org.inkscape.Inkscape.desktop"},
+      {"libreoffice", "LibreOffice", "Complete open-source office suite",
+       "The Document Foundation", "Office", "libreoffice-startcenter",
+       "libreoffice-startcenter.desktop"},
+      {"nautilus", "Files", "Manage and organize files", "GNOME", "System",
+       "org.gnome.Nautilus", "org.gnome.Nautilus.desktop"},
+  }};
+  for (const auto& item : kEmergency) {
+    StoreAppEntry e;
+    e.app_id = std::string("apt:") + item.pkg;
+    e.name = item.name;
+    e.summary = item.summary;
+    e.description = item.summary;
+    e.developer = item.developer;
+    e.source = "apt";
+    e.package_name = item.pkg;
+    e.categories = {item.category};
+    e.icon_name = item.icon;
+    e.icon_url = ResolveLocalPngIconUrl(item.icon);
+    e.desktop_id = item.desktop_id;
+    e.version = "Debian repo";
+    out.apps.push_back(std::move(e));
   }
-  return "";
-}
-
-std::map<std::string, std::string> QueryInstalledDpkgVersions() {
-  std::map<std::string, std::string> installed;
-  std::string out;
-  if (!base::GetAppOutput(
-          {"dpkg-query", "-W", "-f=${Status}\t${Package}\t${Version}\n"},
-          &out)) {
-    return installed;
-  }
-  for (std::string_view line :
-       base::SplitStringPiece(out, "\n", base::TRIM_WHITESPACE,
-                              base::SPLIT_WANT_NONEMPTY)) {
-    auto parts = base::SplitStringPiece(line, "\t", base::KEEP_WHITESPACE,
-                                        base::SPLIT_WANT_ALL);
-    if (parts.size() >= 3 &&
-        parts[0].find("install ok installed") != std::string_view::npos) {
-      installed[std::string(parts[1])] = std::string(parts[2]);
-    }
-  }
-  return installed;
-}
-
-std::set<std::string> QueryUpgradableAptPackages() {
-  std::set<std::string> upgradable;
-  std::string out;
-  if (!base::GetAppOutput({"apt", "list", "--upgradable"}, &out)) {
-    return upgradable;
-  }
-  for (std::string_view line :
-       base::SplitStringPiece(out, "\n", base::TRIM_WHITESPACE,
-                              base::SPLIT_WANT_NONEMPTY)) {
-    size_t slash = line.find('/');
-    if (slash != std::string_view::npos && slash > 0) {
-      upgradable.emplace(line.substr(0, slash));
-    }
-  }
-  return upgradable;
-}
-
-struct CuratedAptApp {
-  const char* pkg;
-  const char* name;
-  const char* summary;
-  const char* developer;
-  const char* category;
-  const char* icon;
-  const char* desktop_id;
-};
-
-constexpr std::array<CuratedAptApp, 20> kCuratedAptApps = {{
-    {"firefox-esr", "Firefox ESR", "Fast, private open-source web browser",
-     "Mozilla", "Network", "firefox-esr", "firefox-esr.desktop"},
-    {"vlc", "VLC Media Player", "Play almost any audio or video format",
-     "VideoLAN", "AudioVideo", "vlc", "vlc.desktop"},
-    {"gimp", "GIMP", "Create images and edit photographs", "The GIMP Team",
-     "Graphics", "gimp", "gimp.desktop"},
-    {"inkscape", "Inkscape", "Vector graphics editor for SVG illustration",
-     "Inkscape Project", "Graphics", "org.inkscape.Inkscape",
-     "org.inkscape.Inkscape.desktop"},
-    {"obs-studio", "OBS Studio", "Live streaming and screen recording",
-     "OBS Project", "AudioVideo", "com.obsproject.Studio",
-     "com.obsproject.Studio.desktop"},
-    {"libreoffice", "LibreOffice", "Complete open-source office suite",
-     "The Document Foundation", "Office", "libreoffice-startcenter",
-     "libreoffice-startcenter.desktop"},
-    {"audacity", "Audacity", "Multi-track audio editor and recorder",
-     "Audacity Team", "AudioVideo", "audacity", "audacity.desktop"},
-    {"blender", "Blender", "3D modeling, animation, and rendering suite",
-     "Blender Foundation", "Graphics", "blender", "blender.desktop"},
-    {"kdenlive", "Kdenlive", "Non-linear video editor", "KDE", "AudioVideo",
-     "kdenlive", "org.kde.kdenlive.desktop"},
-    {"qbittorrent", "qBittorrent", "Lightweight BitTorrent client",
-     "qBittorrent Project", "Network", "qbittorrent",
-     "org.qbittorrent.qBittorrent.desktop"},
-    {"keepassxc", "KeePassXC", "Offline cross-platform password manager",
-     "KeePassXC Team", "Utility", "keepassxc",
-     "org.keepassxc.KeePassXC.desktop"},
-    {"thunderbird", "Thunderbird", "Email, calendar, and contacts client",
-     "MZLA Technologies", "Office", "thunderbird", "thunderbird.desktop"},
-    {"neovim", "Neovim", "Hyperextensible Vim-based text editor",
-     "Neovim Contributors", "Development", "nvim", "nvim.desktop"},
-    {"geany", "Geany", "Fast and lightweight code editor and IDE",
-     "Geany Team", "Development", "geany", "geany.desktop"},
-    {"gparted", "GParted", "Disk partition editor", "GNOME", "System",
-     "gparted", "gparted.desktop"},
-    {"foot", "Foot Terminal", "Fast, lightweight Wayland terminal emulator",
-     "Codeberg / dnkl", "Development", "foot", "foot.desktop"},
-    {"supertuxkart", "SuperTuxKart", "3D open-source kart racing game",
-     "SuperTuxKart Team", "Game", "supertuxkart", "supertuxkart.desktop"},
-    {"0ad", "0 A.D.", "Real-time strategy game of ancient warfare",
-     "Wildfire Games", "Game", "0ad", "0ad.desktop"},
-    {"wesnoth", "Battle for Wesnoth", "Turn-based tactical fantasy strategy",
-     "Wesnoth Team", "Game", "wesnoth-icon", "wesnoth.desktop"},
-    {"luanti", "Luanti (Minetest)", "Open-source voxel sandbox game engine",
-     "Luanti Team", "Game", "luanti", "net.minetest.Minetest.desktop"},
-}};
-
-std::string LookupCuratedAptDesktopId(const std::string& pkg) {
-  for (const CuratedAptApp& item : kCuratedAptApps) {
-    if (pkg == item.pkg && item.desktop_id && *item.desktop_id) {
-      return item.desktop_id;
-    }
-  }
-  return pkg + ".desktop";
+  return out;
 }
 
 void ApplyStoreLaunchEnv(base::LaunchOptions* options) {
@@ -405,256 +347,93 @@ void ApplyStoreLaunchEnv(base::LaunchOptions* options) {
   }
 }
 
-StoreCatalogResult LoadLocalFallbackCatalog() {
-  StoreCatalogResult out;
-  out.ok = true;
-  out.providers.push_back({"apt", "Debian APT"});
-  out.providers.push_back({"desktop", "System"});
-
-  const bool has_flatpak =
-      base::PathExists(base::FilePath("/usr/bin/flatpak"));
-  if (has_flatpak) {
-    out.providers.push_back({"flatpak", "Flatpak"});
-  }
-
-  std::map<std::string, std::string> dpkg_installed =
-      QueryInstalledDpkgVersions();
-  std::set<std::string> apt_upgradable = QueryUpgradableAptPackages();
-
-  std::set<std::string> seen_desktop_ids;
-  for (const CuratedAptApp& item : kCuratedAptApps) {
-    StoreAppEntry e;
-    e.app_id = std::string("apt:") + item.pkg;
-    e.name = item.name;
-    e.summary = item.summary;
-    e.description = std::string(item.summary) +
-                    "\n\nManaged via Debian APT package `" + item.pkg + "`.";
-    e.developer = item.developer;
-    e.source = "apt";
-    e.package_name = item.pkg;
-    e.categories = {item.category};
-    e.icon_name = item.icon;
-    e.icon_url = ResolveLocalPngIconUrl(item.icon);
-    e.desktop_id = item.desktop_id;
-    auto it = dpkg_installed.find(item.pkg);
-    if (it != dpkg_installed.end()) {
-      e.installed = true;
-      e.version = it->second;
-    } else {
-      e.version = "Debian repo";
-    }
-    e.update_available = apt_upgradable.count(item.pkg) > 0;
-    if (e.installed && !e.desktop_id.empty()) {
-      seen_desktop_ids.insert(e.desktop_id);
-    }
-    out.apps.push_back(std::move(e));
-  }
-
-  if (has_flatpak) {
-    std::string fp_out;
-    if (base::GetAppOutput(
-            {"flatpak", "list", "--app", "--columns=application,name,version"},
-            &fp_out)) {
-      for (std::string_view line :
-           base::SplitStringPiece(fp_out, "\n", base::TRIM_WHITESPACE,
-                                  base::SPLIT_WANT_NONEMPTY)) {
-        auto cols = base::SplitStringPiece(line, "\t", base::KEEP_WHITESPACE,
-                                           base::SPLIT_WANT_ALL);
-        if (cols.size() < 2 || cols[0].empty()) {
-          continue;
-        }
-        StoreAppEntry e;
-        e.app_id = "flatpak:" + std::string(cols[0]);
-        e.package_name = std::string(cols[0]);
-        e.name = std::string(cols[1]);
-        e.summary = "Installed Flatpak application";
-        e.description = "Sandboxed Flatpak application (" + e.package_name + ")";
-        e.developer = "Flatpak";
-        e.source = "flatpak";
-        e.version = cols.size() >= 3 ? std::string(cols[2]) : "";
-        e.categories = {"Utility"};
-        e.icon_name = e.package_name;
-        e.icon_url = ResolveLocalPngIconUrl(e.package_name);
-        e.installed = true;
-        out.apps.push_back(std::move(e));
-      }
-    }
-  }
-
-  std::vector<base::FilePath> desktop_dirs;
-  base::FilePath home;
-  if (base::PathService::Get(base::DIR_HOME, &home)) {
-    desktop_dirs.push_back(home.Append(".local/share/applications"));
-  }
-  desktop_dirs.push_back(base::FilePath("/usr/share/applications"));
-  for (const base::FilePath& dir : desktop_dirs) {
-    if (!base::DirectoryExists(dir)) {
-      continue;
-    }
-    base::FileEnumerator fe(dir, false, base::FileEnumerator::FILES,
-                            "*.desktop");
-    for (base::FilePath p = fe.Next(); !p.empty(); p = fe.Next()) {
-      std::string filename = p.BaseName().value();
-      if (!seen_desktop_ids.insert(filename).second) {
-        continue;
-      }
-      std::string raw;
-      if (!base::ReadFileToString(p, &raw)) {
-        continue;
-      }
-      bool in_entry = false;
-      bool no_display = false;
-      bool is_app = false;
-      std::string name;
-      std::string comment;
-      std::string icon;
-      std::string cats;
-      for (std::string_view line :
-           base::SplitStringPiece(raw, "\n", base::TRIM_WHITESPACE,
-                                  base::SPLIT_WANT_NONEMPTY)) {
-        if (line.front() == '#') {
-          continue;
-        }
-        if (line.front() == '[') {
-          in_entry = (line == "[Desktop Entry]");
-          continue;
-        }
-        if (!in_entry) {
-          continue;
-        }
-        size_t eq = line.find('=');
-        if (eq == std::string_view::npos) {
-          continue;
-        }
-        std::string_view k = line.substr(0, eq);
-        std::string_view v = line.substr(eq + 1);
-        if (k == "Type" && v == "Application") {
-          is_app = true;
-        } else if ((k == "NoDisplay" || k == "Hidden") && v == "true") {
-          no_display = true;
-        } else if (k == "Name" && name.empty()) {
-          name = std::string(v);
-        } else if (k == "Comment" && comment.empty()) {
-          comment = std::string(v);
-        } else if (k == "Icon" && icon.empty()) {
-          icon = std::string(v);
-        } else if (k == "Categories" && cats.empty()) {
-          cats = std::string(v);
-        }
-      }
-      if (!is_app || no_display || name.empty()) {
-        continue;
-      }
-      StoreAppEntry e;
-      e.app_id = "desktop:" + filename;
-      e.name = name;
-      e.summary = comment.empty() ? "Installed desktop application" : comment;
-      e.description = e.summary;
-      e.developer = "System";
-      e.source = "desktop";
-      e.desktop_id = filename;
-      e.icon_name = icon;
-      e.icon_url = ResolveLocalPngIconUrl(icon);
-      e.installed = true;
-      for (std::string_view c :
-           base::SplitStringPiece(cats, ";", base::TRIM_WHITESPACE,
-                                  base::SPLIT_WANT_NONEMPTY)) {
-        e.categories.emplace_back(c);
-      }
-      if (e.categories.empty()) {
-        e.categories.push_back("Utility");
-      }
-      out.apps.push_back(std::move(e));
-    }
-  }
-
-  return out;
-}
-
 StoreCatalogResult LoadCatalogOnWorker(bool force_refresh) {
-  StoreCatalogResult out;
   base::DictValue params;
   params.Set("force_refresh", force_refresh);
   auto resp = CallRpc("catalog.list", std::move(params));
-  if (!resp) {
-    return LoadLocalFallbackCatalog();
-  }
-  if (const base::DictValue* err = resp->FindDict("error")) {
-    const std::string* msg = err->FindString("message");
-    out.error = msg ? *msg : "RPC error";
-    return out;
-  }
-  const base::DictValue* res = resp->FindDict("result");
-  if (!res) {
-    return LoadLocalFallbackCatalog();
-  }
-
-  if (const base::ListValue* providers = res->FindList("providers")) {
-    for (const auto& item : *providers) {
-      const base::DictValue* d = item.GetIfDict();
-      if (!d) {
-        continue;
+  if (resp) {
+    if (const base::DictValue* res = resp->FindDict("result")) {
+      StoreCatalogResult out;
+      if (const base::ListValue* providers = res->FindList("providers")) {
+        for (const auto& item : *providers) {
+          const base::DictValue* d = item.GetIfDict();
+          if (!d) {
+            continue;
+          }
+          StoreProviderInfo info;
+          if (const std::string* s = d->FindString("id")) {
+            info.id = *s;
+          }
+          if (const std::string* s = d->FindString("display_name")) {
+            info.display_name = *s;
+          }
+          if (!info.id.empty() && info.id != "desktop") {
+            out.providers.push_back(std::move(info));
+          }
+        }
       }
-      StoreProviderInfo info;
-      if (const std::string* s = d->FindString("id")) {
-        info.id = *s;
+      if (const base::ListValue* apps = res->FindList("apps")) {
+        out.apps.reserve(apps->size());
+        for (const auto& item : *apps) {
+          const base::DictValue* d = item.GetIfDict();
+          if (!d) {
+            continue;
+          }
+          StoreAppEntry e;
+          auto get_str = [d](const char* k) -> std::string {
+            const std::string* s = d->FindString(k);
+            return s ? *s : std::string();
+          };
+          e.app_id = get_str("app_id");
+          e.name = get_str("name");
+          e.summary = get_str("summary");
+          e.description = get_str("description");
+          e.developer = get_str("developer");
+          e.license = get_str("license");
+          e.homepage_url = get_str("homepage_url");
+          e.source = get_str("source");
+          e.package_name = get_str("package_name");
+          e.icon_name = get_str("icon_name");
+          e.icon_url = get_str("icon_url");
+          e.version = get_str("version");
+          e.desktop_id = get_str("desktop_id");
+          e.installed = d->FindBool("installed").value_or(false);
+          e.update_available = d->FindBool("update_available").value_or(false);
+          e.featured = d->FindBool("featured").value_or(false);
+          if (e.source == "desktop") {
+            continue;
+          }
+          if (const base::ListValue* cats = d->FindList("categories")) {
+            for (const auto& c : *cats) {
+              if (c.is_string()) {
+                e.categories.push_back(c.GetString());
+              }
+            }
+          }
+          if (const base::ListValue* scs = d->FindList("screenshots")) {
+            for (const auto& s : *scs) {
+              if (s.is_string()) {
+                e.screenshots.push_back(s.GetString());
+              }
+            }
+          }
+          if (!e.app_id.empty() && !e.name.empty()) {
+            out.apps.push_back(std::move(e));
+          }
+        }
       }
-      if (const std::string* s = d->FindString("display_name")) {
-        info.display_name = *s;
-      }
-      if (!info.id.empty()) {
-        out.providers.push_back(std::move(info));
+      if (!out.apps.empty()) {
+        out.ok = true;
+        return out;
       }
     }
   }
 
-  if (const base::ListValue* apps = res->FindList("apps")) {
-    out.apps.reserve(apps->size());
-    for (const auto& item : *apps) {
-      const base::DictValue* d = item.GetIfDict();
-      if (!d) {
-        continue;
-      }
-      StoreAppEntry e;
-      auto get_str = [d](const char* k) -> std::string {
-        const std::string* s = d->FindString(k);
-        return s ? *s : std::string();
-      };
-      e.app_id = get_str("app_id");
-      e.name = get_str("name");
-      e.summary = get_str("summary");
-      e.description = get_str("description");
-      e.developer = get_str("developer");
-      e.source = get_str("source");
-      e.package_name = get_str("package_name");
-      e.icon_name = get_str("icon_name");
-      e.icon_url = get_str("icon_url");
-      e.version = get_str("version");
-      e.desktop_id = get_str("desktop_id");
-      e.installed = d->FindBool("installed").value_or(false);
-      e.update_available = d->FindBool("update_available").value_or(false);
-
-      if (const base::ListValue* cats = d->FindList("categories")) {
-        for (const auto& c : *cats) {
-          if (c.is_string()) {
-            e.categories.push_back(c.GetString());
-          }
-        }
-      }
-      if (const base::ListValue* scs = d->FindList("screenshots")) {
-        for (const auto& s : *scs) {
-          if (s.is_string()) {
-            e.screenshots.push_back(s.GetString());
-          }
-        }
-      }
-      if (!e.app_id.empty() && !e.name.empty()) {
-        out.apps.push_back(std::move(e));
-      }
-    }
+  StoreCatalogResult local = LoadLocalAppStreamCatalog(force_refresh);
+  if (!local.apps.empty()) {
+    return local;
   }
-  out.ok = true;
-  return out;
+  return BuildEmergencyCuratedFallback();
 }
 
 gfx::ImageSkia DecodeImageFile(const base::FilePath& path) {
@@ -684,48 +463,131 @@ gfx::ImageSkia FetchImageOnWorker(std::string url) {
   base::DictValue params;
   params.Set("url", url);
   auto resp = CallRpc("media.fetch", std::move(params));
-  if (!resp) {
+  if (resp) {
+    const base::DictValue* res = resp->FindDict("result");
+    const std::string* path = res ? res->FindString("path") : nullptr;
+    if (path && !path->empty()) {
+      return DecodeImageFile(base::FilePath(*path));
+    }
+  }
+  if (!IsSafeRemoteUrl(url) ||
+      !base::PathExists(base::FilePath("/usr/bin/curl"))) {
     return gfx::ImageSkia();
   }
-  const base::DictValue* res = resp->FindDict("result");
-  const std::string* path = res ? res->FindString("path") : nullptr;
-  if (!path || path->empty()) {
+  base::FilePath cache_dir = GetMediaCacheDir();
+  if (!base::CreateDirectory(cache_dir)) {
     return gfx::ImageSkia();
   }
-  return DecodeImageFile(base::FilePath(*path));
+  base::FilePath cached_file = cache_dir.Append(HashUrl(url));
+  if (base::PathExists(cached_file)) {
+    gfx::ImageSkia existing = DecodeImageFile(cached_file);
+    if (!existing.isNull()) {
+      return existing;
+    }
+  }
+  base::FilePath tmp_file = cached_file.AddExtension(".tmp");
+  std::string out;
+  bool ok = base::GetAppOutput(
+      {"/usr/bin/curl", "-fsSL", "--max-time", "8", "-A", "amelia-store/1.0",
+       "-o", tmp_file.value(), url},
+      &out);
+  if (!ok || !base::PathExists(tmp_file)) {
+    base::DeleteFile(tmp_file);
+    return gfx::ImageSkia();
+  }
+  base::ReplaceFile(tmp_file, cached_file, nullptr);
+  return DecodeImageFile(cached_file);
 }
 
 std::pair<bool, std::string> RunLocalAppOp(const std::string& method,
                                            const std::string& app_id) {
-  const bool is_install = (method == "app.install");
   std::string out;
+  if (method == "catalog.refresh") {
+    bool any_ok = false;
+    if (base::PathExists(base::FilePath("/usr/bin/flatpak"))) {
+      if (base::GetAppOutputAndError(
+              {"flatpak", "update", "--appstream", "-y"}, &out)) {
+        any_ok = true;
+      }
+    }
+    if (base::GetAppOutputAndError(
+            {"pkexec", "env", "DEBIAN_FRONTEND=noninteractive", "apt-get",
+             "update"},
+            &out)) {
+      any_ok = true;
+    }
+    InvalidateLocalAppStreamCatalogCache();
+    return {any_ok, any_ok ? "Metadata refreshed"
+                           : "Could not refresh all package metadata"};
+  }
+
+  if (method == "app.update_all") {
+    bool apt_ok = true;
+    bool fp_ok = true;
+    if (base::GetAppOutput({"apt", "list", "--upgradable"}, &out) &&
+        out.find('/') != std::string::npos) {
+      apt_ok = base::GetAppOutputAndError(
+          {"pkexec", "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-o",
+           "Dpkg::Options::=--force-confdef", "-o",
+           "Dpkg::Options::=--force-confold", "upgrade", "-y"},
+          &out);
+    }
+    if (base::PathExists(base::FilePath("/usr/bin/flatpak"))) {
+      fp_ok = base::GetAppOutputAndError(
+          {"flatpak", "update", "--noninteractive", "-y"}, &out);
+    }
+    InvalidateLocalAppStreamCatalogCache();
+    bool ok = apt_ok && fp_ok;
+    return {ok, ok ? "All packages updated" : "Some updates failed"};
+  }
+
+  const bool is_install = (method == "app.install");
+  const bool is_update = (method == "app.update");
   if (app_id.starts_with("apt:")) {
     std::string pkg = app_id.substr(4);
     if (!IsSafeToken(pkg)) {
       return {false, "Invalid APT package name."};
     }
-    bool ok = base::GetAppOutputAndError(
-        {"pkexec", "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-o",
-         "Dpkg::Options::=--force-confdef", "-o",
-         "Dpkg::Options::=--force-confold",
-         is_install ? "install" : "remove", "-y", pkg},
-        &out);
-    return {ok, ok ? (is_install ? "Installed " + pkg : "Removed " + pkg)
-                   : "APT operation failed. Check polkit/network."};
+    std::vector<std::string> argv = {
+        "pkexec", "env", "DEBIAN_FRONTEND=noninteractive",
+        "apt-get", "-o", "Dpkg::Options::=--force-confdef",
+        "-o", "Dpkg::Options::=--force-confold"};
+    if (is_update) {
+      argv.push_back("install");
+      argv.push_back("--only-upgrade");
+    } else {
+      argv.push_back(is_install ? "install" : "remove");
+    }
+    argv.push_back("-y");
+    argv.push_back(pkg);
+    bool ok = base::GetAppOutputAndError(argv, &out);
+    if (ok) {
+      InvalidateLocalAppStreamCatalogCache();
+    }
+    return {ok, ok ? (is_update ? "Updated " + pkg
+                                : (is_install ? "Installed " + pkg
+                                              : "Removed " + pkg))
+                   : "APT operation failed. Check authentication or network."};
   }
   if (app_id.starts_with("flatpak:")) {
     std::string id = app_id.substr(8);
     if (!IsSafeToken(id)) {
       return {false, "Invalid Flatpak ID."};
     }
-    bool ok = base::GetAppOutputAndError(
-        {"flatpak", is_install ? "install" : "uninstall", "--noninteractive",
-         "-y", id},
-        &out);
-    return {ok, ok ? (is_install ? "Installed " + id : "Removed " + id)
+    std::vector<std::string> argv = {
+        "flatpak",
+        is_update ? "update" : (is_install ? "install" : "uninstall"),
+        "--noninteractive", "-y", id};
+    bool ok = base::GetAppOutputAndError(argv, &out);
+    if (ok) {
+      InvalidateLocalAppStreamCatalogCache();
+    }
+    return {ok, ok ? (is_update ? "Updated " + id
+                                : (is_install ? "Installed " + id
+                                              : "Removed " + id))
                    : "Flatpak operation failed."};
   }
-  return {false, "Manage system apps via Debian APT."};
+  return {false, "Unsupported package source."};
 }
 
 std::pair<bool, std::string> RunAppOpOnWorker(std::string method,
@@ -743,10 +605,20 @@ std::pair<bool, std::string> RunAppOpOnWorker(std::string method,
   const base::DictValue* res = resp->FindDict("result");
   bool ok = res ? res->FindBool("ok").value_or(false) : false;
   const std::string* msg = res ? res->FindString("message") : nullptr;
+  if (ok) {
+    InvalidateLocalAppStreamCatalogCache();
+  }
   return {ok, msg ? *msg : (ok ? "Done" : "Failed")};
 }
 
 }
+
+StoreAppEntry::StoreAppEntry() = default;
+StoreAppEntry::StoreAppEntry(const StoreAppEntry&) = default;
+StoreAppEntry::StoreAppEntry(StoreAppEntry&&) = default;
+StoreAppEntry& StoreAppEntry::operator=(const StoreAppEntry&) = default;
+StoreAppEntry& StoreAppEntry::operator=(StoreAppEntry&&) = default;
+StoreAppEntry::~StoreAppEntry() = default;
 
 bool StoreAppEntry::IsGame() const {
   for (const auto& c : categories) {
@@ -808,11 +680,42 @@ void StoreRpcClient::UninstallApp(const std::string& app_id,
           std::move(callback)));
 }
 
-void StoreRpcClient::LaunchApp(const std::string& app_id) {
+void StoreRpcClient::UpdateApp(const std::string& app_id, OpCallback callback) {
+  op_worker_->PostTaskAndReplyWithResult(
+      FROM_HERE, base::BindOnce(&RunAppOpOnWorker, "app.update", app_id),
+      base::BindOnce(
+          [](OpCallback cb, std::pair<bool, std::string> res) {
+            std::move(cb).Run(res.first, std::move(res.second));
+          },
+          std::move(callback)));
+}
+
+void StoreRpcClient::UpdateAll(OpCallback callback) {
+  op_worker_->PostTaskAndReplyWithResult(
+      FROM_HERE, base::BindOnce(&RunAppOpOnWorker, "app.update_all", ""),
+      base::BindOnce(
+          [](OpCallback cb, std::pair<bool, std::string> res) {
+            std::move(cb).Run(res.first, std::move(res.second));
+          },
+          std::move(callback)));
+}
+
+void StoreRpcClient::RefreshMetadata(OpCallback callback) {
+  op_worker_->PostTaskAndReplyWithResult(
+      FROM_HERE, base::BindOnce(&RunAppOpOnWorker, "catalog.refresh", ""),
+      base::BindOnce(
+          [](OpCallback cb, std::pair<bool, std::string> res) {
+            std::move(cb).Run(res.first, std::move(res.second));
+          },
+          std::move(callback)));
+}
+
+void StoreRpcClient::LaunchApp(const std::string& app_id,
+                               const std::string& desktop_id) {
   read_worker_->PostTask(
       FROM_HERE,
       base::BindOnce(
-          [](std::string id) {
+          [](std::string id, std::string desk) {
             base::DictValue params;
             params.Set("app_id", id);
             if (CallRpc("app.launch", std::move(params)).has_value()) {
@@ -822,24 +725,19 @@ void StoreRpcClient::LaunchApp(const std::string& app_id) {
             opts.new_process_group = true;
             ApplyStoreLaunchEnv(&opts);
             std::vector<std::string> argv;
-            if (id.starts_with("desktop:")) {
-              std::string desktop_id = id.substr(8);
-              if (IsSafeToken(desktop_id)) {
-                argv = {"gtk-launch", "--", desktop_id};
-              }
-            } else if (id.starts_with("flatpak:")) {
+            if (id.starts_with("flatpak:")) {
               std::string fp = id.substr(8);
               if (IsSafeToken(fp)) {
                 argv = {"flatpak", "run", fp};
               }
             } else if (id.starts_with("apt:")) {
-              std::string pkg = id.substr(4);
-              if (IsSafeToken(pkg)) {
-                std::string desktop_id = LookupCuratedAptDesktopId(pkg);
-                if (IsSafeToken(desktop_id)) {
-                  argv = {"gtk-launch", "--", desktop_id};
-                }
+              std::string target =
+                  !desk.empty() ? desk : id.substr(4) + ".desktop";
+              if (IsSafeToken(target)) {
+                argv = {"gtk-launch", "--", target};
               }
+            } else if (!desk.empty() && IsSafeToken(desk)) {
+              argv = {"gtk-launch", "--", desk};
             }
             if (!argv.empty()) {
               base::Process proc = base::LaunchProcess(argv, opts);
@@ -848,7 +746,7 @@ void StoreRpcClient::LaunchApp(const std::string& app_id) {
               }
             }
           },
-          app_id));
+          app_id, desktop_id));
 }
 
 }

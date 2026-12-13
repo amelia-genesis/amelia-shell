@@ -1,10 +1,8 @@
-// Copyright 2026 The Amelia Authors
-// Use of this source code is governed by a BSD-style license that can be
-// found in the LICENSE file.
-
 #include "ash/amelia_store/store_window.h"
 
 #include <algorithm>
+#include <array>
+#include <initializer_list>
 #include <memory>
 #include <utility>
 
@@ -46,7 +44,6 @@ namespace ash::amelia_store {
 
 namespace {
 
-// Paints an MD3 rounded monogram tile when no remote icon is cached yet.
 class MonogramAvatarView : public views::View {
   METADATA_HEADER(MonogramAvatarView, views::View)
 
@@ -83,7 +80,6 @@ class MonogramAvatarView : public views::View {
 BEGIN_METADATA(MonogramAvatarView)
 END_METADATA
 
-// Clickable MD3 card wrapper that calls a closure on click.
 class ClickableCard : public views::Button {
   METADATA_HEADER(ClickableCard, views::Button)
 
@@ -101,10 +97,41 @@ END_METADATA
 std::unique_ptr<views::View> MakeSectionHeader(const std::u16string& title) {
   auto lbl = std::make_unique<views::Label>(title);
   lbl->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  lbl->SetElideBehavior(gfx::ELIDE_TAIL);
   lbl->SetEnabledColor(cros_tokens::kCrosSysOnSurface);
   ash::TypographyProvider::Get()->StyleLabel(
       ash::TypographyToken::kCrosTitle2, *lbl);
   return lbl;
+}
+
+std::unique_ptr<views::View> MakeMetaRow(const std::u16string& label,
+                                         const std::u16string& value,
+                                         bool divider) {
+  auto col = std::make_unique<views::BoxLayoutView>();
+  col->SetOrientation(views::BoxLayout::Orientation::kVertical);
+  col->SetBetweenChildSpacing(8);
+  if (divider) {
+    auto* div = col->AddChildView(std::make_unique<views::View>());
+    div->SetPreferredSize(gfx::Size(1, 1));
+    div->SetBackground(
+        views::CreateSolidBackground(cros_tokens::kCrosSysSeparator));
+  }
+  auto* row = col->AddChildView(std::make_unique<views::BoxLayoutView>());
+  row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+  row->SetBetweenChildSpacing(12);
+  auto* k = row->AddChildView(std::make_unique<views::Label>(label));
+  k->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  k->SetEnabledColor(cros_tokens::kCrosSysOnSurface);
+  ash::TypographyProvider::Get()->StyleLabel(ash::TypographyToken::kCrosBody1,
+                                             *k);
+  auto* v = row->AddChildView(std::make_unique<views::Label>(value));
+  v->SetHorizontalAlignment(gfx::ALIGN_RIGHT);
+  v->SetElideBehavior(gfx::ELIDE_TAIL);
+  v->SetEnabledColor(cros_tokens::kCrosSysOnSurfaceVariant);
+  ash::TypographyProvider::Get()->StyleLabel(ash::TypographyToken::kCrosBody2,
+                                             *v);
+  row->SetFlexForView(v, 1);
+  return col;
 }
 
 void BindScaledImage(views::View* target,
@@ -119,7 +146,78 @@ void BindScaledImage(views::View* target,
   target->AddChildView(std::move(iv));
 }
 
-}  // namespace
+bool MatchesExploreCategory(const StoreAppEntry& a, const std::string& tab) {
+  auto has_cat = [&](std::initializer_list<const char*> wanted) {
+    for (const auto& c : a.categories) {
+      for (const char* w : wanted) {
+        if (base::EqualsCaseInsensitiveASCII(c, w)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+  if (tab == "Featured") {
+    return true;
+  }
+  if (tab == "Create") {
+    return has_cat({"Graphics", "AudioVideo", "AudioVideoEditing", "2DGraphics",
+                    "3DGraphics", "Photography", "VectorGraphics",
+                    "RasterGraphics", "Video", "Audio"});
+  }
+  if (tab == "Work") {
+    return has_cat({"Office", "WordProcessor", "Spreadsheet", "Presentation",
+                    "Finance", "ProjectManagement", "Calendar"});
+  }
+  if (tab == "Play") {
+    return a.IsGame();
+  }
+  if (tab == "Socialize") {
+    return has_cat({"Network", "InstantMessaging", "Chat", "Email",
+                    "VideoConference", "WebBrowser"});
+  }
+  if (tab == "Learn") {
+    return has_cat({"Education", "Science", "Languages", "Math", "Astronomy",
+                    "Literature"});
+  }
+  if (tab == "Develop") {
+    return has_cat({"Development", "IDE", "Debugger", "RevisionControl",
+                    "Building", "TerminalEmulator"});
+  }
+  if (tab == "Utilities") {
+    return has_cat({"Utility", "System", "Settings", "FileManager",
+                    "Archiving", "Monitor", "TextEditor"});
+  }
+  return true;
+}
+
+int ScoreSearchMatch(const StoreAppEntry& a, const std::string& query) {
+  std::string name_l = base::ToLowerASCII(a.name);
+  if (name_l == query) {
+    return 100;
+  }
+  if (name_l.starts_with(query)) {
+    return 80;
+  }
+  if (name_l.find(query) != std::string::npos) {
+    return 60;
+  }
+  for (const std::string& kw : a.keywords) {
+    if (base::ToLowerASCII(kw).find(query) != std::string::npos) {
+      return 45;
+    }
+  }
+  if (base::ToLowerASCII(a.summary).find(query) != std::string::npos) {
+    return 30;
+  }
+  if (base::ToLowerASCII(a.package_name).find(query) != std::string::npos ||
+      base::ToLowerASCII(a.app_id).find(query) != std::string::npos) {
+    return 20;
+  }
+  return 0;
+}
+
+}
 
 AmeliaStoreView::AmeliaStoreView(std::string initial_app_id)
     : initial_app_id_(std::move(initial_app_id)),
@@ -131,7 +229,7 @@ AmeliaStoreView::AmeliaStoreView(std::string initial_app_id)
   SetHasWindowSizeControls(true);
   SetBackground(views::CreateSolidBackground(cros_tokens::kCrosSysAppBase));
   BuildLayout();
-  ReloadCatalog(/*force_refresh=*/false);
+  ReloadCatalog(false);
 }
 
 AmeliaStoreView::~AmeliaStoreView() = default;
@@ -146,7 +244,7 @@ void AmeliaStoreView::OpenAppById(const std::string& app_id) {
   }
   initial_app_id_ = app_id;
   for (const StoreAppEntry& app : apps_) {
-    if (app.app_id == app_id) {
+    if (app.app_id == app_id || app.package_name == app_id) {
       ShowDetail(app);
       return;
     }
@@ -168,24 +266,41 @@ views::View* AmeliaStoreView::GetContentsView() {
 
 gfx::Size AmeliaStoreView::CalculatePreferredSize(
     const views::SizeBounds& available_size) const {
-  return gfx::Size(1160, 740);
+  return gfx::Size(1120, 720);
 }
 
-void AmeliaStoreView::WindowClosing() {
-  if (GetWidget() && GetWidget()->GetNativeWindow()) {
-    // Let RunLoop quit when the standalone window closes.
+gfx::Size AmeliaStoreView::GetMinimumSize() const {
+  return gfx::Size(760, 520);
+}
+
+void AmeliaStoreView::OnBoundsChanged(const gfx::Rect& previous_bounds) {
+  views::View::OnBoundsChanged(previous_bounds);
+  size_t next_cols = ComputeGridColumns();
+  if (next_cols != grid_columns_) {
+    grid_columns_ = next_cols;
+    if (!apps_.empty() && detail_container_ && !detail_container_->GetVisible()) {
+      RenderFeed();
+    }
   }
 }
+
+void AmeliaStoreView::WindowClosing() {}
 
 void AmeliaStoreView::ContentsChanged(views::Textfield* sender,
                                       const std::u16string& new_contents) {
   if (sender == search_field_) {
     search_query_ = base::ToLowerASCII(base::UTF16ToUTF8(new_contents));
+    visible_catalog_limit_ = 48;
     search_debounce_timer_.Start(
         FROM_HERE, base::Milliseconds(150),
         base::BindOnce(&AmeliaStoreView::RenderFeed,
                        weak_factory_.GetWeakPtr()));
   }
+}
+
+size_t AmeliaStoreView::ComputeGridColumns() const {
+  int w = width() > 0 ? width() - 88 - 40 : 960;
+  return std::max<size_t>(2, static_cast<size_t>((w + 16) / (134 + 16)));
 }
 
 void AmeliaStoreView::BuildLayout() {
@@ -194,13 +309,11 @@ void AmeliaStoreView::BuildLayout() {
   auto* root_stack = AddChildView(std::make_unique<views::View>());
   root_stack->SetLayoutManager(std::make_unique<views::FillLayout>());
 
-  // Main Play Store Tablet view
   auto* main_row =
       root_stack->AddChildView(std::make_unique<views::BoxLayoutView>());
   main_row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
   main_container_ = main_row;
 
-  // 1. Left ChromeOS MD3 Navigation Rail (84dp)
   rail_box_ = main_row->AddChildView(std::make_unique<views::BoxLayoutView>());
   rail_box_->SetOrientation(views::BoxLayout::Orientation::kVertical);
   rail_box_->SetBetweenChildSpacing(8);
@@ -210,51 +323,50 @@ void AmeliaStoreView::BuildLayout() {
       views::CreateSolidBackground(cros_tokens::kCrosSysAppBaseShaded));
 
   auto add_rail_btn = [&](NavSection sec, const gfx::VectorIcon& icon,
-                          const std::u16string& label) {
+                          const std::u16string& label) -> views::Label* {
     auto* btn = rail_box_->AddChildView(std::make_unique<ash::IconButton>(
         base::BindRepeating(&AmeliaStoreView::SelectNavSection,
                             base::Unretained(this), sec),
-        ash::IconButton::Type::kLarge, &icon, label, /*is_togglable=*/true,
-        /*has_border=*/false));
+        ash::IconButton::Type::kLarge, &icon, label, true, false));
     btn->SetTooltipText(label);
     btn->SetToggled(sec == nav_section_);
     rail_buttons_.emplace_back(sec, btn);
     auto* cap = rail_box_->AddChildView(std::make_unique<views::Label>(label));
+    cap->SetHorizontalAlignment(gfx::ALIGN_CENTER);
+    cap->SetElideBehavior(gfx::ELIDE_TAIL);
     cap->SetEnabledColor(cros_tokens::kCrosSysOnSurfaceVariant);
     ash::TypographyProvider::Get()->StyleLabel(
         ash::TypographyToken::kCrosAnnotation1, *cap);
+    return cap;
   };
 
-  add_rail_btn(NavSection::kApps, ash::kKsAllAppsIcon, u"Apps");
-  add_rail_btn(NavSection::kGames, ash::kGdGameControlsIcon, u"Games");
-  add_rail_btn(NavSection::kUpdates, ash::kBrightnessUpRefreshIcon, u"Updates");
+  add_rail_btn(NavSection::kExplore, ash::kKsAllAppsIcon, u"Explore");
   add_rail_btn(NavSection::kInstalled, ash::kHoldingSpaceDownloadIcon,
                u"Installed");
+  updates_rail_label_ = add_rail_btn(
+      NavSection::kUpdates, ash::kSystemMenuUpdateIcon, u"Updates");
 
-  // 2. Right Content Column
   auto* right =
       main_row->AddChildView(std::make_unique<views::BoxLayoutView>());
   right->SetOrientation(views::BoxLayout::Orientation::kVertical);
   main_row->SetFlexForView(right, 1);
 
-  // Top Bar: Search Pill + Dynamic Source TabSlider + Refresh
   header_box_ = right->AddChildView(std::make_unique<views::BoxLayoutView>());
   header_box_->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
-  header_box_->SetBetweenChildSpacing(12);
+  header_box_->SetBetweenChildSpacing(10);
   header_box_->SetInsideBorderInsets(gfx::Insets::TLBR(14, 20, 8, 20));
   header_box_->SetCrossAxisAlignment(
       views::BoxLayout::CrossAxisAlignment::kCenter);
 
   search_field_ = header_box_->AddChildView(
-      std::make_unique<ash::SystemTextfield>(ash::SystemTextfield::Type::kMedium));
+      std::make_unique<ash::SystemTextfield>(
+          ash::SystemTextfield::Type::kMedium));
   search_field_->SetPlaceholderText(u"Search apps & games");
   search_field_->SetBackgroundMode(
       ash::SystemTextfield::BackgroundMode::kAlways);
-  search_field_->SetPreferredSize(gfx::Size(340, 40));
+  search_field_->SetPreferredSize(gfx::Size(240, 40));
   search_field_->set_controller(this);
-
-  auto* spacer = header_box_->AddChildView(std::make_unique<views::View>());
-  header_box_->SetFlexForView(spacer, 1);
+  header_box_->SetFlexForView(search_field_, 1);
 
   source_slider_host_ =
       header_box_->AddChildView(std::make_unique<views::View>());
@@ -265,20 +377,28 @@ void AmeliaStoreView::BuildLayout() {
           base::BindRepeating(&AmeliaStoreView::ReloadCatalog,
                               base::Unretained(this), true),
           ash::IconButton::Type::kMedium, &ash::kBrightnessUpRefreshIcon,
-          u"Refresh catalog", /*is_togglable=*/false, /*has_border=*/false));
+          u"Refresh catalog", false, false));
   refresh_btn->SetTooltipText(u"Refresh catalog");
 
-  // Sub-tabs (For you / Popular / Productivity / Media / Developer)
-  auto* sub_wrap =
-      right->AddChildView(std::make_unique<views::BoxLayoutView>());
+  auto* sub_scroll = right->AddChildView(std::make_unique<views::ScrollView>(
+      views::ScrollView::ScrollWithLayers::kEnabled));
+  sub_scroll->SetVerticalScrollBarMode(
+      views::ScrollView::ScrollBarMode::kDisabled);
+  sub_scroll->SetHorizontalScrollBarMode(
+      views::ScrollView::ScrollBarMode::kHiddenButEnabled);
+  sub_scroll->SetPreferredSize(gfx::Size(100, 48));
+  subtab_row_ = sub_scroll;
+
+  auto sub_wrap = std::make_unique<views::BoxLayoutView>();
   sub_wrap->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
   sub_wrap->SetInsideBorderInsets(gfx::Insets::TLBR(2, 20, 10, 20));
 
-  constexpr const char* kTabs[] = {"For you", "Popular", "Productivity",
-                                   "Media", "Developer"};
-  subtab_slider_ = sub_wrap->AddChildView(
-      std::make_unique<ash::TabSlider>(std::size(kTabs)));
-  for (size_t i = 0; i < std::size(kTabs); ++i) {
+  constexpr std::array<const char*, 8> kTabs = {
+      "Featured", "Create", "Work", "Play",
+      "Socialize", "Learn", "Develop", "Utilities"};
+  subtab_slider_ =
+      sub_wrap->AddChildView(std::make_unique<ash::TabSlider>(kTabs.size()));
+  for (size_t i = 0; i < kTabs.size(); ++i) {
     std::string tab_name = kTabs[i];
     auto* b = subtab_slider_->AddButton(
         std::make_unique<ash::LabelSliderButton>(
@@ -289,10 +409,12 @@ void AmeliaStoreView::BuildLayout() {
       b->SetSelected(true);
     }
   }
+  sub_scroll->SetContents(std::move(sub_wrap));
 
   status_label_ = right->AddChildView(
-      std::make_unique<views::Label>(u"Loading multi-distro catalog…"));
+      std::make_unique<views::Label>(u"Loading AppStream software catalog…"));
   status_label_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  status_label_->SetElideBehavior(gfx::ELIDE_TAIL);
   status_label_->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(4, 20)));
   status_label_->SetEnabledColor(cros_tokens::kCrosSysOnSurfaceVariant);
   ash::TypographyProvider::Get()->StyleLabel(
@@ -302,6 +424,7 @@ void AmeliaStoreView::BuildLayout() {
       views::ScrollView::ScrollWithLayers::kEnabled));
   feed_scroll_->SetHorizontalScrollBarMode(
       views::ScrollView::ScrollBarMode::kDisabled);
+  feed_scroll_->ClipHeightTo(0, 10000);
   right->SetFlexForView(feed_scroll_, 1);
 
   auto feed_contents = std::make_unique<views::BoxLayoutView>();
@@ -310,17 +433,33 @@ void AmeliaStoreView::BuildLayout() {
   feed_contents->SetInsideBorderInsets(gfx::Insets::TLBR(8, 20, 28, 20));
   feed_box_ = feed_scroll_->SetContents(std::move(feed_contents));
 
-  // Detail overlay container (hidden until an app card is clicked)
   detail_container_ = root_stack->AddChildView(std::make_unique<views::View>());
   detail_container_->SetLayoutManager(std::make_unique<views::FillLayout>());
   detail_container_->SetVisible(false);
 }
 
+void AmeliaStoreView::RebuildRailLabels() {
+  if (!updates_rail_label_) {
+    return;
+  }
+  size_t updates_count = 0;
+  for (const auto& a : apps_) {
+    if (a.update_available) {
+      ++updates_count;
+    }
+  }
+  updates_rail_label_->SetText(
+      updates_count > 0
+          ? u"Updates (" + base::UTF8ToUTF16(std::to_string(updates_count)) +
+                u")"
+          : u"Updates");
+}
+
 void AmeliaStoreView::RebuildSourceSlider() {
   source_slider_host_->RemoveAllChildViews();
   size_t count = 1 + providers_.size();
-  auto* slider = source_slider_host_->AddChildView(
-      std::make_unique<ash::TabSlider>(count));
+  auto* slider =
+      source_slider_host_->AddChildView(std::make_unique<ash::TabSlider>(count));
 
   auto* all_btn = slider->AddButton(std::make_unique<ash::LabelSliderButton>(
       base::BindRepeating(&AmeliaStoreView::SelectSource,
@@ -341,7 +480,7 @@ void AmeliaStoreView::RebuildSourceSlider() {
 }
 
 void AmeliaStoreView::ReloadCatalog(bool force_refresh) {
-  status_label_->SetText(u"Syncing active package providers…");
+  status_label_->SetText(u"Loading Debian & Flatpak AppStream catalog…");
   status_label_->SetVisible(true);
   client_->LoadCatalog(
       force_refresh,
@@ -358,6 +497,7 @@ void AmeliaStoreView::OnCatalogLoaded(StoreCatalogResult result) {
   }
   providers_ = std::move(result.providers);
   apps_ = std::move(result.apps);
+  RebuildRailLabels();
   RebuildSourceSlider();
   status_label_->SetVisible(false);
 
@@ -370,7 +510,7 @@ void AmeliaStoreView::OnCatalogLoaded(StoreCatalogResult result) {
     }
     RenderFeed();
     for (const auto& a : apps_) {
-      if (a.app_id == target) {
+      if (a.app_id == target || a.package_name == target) {
         ShowDetail(a);
         break;
       }
@@ -395,8 +535,12 @@ void AmeliaStoreView::OnCatalogLoaded(StoreCatalogResult result) {
 
 void AmeliaStoreView::SelectNavSection(NavSection section) {
   nav_section_ = section;
+  visible_catalog_limit_ = 48;
   for (const auto& [sec, btn] : rail_buttons_) {
     btn->SetToggled(sec == section);
+  }
+  if (subtab_row_) {
+    subtab_row_->SetVisible(nav_section_ == NavSection::kExplore);
   }
   CloseDetail();
   RenderFeed();
@@ -404,22 +548,32 @@ void AmeliaStoreView::SelectNavSection(NavSection section) {
 
 void AmeliaStoreView::SelectSubTab(const std::string& sub_tab) {
   sub_tab_ = sub_tab;
+  visible_catalog_limit_ = 48;
   RenderFeed();
 }
 
 void AmeliaStoreView::SelectSource(const std::string& source_id) {
   source_filter_ = source_id;
+  visible_catalog_limit_ = 48;
   RenderFeed();
 }
 
 std::vector<const StoreAppEntry*> AmeliaStoreView::FilterApps() const {
-  std::vector<const StoreAppEntry*> out;
+  std::vector<std::pair<int, const StoreAppEntry*>> scored;
   for (const auto& a : apps_) {
-    if (source_filter_ != "all" && a.source != source_filter_) {
-      continue;
-    }
-    if (nav_section_ == NavSection::kGames && !a.IsGame()) {
-      continue;
+    if (source_filter_ != "all") {
+      bool has_source = (a.source == source_filter_);
+      if (!has_source) {
+        for (const auto& s : a.sources) {
+          if (s.source == source_filter_) {
+            has_source = true;
+            break;
+          }
+        }
+      }
+      if (!has_source) {
+        continue;
+      }
     }
     if (nav_section_ == NavSection::kInstalled && !a.installed) {
       continue;
@@ -427,41 +581,29 @@ std::vector<const StoreAppEntry*> AmeliaStoreView::FilterApps() const {
     if (nav_section_ == NavSection::kUpdates && !a.update_available) {
       continue;
     }
+    int score = 1;
     if (!search_query_.empty()) {
-      std::string name_l = base::ToLowerASCII(a.name);
-      std::string sum_l = base::ToLowerASCII(a.summary);
-      std::string id_l = base::ToLowerASCII(a.app_id);
-      if (name_l.find(search_query_) == std::string::npos &&
-          sum_l.find(search_query_) == std::string::npos &&
-          id_l.find(search_query_) == std::string::npos) {
+      score = ScoreSearchMatch(a, search_query_);
+      if (score <= 0) {
         continue;
       }
-    } else if ((nav_section_ == NavSection::kApps ||
-                nav_section_ == NavSection::kGames) &&
-               sub_tab_ != "For you" && sub_tab_ != "Popular") {
-      auto has_cat = [&](std::initializer_list<const char*> wanted) {
-        for (const auto& c : a.categories) {
-          for (const char* w : wanted) {
-            if (c == w) {
-              return true;
-            }
-          }
-        }
-        return false;
-      };
-      if (sub_tab_ == "Productivity" &&
-          !has_cat({"Office", "Utility", "TextEditor"})) {
-        continue;
-      }
-      if (sub_tab_ == "Media" &&
-          !has_cat({"AudioVideo", "Graphics", "Player", "Recorder"})) {
-        continue;
-      }
-      if (sub_tab_ == "Developer" && !has_cat({"Development", "IDE"})) {
+    } else if (nav_section_ == NavSection::kExplore) {
+      if (!MatchesExploreCategory(a, sub_tab_)) {
         continue;
       }
     }
-    out.push_back(&a);
+    scored.emplace_back(score, &a);
+  }
+  if (!search_query_.empty()) {
+    std::stable_sort(scored.begin(), scored.end(),
+                     [](const auto& lhs, const auto& rhs) {
+                       return lhs.first > rhs.first;
+                     });
+  }
+  std::vector<const StoreAppEntry*> out;
+  out.reserve(scored.size());
+  for (const auto& item : scored) {
+    out.push_back(item.second);
   }
   return out;
 }
@@ -469,6 +611,60 @@ std::vector<const StoreAppEntry*> AmeliaStoreView::FilterApps() const {
 void AmeliaStoreView::RenderFeed() {
   feed_box_->RemoveAllChildViews();
   auto filtered = FilterApps();
+  grid_columns_ = ComputeGridColumns();
+
+  if (nav_section_ == NavSection::kUpdates) {
+    auto* top_actions =
+        feed_box_->AddChildView(std::make_unique<views::BoxLayoutView>());
+    top_actions->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+    top_actions->SetBetweenChildSpacing(10);
+    top_actions->SetMainAxisAlignment(
+        views::BoxLayout::MainAxisAlignment::kStart);
+
+    auto* prog =
+        feed_box_->AddChildView(std::make_unique<views::ProgressBar>());
+    prog->SetVisible(false);
+    auto* msg_lbl = feed_box_->AddChildView(std::make_unique<views::Label>());
+    msg_lbl->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+    msg_lbl->SetVisible(false);
+
+    if (!filtered.empty()) {
+      auto* update_all_btn =
+          top_actions->AddChildView(std::make_unique<ash::PillButton>(
+              views::Button::PressedCallback(), u"Update All",
+              ash::PillButton::Type::kPrimaryWithoutIcon));
+      update_all_btn->SetCallback(base::BindRepeating(
+          &AmeliaStoreView::RunAppOperation, base::Unretained(this),
+          std::string("update_all"), std::string(""), update_all_btn, prog,
+          msg_lbl));
+    }
+    auto* refresh_meta_btn =
+        top_actions->AddChildView(std::make_unique<ash::PillButton>(
+            views::Button::PressedCallback(), u"Check for Updates",
+            ash::PillButton::Type::kSecondaryWithoutIcon));
+    refresh_meta_btn->SetCallback(base::BindRepeating(
+        &AmeliaStoreView::RunAppOperation, base::Unretained(this),
+        std::string("refresh"), std::string(""), refresh_meta_btn, prog,
+        msg_lbl));
+
+    if (filtered.empty()) {
+      auto* clean_lbl = feed_box_->AddChildView(std::make_unique<views::Label>(
+          u"All Debian and Flatpak software is up to date."));
+      clean_lbl->SetEnabledColor(cros_tokens::kCrosSysOnSurfaceVariant);
+      ash::TypographyProvider::Get()->StyleLabel(
+          ash::TypographyToken::kCrosBody1, *clean_lbl);
+      return;
+    }
+
+    feed_box_->AddChildView(MakeSectionHeader(
+        u"Available Updates (" +
+        base::UTF8ToUTF16(std::to_string(filtered.size())) + u")"));
+    for (const auto* app : filtered) {
+      feed_box_->AddChildView(MakeListAppRow(*app, true));
+    }
+    return;
+  }
+
   if (filtered.empty()) {
     auto* empty = feed_box_->AddChildView(std::make_unique<views::Label>(
         u"No matching apps in the selected source or category."));
@@ -478,34 +674,42 @@ void AmeliaStoreView::RenderFeed() {
     return;
   }
 
-  auto add_carousel = [&](const std::u16string& title,
-                          const std::vector<const StoreAppEntry*>& items,
-                          bool banner_mode) {
-    if (items.empty()) {
-      return;
+  if (nav_section_ == NavSection::kInstalled) {
+    feed_box_->AddChildView(MakeSectionHeader(
+        u"Installed Applications (" +
+        base::UTF8ToUTF16(std::to_string(filtered.size())) + u")"));
+    size_t limit = std::min(filtered.size(), visible_catalog_limit_);
+    for (size_t i = 0; i < limit; ++i) {
+      feed_box_->AddChildView(MakeListAppRow(*filtered[i], false));
     }
-    feed_box_->AddChildView(MakeSectionHeader(title));
-    auto* hscroll = feed_box_->AddChildView(std::make_unique<views::ScrollView>(
-        views::ScrollView::ScrollWithLayers::kEnabled));
-    hscroll->SetVerticalScrollBarMode(
-        views::ScrollView::ScrollBarMode::kDisabled);
-    auto row = std::make_unique<views::BoxLayoutView>();
-    row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
-    row->SetBetweenChildSpacing(14);
-    size_t cap = std::min<size_t>(items.size(), banner_mode ? 8 : 16);
-    for (size_t i = 0; i < cap; ++i) {
-      row->AddChildView(banner_mode ? MakeBannerCard(*items[i])
-                                    : MakeIconCard(*items[i]));
+    if (limit < filtered.size()) {
+      auto* more_row =
+          feed_box_->AddChildView(std::make_unique<views::BoxLayoutView>());
+      more_row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+      more_row->SetMainAxisAlignment(
+          views::BoxLayout::MainAxisAlignment::kStart);
+      more_row->AddChildView(std::make_unique<ash::PillButton>(
+          base::BindRepeating(
+              [](AmeliaStoreView* self) {
+                self->visible_catalog_limit_ += 48;
+                self->RenderFeed();
+              },
+              base::Unretained(this)),
+          u"Show more (" +
+              base::UTF8ToUTF16(std::to_string(filtered.size() - limit)) +
+              u" remaining)",
+          ash::PillButton::Type::kSecondaryWithoutIcon));
     }
-    hscroll->SetContents(std::move(row));
-  };
+    return;
+  }
 
-  if (search_query_.empty() && nav_section_ == NavSection::kApps) {
+  if (search_query_.empty() && sub_tab_ == "Featured") {
     std::vector<const StoreAppEntry*> featured;
     for (const auto* a : filtered) {
-      if (!a->screenshots.empty()) {
+      if ((a->featured || !a->screenshots.empty()) &&
+          !a->screenshots.empty()) {
         featured.push_back(a);
-        if (featured.size() >= 8) {
+        if (featured.size() >= 10) {
           break;
         }
       }
@@ -514,14 +718,26 @@ void AmeliaStoreView::RenderFeed() {
       featured.assign(filtered.begin(),
                       filtered.begin() + std::min<size_t>(filtered.size(), 8));
     }
-    add_carousel(u"Suggested for you", featured, /*banner_mode=*/true);
+    if (!featured.empty()) {
+      feed_box_->AddChildView(MakeSectionHeader(u"Featured Applications"));
+      auto* hscroll = feed_box_->AddChildView(std::make_unique<views::ScrollView>(
+          views::ScrollView::ScrollWithLayers::kEnabled));
+      hscroll->SetVerticalScrollBarMode(
+          views::ScrollView::ScrollBarMode::kDisabled);
+      auto row = std::make_unique<views::BoxLayoutView>();
+      row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+      row->SetBetweenChildSpacing(14);
+      for (const auto* item : featured) {
+        row->AddChildView(MakeBannerCard(*item));
+      }
+      hscroll->SetContents(std::move(row));
+    }
   }
 
-  // Responsive grid of apps (capped at 72 cards per render for 60fps).
   feed_box_->AddChildView(MakeSectionHeader(
       search_query_.empty()
-          ? u"Catalog (" + base::UTF8ToUTF16(std::to_string(filtered.size())) +
-                u")"
+          ? base::UTF8ToUTF16(sub_tab_) + u" (" +
+                base::UTF8ToUTF16(std::to_string(filtered.size())) + u")"
           : u"Search results (" +
                 base::UTF8ToUTF16(std::to_string(filtered.size())) + u")"));
 
@@ -530,17 +746,35 @@ void AmeliaStoreView::RenderFeed() {
   grid->SetOrientation(views::BoxLayout::Orientation::kVertical);
   grid->SetBetweenChildSpacing(16);
 
-  constexpr size_t kColumns = 6;
-  size_t limit = std::min<size_t>(filtered.size(), 72);
+  const size_t cols = std::max<size_t>(2, grid_columns_);
+  const size_t limit = std::min(filtered.size(), visible_catalog_limit_);
   views::BoxLayoutView* current_row = nullptr;
   for (size_t i = 0; i < limit; ++i) {
-    if (i % kColumns == 0) {
+    if (i % cols == 0) {
       current_row =
           grid->AddChildView(std::make_unique<views::BoxLayoutView>());
       current_row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
       current_row->SetBetweenChildSpacing(16);
     }
     current_row->AddChildView(MakeIconCard(*filtered[i]));
+  }
+
+  if (limit < filtered.size()) {
+    auto* more_row =
+        feed_box_->AddChildView(std::make_unique<views::BoxLayoutView>());
+    more_row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+    more_row->SetMainAxisAlignment(views::BoxLayout::MainAxisAlignment::kStart);
+    more_row->AddChildView(std::make_unique<ash::PillButton>(
+        base::BindRepeating(
+            [](AmeliaStoreView* self) {
+              self->visible_catalog_limit_ += 48;
+              self->RenderFeed();
+            },
+            base::Unretained(this)),
+        u"Show more (" +
+            base::UTF8ToUTF16(std::to_string(filtered.size() - limit)) +
+            u" remaining)",
+        ash::PillButton::Type::kSecondaryWithoutIcon));
   }
 }
 
@@ -572,7 +806,7 @@ void AmeliaStoreView::FetchAndBindImage(const std::string& url,
           weak_factory_.GetWeakPtr(), url, std::move(tracker), size));
 }
 
-void AmeliaStoreView::RunAppOperation(bool is_install,
+void AmeliaStoreView::RunAppOperation(const std::string& op,
                                       const std::string& app_id,
                                       views::View* action_btn,
                                       views::ProgressBar* prog,
@@ -605,16 +839,22 @@ void AmeliaStoreView::RunAppOperation(bool is_install,
           l->SetVisible(true);
         }
         if (ok) {
-          w->ReloadCatalog(false);
+          w->ReloadCatalog(true);
         }
       },
       weak_factory_.GetWeakPtr(), std::move(btn_tracker),
       std::move(prog_tracker), std::move(status_tracker));
 
-  if (is_install) {
+  if (op == "install") {
     client_->InstallApp(app_id, std::move(cb));
-  } else {
+  } else if (op == "uninstall") {
     client_->UninstallApp(app_id, std::move(cb));
+  } else if (op == "update") {
+    client_->UpdateApp(app_id, std::move(cb));
+  } else if (op == "update_all") {
+    client_->UpdateAll(std::move(cb));
+  } else if (op == "refresh") {
+    client_->RefreshMetadata(std::move(cb));
   }
 }
 
@@ -672,6 +912,7 @@ std::unique_ptr<views::View> AmeliaStoreView::MakeBannerCard(
   auto* title =
       txt->AddChildView(std::make_unique<views::Label>(base::UTF8ToUTF16(app.name)));
   title->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  title->SetElideBehavior(gfx::ELIDE_TAIL);
   title->SetEnabledColor(cros_tokens::kCrosSysOnSurface);
   ash::TypographyProvider::Get()->StyleLabel(
       ash::TypographyToken::kCrosButton2, *title);
@@ -679,6 +920,7 @@ std::unique_ptr<views::View> AmeliaStoreView::MakeBannerCard(
   auto* sub = txt->AddChildView(
       std::make_unique<views::Label>(base::UTF8ToUTF16(app.summary)));
   sub->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  sub->SetElideBehavior(gfx::ELIDE_TAIL);
   sub->SetEnabledColor(cros_tokens::kCrosSysOnSurfaceVariant);
   ash::TypographyProvider::Get()->StyleLabel(
       ash::TypographyToken::kCrosAnnotation1, *sub);
@@ -701,15 +943,19 @@ std::unique_ptr<views::View> AmeliaStoreView::MakeIconCard(
   auto* title =
       box->AddChildView(std::make_unique<views::Label>(base::UTF8ToUTF16(app.name)));
   title->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  title->SetElideBehavior(gfx::ELIDE_TAIL);
   title->SetEnabledColor(cros_tokens::kCrosSysOnSurface);
   ash::TypographyProvider::Get()->StyleLabel(
       ash::TypographyToken::kCrosButton2, *title);
 
   std::string badge =
-      app.installed ? "Installed" : base::ToUpperASCII(app.source);
+      app.update_available
+          ? "Update"
+          : (app.installed ? "Installed" : base::ToUpperASCII(app.source));
   auto* meta =
       box->AddChildView(std::make_unique<views::Label>(base::UTF8ToUTF16(badge)));
   meta->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  meta->SetElideBehavior(gfx::ELIDE_TAIL);
   meta->SetEnabledColor(cros_tokens::kCrosSysPrimary);
   ash::TypographyProvider::Get()->StyleLabel(
       ash::TypographyToken::kCrosAnnotation1, *meta);
@@ -717,14 +963,131 @@ std::unique_ptr<views::View> AmeliaStoreView::MakeIconCard(
   return card;
 }
 
+std::unique_ptr<views::View> AmeliaStoreView::MakeListAppRow(
+    const StoreAppEntry& app,
+    bool updates_mode) {
+  auto container = std::make_unique<ash::RoundedContainer>(
+      ash::RoundedContainer::Behavior::kAllRounded, 4, 16);
+  auto* col = container->AddChildView(std::make_unique<views::BoxLayoutView>());
+  col->SetOrientation(views::BoxLayout::Orientation::kVertical);
+  col->SetInsideBorderInsets(gfx::Insets::VH(12, 16));
+  col->SetBetweenChildSpacing(8);
+
+  auto* row = col->AddChildView(std::make_unique<views::BoxLayoutView>());
+  row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+  row->SetBetweenChildSpacing(14);
+  row->SetCrossAxisAlignment(views::BoxLayout::CrossAxisAlignment::kCenter);
+
+  row->AddChildView(MakeAppIcon(app, 48));
+
+  auto* txt = row->AddChildView(std::make_unique<views::BoxLayoutView>());
+  txt->SetOrientation(views::BoxLayout::Orientation::kVertical);
+  txt->SetBetweenChildSpacing(2);
+  row->SetFlexForView(txt, 1);
+
+  auto* name_btn = txt->AddChildView(std::make_unique<ClickableCard>(
+      base::BindRepeating(&AmeliaStoreView::ShowDetail,
+                          base::Unretained(this), app)));
+  auto* title = name_btn->AddChildView(
+      std::make_unique<views::Label>(base::UTF8ToUTF16(app.name)));
+  title->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  title->SetElideBehavior(gfx::ELIDE_TAIL);
+  title->SetEnabledColor(cros_tokens::kCrosSysOnSurface);
+  ash::TypographyProvider::Get()->StyleLabel(
+      ash::TypographyToken::kCrosButton1, *title);
+
+  std::string sub_str = app.summary;
+  if (!app.version.empty()) {
+    sub_str = base::ToUpperASCII(app.source) + " • " + app.version +
+              (sub_str.empty() ? "" : " — " + sub_str);
+  }
+  auto* sub = txt->AddChildView(
+      std::make_unique<views::Label>(base::UTF8ToUTF16(sub_str)));
+  sub->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  sub->SetElideBehavior(gfx::ELIDE_TAIL);
+  sub->SetEnabledColor(cros_tokens::kCrosSysOnSurfaceVariant);
+  ash::TypographyProvider::Get()->StyleLabel(
+      ash::TypographyToken::kCrosAnnotation1, *sub);
+
+  auto* prog = col->AddChildView(std::make_unique<views::ProgressBar>());
+  prog->SetVisible(false);
+  auto* status = col->AddChildView(std::make_unique<views::Label>());
+  status->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  status->SetVisible(false);
+
+  if (updates_mode) {
+    auto* upd_btn = row->AddChildView(std::make_unique<ash::PillButton>(
+        views::Button::PressedCallback(), u"Update",
+        ash::PillButton::Type::kPrimaryWithoutIcon));
+    upd_btn->SetCallback(base::BindRepeating(
+        &AmeliaStoreView::RunAppOperation, base::Unretained(this),
+        std::string("update"), app.app_id, upd_btn, prog, status));
+  } else {
+    row->AddChildView(std::make_unique<ash::PillButton>(
+        base::BindRepeating(&StoreRpcClient::LaunchApp,
+                            base::Unretained(client_.get()), app.app_id,
+                            app.desktop_id),
+        u"Open", ash::PillButton::Type::kSecondaryWithoutIcon));
+    auto* rm_btn = row->AddChildView(std::make_unique<ash::PillButton>(
+        views::Button::PressedCallback(), u"Uninstall",
+        ash::PillButton::Type::kAlertWithoutIcon));
+    rm_btn->SetCallback(base::BindRepeating(
+        &AmeliaStoreView::RunAppOperation, base::Unretained(this),
+        std::string("uninstall"), app.app_id, rm_btn, prog, status));
+  }
+
+  return container;
+}
+
 void AmeliaStoreView::ShowDetail(const StoreAppEntry& app) {
   active_detail_app_id_ = app.app_id;
+
+  const StoreAppSourceOption* active_src = nullptr;
+  if (!app.sources.empty()) {
+    for (const auto& s : app.sources) {
+      if (s.app_id == selected_detail_source_app_id_) {
+        active_src = &s;
+        break;
+      }
+    }
+    if (!active_src) {
+      for (const auto& s : app.sources) {
+        if (s.installed) {
+          active_src = &s;
+          break;
+        }
+      }
+    }
+    if (!active_src) {
+      active_src = &app.sources.front();
+    }
+    selected_detail_source_app_id_ = active_src->app_id;
+  } else {
+    selected_detail_source_app_id_ = app.app_id;
+  }
+
+  const std::string eff_app_id =
+      active_src ? active_src->app_id : app.app_id;
+  const std::string eff_source =
+      active_src ? active_src->source : app.source;
+  const std::string eff_pkg =
+      active_src ? active_src->package_name : app.package_name;
+  const std::string eff_ver =
+      active_src ? active_src->version : app.version;
+  const std::string eff_desktop =
+      active_src ? active_src->desktop_id : app.desktop_id;
+  const bool eff_installed =
+      active_src ? active_src->installed : app.installed;
+  const bool eff_update =
+      active_src ? active_src->update_available : app.update_available;
+
   detail_container_->RemoveAllChildViews();
   auto* scroll =
       detail_container_->AddChildView(std::make_unique<views::ScrollView>(
           views::ScrollView::ScrollWithLayers::kEnabled));
   scroll->SetHorizontalScrollBarMode(
       views::ScrollView::ScrollBarMode::kDisabled);
+  scroll->ClipHeightTo(0, 10000);
   scroll->SetBackground(
       views::CreateSolidBackground(cros_tokens::kCrosSysAppBase));
 
@@ -742,8 +1105,31 @@ void AmeliaStoreView::ShowDetail(const StoreAppEntry& app) {
       base::BindRepeating(&AmeliaStoreView::CloseDetail,
                           base::Unretained(this)),
       ash::IconButton::Type::kMedium, &ash::kEcheArrowBackIcon, u"Back",
-      /*is_togglable=*/false, /*has_border=*/false));
-  nav->AddChildView(MakeSectionHeader(base::UTF8ToUTF16(app.name)));
+      false, false));
+  auto* nav_title = nav->AddChildView(
+      MakeSectionHeader(base::UTF8ToUTF16(app.name)));
+  nav->SetFlexForView(nav_title, 1);
+
+  if (app.sources.size() > 1) {
+    auto* src_slider = nav->AddChildView(
+        std::make_unique<ash::TabSlider>(app.sources.size()));
+    for (const auto& opt : app.sources) {
+      std::u16string lbl =
+          opt.source == "flatpak" ? u"Flatpak" : u"Debian APT";
+      auto* b = src_slider->AddButton(std::make_unique<ash::LabelSliderButton>(
+          base::BindRepeating(
+              [](AmeliaStoreView* self, StoreAppEntry entry,
+                 std::string target_app_id) {
+                self->selected_detail_source_app_id_ = std::move(target_app_id);
+                self->ShowDetail(entry);
+              },
+              base::Unretained(this), app, opt.app_id),
+          lbl));
+      if (opt.app_id == eff_app_id) {
+        b->SetSelected(true);
+      }
+    }
+  }
 
   auto* hdr = page->AddChildView(std::make_unique<views::BoxLayoutView>());
   hdr->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
@@ -758,8 +1144,9 @@ void AmeliaStoreView::ShowDetail(const StoreAppEntry& app) {
 
   auto* dev = meta->AddChildView(std::make_unique<views::Label>(
       base::UTF8ToUTF16((app.developer.empty() ? "Linux App" : app.developer) +
-                        " • " + base::ToUpperASCII(app.source))));
+                        " • " + base::ToUpperASCII(eff_source))));
   dev->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  dev->SetElideBehavior(gfx::ELIDE_TAIL);
   dev->SetEnabledColor(cros_tokens::kCrosSysOnSurfaceVariant);
   ash::TypographyProvider::Get()->StyleLabel(
       ash::TypographyToken::kCrosBody2, *dev);
@@ -777,34 +1164,73 @@ void AmeliaStoreView::ShowDetail(const StoreAppEntry& app) {
 
   auto* status = page->AddChildView(std::make_unique<views::Label>());
   status->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  status->SetElideBehavior(gfx::ELIDE_TAIL);
   status->SetVisible(false);
 
   auto* actions = page->AddChildView(std::make_unique<views::BoxLayoutView>());
   actions->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+  actions->SetMainAxisAlignment(views::BoxLayout::MainAxisAlignment::kStart);
   actions->SetBetweenChildSpacing(12);
 
-  if (app.installed) {
+  if (eff_installed) {
     actions->AddChildView(std::make_unique<ash::PillButton>(
         base::BindRepeating(&StoreRpcClient::LaunchApp,
-                            base::Unretained(client_.get()), app.app_id),
+                            base::Unretained(client_.get()), eff_app_id,
+                            eff_desktop),
         u"Open", ash::PillButton::Type::kPrimaryLargeWithoutIcon));
+    if (eff_update) {
+      auto* upd_btn = actions->AddChildView(std::make_unique<ash::PillButton>(
+          views::Button::PressedCallback(), u"Update",
+          ash::PillButton::Type::kSecondaryLargeWithoutIcon));
+      upd_btn->SetCallback(base::BindRepeating(
+          &AmeliaStoreView::RunAppOperation, base::Unretained(this),
+          std::string("update"), eff_app_id, upd_btn, prog, status));
+    }
     auto* uninstall_btn = actions->AddChildView(std::make_unique<ash::PillButton>(
         views::Button::PressedCallback(), u"Uninstall",
         ash::PillButton::Type::kAlertLargeWithoutIcon));
     uninstall_btn->SetCallback(base::BindRepeating(
         &AmeliaStoreView::RunAppOperation, base::Unretained(this),
-        /*is_install=*/false, app.app_id, uninstall_btn, prog, status));
+        std::string("uninstall"), eff_app_id, uninstall_btn, prog, status));
   } else {
     auto* install_btn = actions->AddChildView(std::make_unique<ash::PillButton>(
         views::Button::PressedCallback(),
-        base::UTF8ToUTF16("Install (" + base::ToUpperASCII(app.source) + ")"),
+        base::UTF8ToUTF16("Install (" +
+                          (eff_source == "flatpak" ? std::string("Flatpak")
+                                                   : std::string("Debian APT")) +
+                          ")"),
         ash::PillButton::Type::kPrimaryLargeWithoutIcon));
     install_btn->SetCallback(base::BindRepeating(
         &AmeliaStoreView::RunAppOperation, base::Unretained(this),
-        /*is_install=*/true, app.app_id, install_btn, prog, status));
+        std::string("install"), eff_app_id, install_btn, prog, status));
   }
 
-  auto* desc = page->AddChildView(std::make_unique<views::Label>(
+  if (!app.screenshots.empty()) {
+    auto* sc_scroll = page->AddChildView(std::make_unique<views::ScrollView>(
+        views::ScrollView::ScrollWithLayers::kEnabled));
+    sc_scroll->SetVerticalScrollBarMode(
+        views::ScrollView::ScrollBarMode::kDisabled);
+    sc_scroll->SetPreferredSize(gfx::Size(100, 210));
+    auto sc_row = std::make_unique<views::BoxLayoutView>();
+    sc_row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+    sc_row->SetBetweenChildSpacing(12);
+    for (const std::string& sc_url : app.screenshots) {
+      auto* frame = sc_row->AddChildView(std::make_unique<views::View>());
+      frame->SetLayoutManager(std::make_unique<views::FillLayout>());
+      frame->SetPreferredSize(gfx::Size(320, 196));
+      frame->SetBackground(views::CreateRoundedRectBackground(
+          cros_tokens::kCrosSysSecondaryContainer, 14));
+      FetchAndBindImage(sc_url, frame, gfx::Size(320, 196));
+    }
+    sc_scroll->SetContents(std::move(sc_row));
+  }
+
+  auto* desc_card = page->AddChildView(std::make_unique<ash::RoundedContainer>(
+      ash::RoundedContainer::Behavior::kAllRounded));
+  desc_card->SetLayoutManager(std::make_unique<views::BoxLayout>(
+      views::BoxLayout::Orientation::kVertical, gfx::Insets(16), 8));
+  desc_card->AddChildView(MakeSectionHeader(u"About this app"));
+  auto* desc = desc_card->AddChildView(std::make_unique<views::Label>(
       base::UTF8ToUTF16(app.description.empty() ? app.summary : app.description)));
   desc->SetHorizontalAlignment(gfx::ALIGN_LEFT);
   desc->SetMultiLine(true);
@@ -812,12 +1238,39 @@ void AmeliaStoreView::ShowDetail(const StoreAppEntry& app) {
   ash::TypographyProvider::Get()->StyleLabel(
       ash::TypographyToken::kCrosBody1, *desc);
 
+  auto* info_card = page->AddChildView(std::make_unique<ash::RoundedContainer>(
+      ash::RoundedContainer::Behavior::kAllRounded));
+  info_card->SetLayoutManager(std::make_unique<views::BoxLayout>(
+      views::BoxLayout::Orientation::kVertical, gfx::Insets(16), 10));
+  info_card->AddChildView(MakeSectionHeader(u"Details"));
+  info_card->AddChildView(MakeMetaRow(
+      u"Version",
+      base::UTF8ToUTF16(eff_ver.empty() ? "Latest" : eff_ver), false));
+  info_card->AddChildView(MakeMetaRow(
+      u"Source",
+      eff_source == "flatpak" ? u"Flatpak" : u"Debian APT", true));
+  info_card->AddChildView(MakeMetaRow(
+      u"Package ID", base::UTF8ToUTF16(eff_pkg), true));
+  if (!app.license.empty()) {
+    info_card->AddChildView(
+        MakeMetaRow(u"License", base::UTF8ToUTF16(app.license), true));
+  }
+  if (!app.developer.empty()) {
+    info_card->AddChildView(
+        MakeMetaRow(u"Developer", base::UTF8ToUTF16(app.developer), true));
+  }
+  if (!app.homepage_url.empty()) {
+    info_card->AddChildView(
+        MakeMetaRow(u"Website", base::UTF8ToUTF16(app.homepage_url), true));
+  }
+
   main_container_->SetVisible(false);
   detail_container_->SetVisible(true);
 }
 
 void AmeliaStoreView::CloseDetail() {
   active_detail_app_id_.clear();
+  selected_detail_source_app_id_.clear();
   detail_container_->SetVisible(false);
   main_container_->SetVisible(true);
 }
@@ -825,4 +1278,4 @@ void AmeliaStoreView::CloseDetail() {
 BEGIN_METADATA(AmeliaStoreView)
 END_METADATA
 
-}  // namespace ash::amelia_store
+}

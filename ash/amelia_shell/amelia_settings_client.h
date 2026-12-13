@@ -1,11 +1,14 @@
 #ifndef ASH_AMELIA_SHELL_AMELIA_SETTINGS_CLIENT_H_
 #define ASH_AMELIA_SHELL_AMELIA_SETTINGS_CLIENT_H_
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "ash/amelia_shell/amelia_settings_parsers.h"
 #include "base/values.h"
+#include "third_party/skia/include/core/SkBitmap.h"
 
 namespace ash::amelia {
 
@@ -42,6 +45,40 @@ struct BluetoothDeviceInfo {
   bool paired = false;
 };
 
+struct StartupAppInfo {
+  std::string filename;
+  std::string name;
+  std::string comment;
+  bool enabled = true;
+  bool is_system = false;
+};
+
+struct BatterySnapshotInfo {
+  bool present = false;
+  int capacity_percent = 0;
+  std::string status;
+  int health_percent = 0;
+};
+
+struct DefaultAppCandidate {
+  std::string desktop_id;
+  std::string name;
+};
+
+struct DefaultAppSlotInfo {
+  DefaultAppSlotInfo();
+  DefaultAppSlotInfo(const DefaultAppSlotInfo&);
+  DefaultAppSlotInfo& operator=(const DefaultAppSlotInfo&);
+  DefaultAppSlotInfo(DefaultAppSlotInfo&&);
+  DefaultAppSlotInfo& operator=(DefaultAppSlotInfo&&);
+  ~DefaultAppSlotInfo();
+
+  std::string mime_type;
+  std::string label;
+  std::string current_desktop_id;
+  std::vector<DefaultAppCandidate> candidates;
+};
+
 struct SystemSnapshot {
   bool has_wifi_device = false;
   bool wifi_enabled = false;
@@ -56,19 +93,62 @@ struct SystemSnapshot {
   std::vector<BluetoothDeviceInfo> bluetooth_devices;
 
   std::string audio_volume = "Unknown";
+  int audio_volume_percent = 50;
+  bool audio_muted = false;
   bool mic_muted = false;
-  std::string firewall_status = "Unavailable";
+  std::vector<AudioNodeInfo> audio_sinks;
+  std::vector<AudioNodeInfo> audio_sources;
+
+  std::string firewall_status = "Inactive";
+  std::string firewall_engine;
+  bool firewall_active = false;
+  bool location_enabled = false;
+  bool remember_recent_files = true;
+  bool auto_delete_trash = false;
+  bool auto_delete_temp = false;
+  int old_files_age_days = 30;
+  uint64_t trash_bytes = 0;
+  uint64_t cache_thumbnails_bytes = 0;
+
   std::string power_profile = "balanced";
+  BatterySnapshotInfo battery;
+
   std::string timezone = "UTC";
+  bool ntp_enabled = true;
   std::string locale = "en_US.UTF-8";
+  std::string keyboard_layout = "us";
+  std::vector<std::string> available_timezones;
+  std::vector<std::string> available_locales;
+  std::vector<std::string> available_keymaps;
+
+  std::string user_username;
+  std::string user_full_name;
+  std::string user_account_type = "Standard";
+  int user_uid = 1000;
+  std::string user_shell;
+  std::string user_home;
+
   std::string storage_summary = "Unavailable";
-  std::string os_pretty_name = "Amelia Linux";
+  std::vector<StorageVolumeInfo> storage_volumes;
+  std::vector<StartupAppInfo> startup_apps;
+  std::vector<DefaultAppSlotInfo> default_apps;
+
+  std::string os_pretty_name = "Linux";
+  std::string os_name = "Linux";
+  std::string os_id = "linux";
+  std::string os_version_id;
+  std::string os_type = "64-bit";
+  std::string distro_logo_path;
+  SkBitmap distro_logo_bitmap;
+  std::string hardware_model = "Unknown";
+  std::string disk_capacity = "Unknown";
   std::string kernel_version = "Linux";
   std::string architecture = "x86_64";
+  std::string windowing_system = "Wayland (Exo)";
   std::string cpu_model = "Unknown";
   std::string memory_total = "Unknown";
   std::string gpu_model = "Unknown";
-  std::string hostname = "amelia";
+  std::string hostname = "localhost";
   bool daemon_connected = false;
 
   SystemSnapshot();
@@ -105,7 +185,29 @@ class AmeliaSettingsClient {
   bool SetMicMuted(bool muted) const;
   bool SetPowerProfile(const std::string& profile) const;
   bool AdjustAudioVolume(const std::string& delta) const;
+  bool SetAudioVolumePercent(int percent) const;
   bool ToggleAudioMute() const;
+  bool SetDefaultAudioSink(const std::string& id) const;
+  bool SetDefaultAudioSource(const std::string& id) const;
+
+  bool SetHostname(const std::string& hostname) const;
+  bool SetFirewallEnabled(bool enabled, const std::string& engine) const;
+  bool SetLocationEnabled(bool enabled) const;
+  bool SetRememberRecentFiles(bool enabled) const;
+  bool SetRemoveOldTrash(bool enabled) const;
+  bool SetRemoveOldTemp(bool enabled) const;
+  bool SetOldFilesAgeDays(int days) const;
+  bool EmptyTrash() const;
+  bool ClearThumbnailCache() const;
+
+  bool SetNtpEnabled(bool enabled) const;
+  bool SetTimezone(const std::string& timezone) const;
+  bool SetLocale(const std::string& locale) const;
+  bool SetKeyboardLayout(const std::string& layout) const;
+  bool SetStartupAppEnabled(const std::string& filename, bool enabled) const;
+  bool SetDefaultAppForMime(const std::string& mime_type,
+                            const std::string& desktop_id) const;
+
   bool SetDaemonSetting(const std::string& key, base::Value value) const;
 };
 

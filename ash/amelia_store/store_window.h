@@ -49,24 +49,24 @@ class AmeliaStoreView : public views::WidgetDelegate,
 
   void OpenAppById(const std::string& app_id);
 
-  // views::WidgetDelegate:
   views::Widget* GetWidget() override;
   const views::Widget* GetWidget() const override;
   views::View* GetContentsView() override;
   void WindowClosing() override;
 
-  // views::View:
   gfx::Size CalculatePreferredSize(
       const views::SizeBounds& available_size) const override;
+  gfx::Size GetMinimumSize() const override;
+  void OnBoundsChanged(const gfx::Rect& previous_bounds) override;
 
-  // views::TextfieldController:
   void ContentsChanged(views::Textfield* sender,
                        const std::u16string& new_contents) override;
 
  private:
-  enum class NavSection { kApps, kGames, kUpdates, kInstalled };
+  enum class NavSection { kExplore, kInstalled, kUpdates };
 
   void BuildLayout();
+  void RebuildRailLabels();
   void RebuildSourceSlider();
   void ReloadCatalog(bool force_refresh);
   void OnCatalogLoaded(StoreCatalogResult result);
@@ -75,6 +75,7 @@ class AmeliaStoreView : public views::WidgetDelegate,
   void SelectSubTab(const std::string& sub_tab);
   void SelectSource(const std::string& source_id);
 
+  size_t ComputeGridColumns() const;
   std::vector<const StoreAppEntry*> FilterApps() const;
   void RenderFeed();
   void ShowDetail(const StoreAppEntry& app);
@@ -83,7 +84,7 @@ class AmeliaStoreView : public views::WidgetDelegate,
   void FetchAndBindImage(const std::string& url,
                          views::View* target,
                          const gfx::Size& size);
-  void RunAppOperation(bool is_install,
+  void RunAppOperation(const std::string& op,
                        const std::string& app_id,
                        views::View* action_btn,
                        views::ProgressBar* prog,
@@ -91,6 +92,8 @@ class AmeliaStoreView : public views::WidgetDelegate,
 
   std::unique_ptr<views::View> MakeBannerCard(const StoreAppEntry& app);
   std::unique_ptr<views::View> MakeIconCard(const StoreAppEntry& app);
+  std::unique_ptr<views::View> MakeListAppRow(const StoreAppEntry& app,
+                                              bool updates_mode);
   std::unique_ptr<views::View> MakeAppIcon(const StoreAppEntry& app, int size);
 
   std::string initial_app_id_;
@@ -98,19 +101,24 @@ class AmeliaStoreView : public views::WidgetDelegate,
   std::vector<StoreProviderInfo> providers_;
   std::vector<StoreAppEntry> apps_;
 
-  NavSection nav_section_ = NavSection::kApps;
-  std::string sub_tab_ = "For you";
+  NavSection nav_section_ = NavSection::kExplore;
+  std::string sub_tab_ = "Featured";
   std::string source_filter_ = "all";
   std::string search_query_;
   std::string active_detail_app_id_;
+  std::string selected_detail_source_app_id_;
+  size_t visible_catalog_limit_ = 48;
+  size_t grid_columns_ = 4;
   std::unordered_map<std::string, gfx::ImageSkia> image_cache_;
   base::OneShotTimer search_debounce_timer_;
 
   raw_ptr<views::BoxLayoutView> rail_box_ = nullptr;
   std::vector<std::pair<NavSection, raw_ptr<ash::IconButton>>> rail_buttons_;
+  raw_ptr<views::Label> updates_rail_label_ = nullptr;
   raw_ptr<views::BoxLayoutView> header_box_ = nullptr;
   raw_ptr<ash::SystemTextfield> search_field_ = nullptr;
   raw_ptr<views::View> source_slider_host_ = nullptr;
+  raw_ptr<views::View> subtab_row_ = nullptr;
   raw_ptr<ash::TabSlider> subtab_slider_ = nullptr;
   raw_ptr<views::ScrollView> feed_scroll_ = nullptr;
   raw_ptr<views::BoxLayoutView> feed_box_ = nullptr;
@@ -121,6 +129,6 @@ class AmeliaStoreView : public views::WidgetDelegate,
   base::WeakPtrFactory<AmeliaStoreView> weak_factory_{this};
 };
 
-}  // namespace ash::amelia_store
+}
 
-#endif  // ASH_AMELIA_STORE_STORE_WINDOW_H_
+#endif

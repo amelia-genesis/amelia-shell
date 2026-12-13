@@ -9,6 +9,10 @@ assert(is_chromeos)
 
 source_set("amelia_store_views") {
   sources = [
+    "store_appstream_parser.cc",
+    "store_appstream_parser.h",
+    "store_appstream_provider.cc",
+    "store_appstream_provider.h",
     "store_client.cc",
     "store_client.h",
     "store_window.cc",
@@ -21,6 +25,7 @@ source_set("amelia_store_views") {
     "//ash/style",
     "//base",
     "//skia",
+    "//third_party/zlib/google:compression_utils",
     "//ui/base",
     "//ui/chromeos/styles:cros_tokens_color_mappings",
     "//ui/color",

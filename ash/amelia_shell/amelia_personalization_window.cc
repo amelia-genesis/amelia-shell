@@ -233,6 +233,22 @@ class AmeliaPersonalizationPanel final
     ash::TypographyProvider::RemoveObserver(this);
   }
 
+  void OnBoundsChanged(const gfx::Rect& previous_bounds) override {
+    views::View::OnBoundsChanged(previous_bounds);
+    const size_t new_wp_cols = ComputeWallpaperColumns();
+    const size_t new_pap_cols = ComputePapirusColumns();
+    if (new_wp_cols != wallpaper_columns_ && !loaded_wallpapers_.empty()) {
+      wallpaper_columns_ = new_wp_cols;
+      RenderWallpaperGrid();
+    }
+    if (new_pap_cols != papirus_columns_ && !loaded_papirus_icons_.empty()) {
+      papirus_columns_ = new_pap_cols;
+      RenderPapirusGrid();
+    }
+  }
+
+  gfx::Size GetMinimumSize() const override { return gfx::Size(320, 240); }
+
   void OnTypographyChanged() override { UpdateTypographyPreview(); }
 
   void ContentsChanged(views::Textfield* sender,
@@ -394,14 +410,21 @@ class AmeliaPersonalizationPanel final
         views::BoxLayout::Orientation::kVertical, gfx::Insets(16), 12));
     card->AddChildView(MakeCardTitle(u"Wallpaper"));
 
+    auto* btn_row =
+        card->AddChildView(std::make_unique<views::BoxLayoutView>());
+    btn_row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+    btn_row->SetBetweenChildSpacing(8);
+    btn_row->SetMainAxisAlignment(views::BoxLayout::MainAxisAlignment::kStart);
+    btn_row->AddChildView(std::make_unique<ash::PillButton>(
+        base::BindRepeating(&AmeliaPersonalizationPanel::OnChooseWallpaperFile,
+                            base::Unretained(this)),
+        u"Choose Image...", ash::PillButton::Type::kPrimaryWithoutIcon));
+
     auto* ctrl_row =
         card->AddChildView(std::make_unique<views::BoxLayoutView>());
     ctrl_row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
     ctrl_row->SetBetweenChildSpacing(8);
-    ctrl_row->AddChildView(std::make_unique<ash::PillButton>(
-        base::BindRepeating(&AmeliaPersonalizationPanel::OnChooseWallpaperFile,
-                            base::Unretained(this)),
-        u"Choose Image...", ash::PillButton::Type::kPrimaryWithoutIcon));
+    ctrl_row->SetMainAxisAlignment(views::BoxLayout::MainAxisAlignment::kStart);
 
     constexpr std::array<std::pair<const char*, const char16_t*>, 4> kLayouts =
         {{
@@ -796,6 +819,16 @@ class AmeliaPersonalizationPanel final
     SetStatus("Wallpaper layout set to: " + layout);
   }
 
+  size_t ComputeWallpaperColumns() const {
+    const int avail = width() > 0 ? width() - 32 : 660;
+    return std::max<size_t>(1, static_cast<size_t>((avail + 8) / (152 + 8)));
+  }
+
+  size_t ComputePapirusColumns() const {
+    const int avail = width() > 0 ? width() - 32 : 660;
+    return std::max<size_t>(1, static_cast<size_t>((avail + 8) / (196 + 8)));
+  }
+
   void RefreshWallpaperGallery() {
     if (!wallpaper_grid_) {
       return;
@@ -815,17 +848,27 @@ class AmeliaPersonalizationPanel final
     if (gen != wallpaper_generation_ || !wallpaper_grid_) {
       return;
     }
+    loaded_wallpapers_ = std::move(walls);
+    wallpaper_columns_ = ComputeWallpaperColumns();
+    RenderWallpaperGrid();
+  }
+
+  void RenderWallpaperGrid() {
+    if (!wallpaper_grid_) {
+      return;
+    }
     wallpaper_grid_->RemoveAllChildViews();
-    if (walls.empty()) {
+    if (loaded_wallpapers_.empty()) {
       wallpaper_grid_->AddChildView(MakeCardSubtitle(
           u"No wallpapers found in ~/Pictures or /usr/share/backgrounds."));
       wallpaper_grid_->InvalidateLayout();
       return;
     }
+    const size_t cols = std::max<size_t>(1, wallpaper_columns_);
     views::BoxLayoutView* row = nullptr;
-    for (size_t i = 0; i < walls.size(); ++i) {
-      const base::FilePath& wp = walls[i];
-      if (i % 4 == 0) {
+    for (size_t i = 0; i < loaded_wallpapers_.size(); ++i) {
+      const base::FilePath& wp = loaded_wallpapers_[i];
+      if (i % cols == 0) {
         row = wallpaper_grid_->AddChildView(
             std::make_unique<views::BoxLayoutView>());
         row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
@@ -916,25 +959,36 @@ class AmeliaPersonalizationPanel final
     if (gen != papirus_generation_ || !papirus_list_) {
       return;
     }
+    loaded_papirus_icons_ = std::move(icons);
+    papirus_columns_ = ComputePapirusColumns();
+    RenderPapirusGrid();
+  }
+
+  void RenderPapirusGrid() {
+    if (!papirus_list_) {
+      return;
+    }
     papirus_list_->RemoveAllChildViews();
-    if (icons.empty()) {
+    if (loaded_papirus_icons_.empty()) {
       papirus_list_->AddChildView(MakeCardSubtitle(
           u"No matching Papirus icons found in /usr/share/icons/Papirus."));
       papirus_list_->InvalidateLayout();
       return;
     }
+    const size_t cols = std::max<size_t>(1, papirus_columns_);
     views::BoxLayoutView* row = nullptr;
-    for (size_t i = 0; i < icons.size(); ++i) {
-      if (i % 3 == 0) {
+    for (size_t i = 0; i < loaded_papirus_icons_.size(); ++i) {
+      if (i % cols == 0) {
         row = papirus_list_->AddChildView(
             std::make_unique<views::BoxLayoutView>());
         row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
         row->SetBetweenChildSpacing(8);
       }
       auto* tile = row->AddChildView(std::make_unique<PapirusIconTileButton>(
-          base::UTF8ToUTF16(icons[i].name),
+          base::UTF8ToUTF16(loaded_papirus_icons_[i].name),
           base::BindRepeating(&AmeliaPersonalizationPanel::OnSelectPapirusLogo,
-                              base::Unretained(this), icons[i].name)));
+                              base::Unretained(this),
+                              loaded_papirus_icons_[i].name)));
       auto tracker = std::make_unique<views::ViewTracker>(tile);
       io_runner_->PostTaskAndReplyWithResult(
           FROM_HERE,
@@ -946,7 +1000,7 @@ class AmeliaPersonalizationPanel final
                 }
                 return gfx::ImageSkia::CreateFrom1xBitmap(bmp);
               },
-              icons[i].path),
+              loaded_papirus_icons_[i].path),
           base::BindOnce(
               [](std::unique_ptr<views::ViewTracker> vt, gfx::ImageSkia img) {
                 if (views::View* v = vt->view()) {
@@ -1101,6 +1155,10 @@ class AmeliaPersonalizationPanel final
   uint64_t icon_pack_generation_ = 0;
   std::string current_wallpaper_path_;
   std::string current_wallpaper_layout_ = "fill";
+  size_t wallpaper_columns_ = 3;
+  size_t papirus_columns_ = 2;
+  std::vector<base::FilePath> loaded_wallpapers_;
+  std::vector<PapirusIconEntry> loaded_papirus_icons_;
   std::vector<std::string> all_fonts_;
   std::vector<std::pair<std::string, raw_ptr<ash::PillButton>>> scheme_buttons_;
   std::vector<std::pair<std::string, raw_ptr<ash::PillButton>>> layout_buttons_;
@@ -1144,6 +1202,8 @@ class AmeliaPersonalizationWindowDelegate final : public views::WidgetDelegate,
     auto* scroll = AddChildView(std::make_unique<views::ScrollView>(
         views::ScrollView::ScrollWithLayers::kEnabled));
     scroll->SetBackgroundColor(std::nullopt);
+    scroll->SetHorizontalScrollBarMode(
+        views::ScrollView::ScrollBarMode::kDisabled);
     scroll->ClipHeightTo(0, 10000);
     auto* wrapper = scroll->SetContents(std::make_unique<views::BoxLayoutView>());
     wrapper->SetOrientation(views::BoxLayout::Orientation::kVertical);
@@ -1170,6 +1230,8 @@ class AmeliaPersonalizationWindowDelegate final : public views::WidgetDelegate,
       const views::SizeBounds& available_size) const override {
     return gfx::Size(860, 660);
   }
+
+  gfx::Size GetMinimumSize() const override { return gfx::Size(640, 480); }
 };
 
 BEGIN_METADATA(AmeliaPersonalizationWindowDelegate)
