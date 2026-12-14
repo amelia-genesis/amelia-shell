@@ -1066,7 +1066,10 @@ void Pointer::UpdateCursor() {
   aura::client::CursorClient* cursor_client = helper->GetCursorClient();
   DCHECK(cursor_client);
 
-  if (cursor_ == ui::mojom::CursorType::kCustom) {
+  if (cursor_ == ui::mojom::CursorType::kCustom &&
+      cursor_bitmap_.drawsNothing()) {
+    cursor_ = ui::mojom::CursorType::kPointer;
+  } else if (cursor_ == ui::mojom::CursorType::kCustom) {
     SkBitmap bitmap = cursor_bitmap_;
 
     // TODO(oshima|weidongg): Add cutsom cursor API to handle size/display

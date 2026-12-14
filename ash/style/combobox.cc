@@ -681,8 +681,8 @@ void Combobox::OnComboboxModelChanged(ui::ComboboxModel* model) {
 
   // If the selection is no longer valid (or the model is empty), restore the
   // default index.
-  if (selected_index_ >= model_->GetItemCount() ||
-      model_->GetItemCount() == 0 ||
+  if (model_->GetItemCount() == 0 || !selected_index_.has_value() ||
+      selected_index_.value() >= model_->GetItemCount() ||
       model_->IsItemSeparatorAt(selected_index_.value())) {
     SetSelectedIndex(model_->GetDefaultIndex());
   } else if (!menu_ && selected_index_.has_value()) {

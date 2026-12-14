@@ -7,6 +7,10 @@
 #include <vector>
 
 #include "ash/amelia_shell/amelia_personalization_store.h"
+#include "ash/constants/ash_pref_names.h"
+#include "ash/public/cpp/shelf_prefs.h"
+#include "ash/public/cpp/shelf_types.h"
+#include "ash/session/session_controller_impl.h"
 #include "ash/shell.h"
 #include "ash/style/pill_button.h"
 #include "ash/system/night_light/night_light_controller_impl.h"
@@ -15,6 +19,7 @@
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/thread_pool.h"
+#include "components/prefs/pref_service.h"
 #include "ui/display/display.h"
 #include "ui/display/screen.h"
 #include "ui/message_center/message_center.h"
@@ -22,13 +27,32 @@
 
 namespace ash::amelia {
 
-void BuildDeviceSettingsPanel(views::View* content_box,
-                              const SystemSnapshot& snapshot,
-                              SettingsHostDelegate* host) {
-  content_box->AddChildView(MakeSectionTitle(u"Device"));
-  base::WeakPtr<SettingsHostDelegate> weak_host = host->GetWeakDelegate();
+namespace {
 
-  auto* disp_card = AddSettingsCard(content_box, u"Display");
+PrefService* GetActivePrefs() {
+  if (!ash::Shell::HasInstance() || !ash::Shell::Get()->session_controller()) {
+    return nullptr;
+  }
+  return ash::Shell::Get()
+      ->session_controller()
+      ->GetLastActiveUserPrefService();
+}
+
+int64_t GetPrimaryDisplayId() {
+  if (auto* screen = display::Screen::Get()) {
+    return screen->GetPrimaryDisplay().id();
+  }
+  return 1;
+}
+
+}
+
+void BuildDisplaySettingsPanel(views::View* content_box,
+                               const SystemSnapshot& snapshot,
+                               SettingsHostDelegate* host) {
+  content_box->AddChildView(MakeSectionTitle(u"Display"));
+
+  auto* disp_card = AddSettingsCard(content_box, u"Monitors & Night Light");
   if (auto* screen = display::Screen::Get()) {
     const auto& displays = screen->GetAllDisplays();
     bool first_d = true;
@@ -37,7 +61,7 @@ void BuildDeviceSettingsPanel(views::View* content_box,
           d.label().empty() ? ("Display " + std::to_string(d.id())) : d.label();
       gfx::Size px = d.GetSizeInPixel();
       std::string val = base::StringPrintf(
-          "%dx%d • %.0f%%", px.width(), px.height(),
+          "%dx%d \xe2\x80\xa2 %.0f%%", px.width(), px.height(),
           d.device_scale_factor() * 100.0f);
       AddInfoRow(disp_card, base::UTF8ToUTF16(title), base::UTF8ToUTF16(val),
                  !first_d);
@@ -72,6 +96,89 @@ void BuildDeviceSettingsPanel(views::View* content_box,
         }
       }),
       true);
+
+  auto* shell_card = AddSettingsCard(content_box, u"Taskbar & Workspaces");
+  PrefService* prefs = GetActivePrefs();
+  const int64_t display_id = GetPrimaryDisplayId();
+  ShelfAlignment cur_align =
+      prefs ? ash::GetShelfAlignmentPref(prefs, display_id)
+            : ShelfAlignment::kBottom;
+  size_t align_idx = 0;
+  if (cur_align == ShelfAlignment::kLeft) {
+    align_idx = 1;
+  } else if (cur_align == ShelfAlignment::kRight) {
+    align_idx = 2;
+  }
+  AddComboboxRow(
+      shell_card, u"Taskbar position",
+      u"Choose which edge of the screen holds the app dock",
+      {u"Bottom", u"Left", u"Right"}, align_idx,
+      base::BindRepeating(
+          [](int64_t disp_id, size_t idx) {
+            PrefService* p = GetActivePrefs();
+            if (!p) {
+              return;
+            }
+            constexpr std::array<ShelfAlignment, 3> kAligns = {
+                ShelfAlignment::kBottom, ShelfAlignment::kLeft,
+                ShelfAlignment::kRight};
+            if (idx < kAligns.size()) {
+              ash::SetShelfAlignmentPref(p, disp_id, kAligns[idx]);
+            }
+          },
+          display_id),
+      false);
+
+  const bool auto_hide =
+      prefs ? (ash::GetShelfAutoHideBehaviorPref(prefs, display_id) ==
+               ShelfAutoHideBehavior::kAlways)
+            : false;
+  AddToggleRow(
+      shell_card, u"Auto-hide taskbar",
+      u"Automatically hide the dock when windows overlap it", auto_hide,
+      base::BindRepeating(
+          [](int64_t disp_id, bool on) {
+            if (PrefService* p = GetActivePrefs()) {
+              ash::SetShelfAutoHideBehaviorPref(
+                  p, disp_id,
+                  on ? ShelfAutoHideBehavior::kAlways
+                     : ShelfAutoHideBehavior::kNever);
+            }
+          },
+          display_id),
+      true);
+
+  const bool ws_visible = prefs ? ash::GetDeskButtonVisibility(prefs) : true;
+  AddToggleRow(
+      shell_card, u"Show Workspace button on taskbar",
+      u"Keep the Workspace switcher anchored beside the App Drawer",
+      ws_visible, base::BindRepeating([](bool on) {
+        if (PrefService* p = GetActivePrefs()) {
+          ash::SetShowDeskButtonInShelfPref(p, on);
+        }
+      }),
+      true);
+
+  const bool reduce_anim =
+      prefs
+          ? prefs->GetBoolean(ash::prefs::kAccessibilityReducedAnimationsEnabled)
+          : false;
+  AddToggleRow(
+      shell_card, u"Reduce window animations",
+      u"Minimize motion transitions when opening or switching windows",
+      reduce_anim, base::BindRepeating([](bool on) {
+        if (PrefService* p = GetActivePrefs()) {
+          p->SetBoolean(ash::prefs::kAccessibilityReducedAnimationsEnabled, on);
+        }
+      }),
+      true);
+}
+
+void BuildSoundPeripheralsPanel(views::View* content_box,
+                                const SystemSnapshot& snapshot,
+                                SettingsHostDelegate* host) {
+  content_box->AddChildView(MakeSectionTitle(u"Sound & Peripherals"));
+  base::WeakPtr<SettingsHostDelegate> weak_host = host->GetWeakDelegate();
 
   auto* audio_card = AddSettingsCard(content_box, u"Sound");
   if (!snapshot.audio_sinks.empty()) {
@@ -119,8 +226,9 @@ void BuildDeviceSettingsPanel(views::View* content_box,
 
   AddSliderRow(
       audio_card, u"Output volume",
-      base::UTF8ToUTF16(snapshot.audio_muted ? "Muted (" + snapshot.audio_volume + ")"
-                                             : "Current: " + snapshot.audio_volume),
+      base::UTF8ToUTF16(snapshot.audio_muted
+                            ? "Muted (" + snapshot.audio_volume + ")"
+                            : "Current: " + snapshot.audio_volume),
       static_cast<float>(std::clamp(snapshot.audio_volume_percent, 0, 100)) /
           100.0f,
       base::BindRepeating([](float v) {
@@ -236,7 +344,7 @@ void BuildDeviceSettingsPanel(views::View* content_box,
       }),
       true);
 
-  auto* kbd_card = AddSettingsCard(content_box, u"Keyboard");
+  auto* kbd_card = AddSettingsCard(content_box, u"Keyboard Hardware");
   AddToggleRow(
       kbd_card, u"Enable auto-repeat",
       u"Repeat characters when holding down a key",
@@ -245,15 +353,22 @@ void BuildDeviceSettingsPanel(views::View* content_box,
         SetAmeliaBoolSetting("ash.keyboard.auto_repeat", on);
       }),
       false);
+}
 
-  auto* power_card = AddSettingsCard(content_box, u"Power");
+void BuildPowerSettingsPanel(views::View* content_box,
+                             const SystemSnapshot& snapshot,
+                             SettingsHostDelegate* host) {
+  content_box->AddChildView(MakeSectionTitle(u"Power and Battery Status"));
+  base::WeakPtr<SettingsHostDelegate> weak_host = host->GetWeakDelegate();
+
+  auto* power_card = AddSettingsCard(content_box, u"Battery & Power");
   if (snapshot.battery.present) {
     std::string bat_str =
         std::to_string(snapshot.battery.capacity_percent) + "%";
     if (!snapshot.battery.status.empty()) {
       bat_str += " (" + snapshot.battery.status + ")";
     }
-    AddInfoRow(power_card, u"Battery", base::UTF8ToUTF16(bat_str), false);
+    AddInfoRow(power_card, u"Battery level", base::UTF8ToUTF16(bat_str), false);
     auto* bat_bar =
         power_card->AddChildView(std::make_unique<views::ProgressBar>());
     bat_bar->SetValue(
@@ -268,8 +383,9 @@ void BuildDeviceSettingsPanel(views::View* content_box,
     AddInfoRow(power_card, u"Active power profile",
                base::UTF8ToUTF16(snapshot.power_profile), true);
   } else {
+    AddInfoRow(power_card, u"Power source", u"AC adapter / Desktop", false);
     AddInfoRow(power_card, u"Active power profile",
-               base::UTF8ToUTF16(snapshot.power_profile), false);
+               base::UTF8ToUTF16(snapshot.power_profile), true);
   }
 
   auto* pwr_btns = AddActionRow(power_card);
@@ -310,7 +426,7 @@ void BuildDeviceSettingsPanel(views::View* content_box,
 void BuildAppsSettingsPanel(views::View* content_box,
                             const SystemSnapshot& snapshot,
                             SettingsHostDelegate* host) {
-  content_box->AddChildView(MakeSectionTitle(u"Apps"));
+  content_box->AddChildView(MakeSectionTitle(u"Apps and Permissions"));
   base::WeakPtr<SettingsHostDelegate> weak_host = host->GetWeakDelegate();
 
   auto* notif_card = AddSettingsCard(content_box, u"Notifications");
@@ -340,7 +456,7 @@ void BuildAppsSettingsPanel(views::View* content_box,
   auto* def_card = AddSettingsCard(content_box, u"Default Applications");
   if (snapshot.default_apps.empty()) {
     def_card->AddChildView(
-        MakeBodyText(u"Loading registered default applications…", true));
+        MakeBodyText(u"Loading registered default applications\xe2\x80\xa6", true));
   } else {
     bool first = true;
     for (const DefaultAppSlotInfo& slot : snapshot.default_apps) {

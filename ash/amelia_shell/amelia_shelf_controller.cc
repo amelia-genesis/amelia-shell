@@ -14,7 +14,6 @@
 #include "ash/public/cpp/shelf_item_delegate.h"
 #include "ash/public/cpp/shelf_types.h"
 #include "ash/public/cpp/window_properties.h"
-#include "ash/resources/vector_icons/vector_icons.h"
 #include "ash/shelf/shelf_context_menu_model.h"
 #include "ash/shell.h"
 #include "ash/wm/desks/desk.h"
@@ -25,14 +24,19 @@
 #include "base/auto_reset.h"
 #include "base/containers/span.h"
 #include "base/files/file_util.h"
+#include "base/i18n/case_conversion.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "cc/paint/paint_flags.h"
 #include "components/exo/shell_surface_util.h"
 #include "components/exo/window_properties.h"
+#include "third_party/skia/include/core/SkColor.h"
 #include "ui/aura/client/aura_constants.h"
 #include "ui/aura/client/window_types.h"
-#include "ui/gfx/paint_vector_icon.h"
+#include "ui/gfx/canvas.h"
+#include "ui/gfx/font.h"
+#include "ui/gfx/font_list.h"
 #include "ui/menus/simple_menu_model.h"
 #include "ui/views/widget/widget.h"
 #include "ui/wm/core/window_util.h"
@@ -58,12 +62,50 @@ bool IsTrackableAppWindow(aura::Window* window) {
 }
 
 std::string SanitizeWindowFallbackId(std::string_view value) {
-  std::string sanitized = base::ToLowerASCII(value);
+  std::string normalized = NormalizeWindowAppId(value);
+  std::string sanitized =
+      normalized.empty() ? base::ToLowerASCII(value) : std::move(normalized);
   std::replace(sanitized.begin(), sanitized.end(), '|', '-');
   if (sanitized.starts_with("window:")) {
     return sanitized;
   }
   return "window:" + sanitized;
+}
+
+gfx::ImageSkia CreateShelfMonogramIcon(const std::string& app_id,
+                                       const std::u16string& title) {
+  constexpr std::array<SkColor, 6> kColors = {
+      SkColorSetARGB(255, 59, 130, 246),  SkColorSetARGB(255, 16, 185, 129),
+      SkColorSetARGB(255, 245, 158, 11),  SkColorSetARGB(255, 139, 92, 246),
+      SkColorSetARGB(255, 236, 72, 153),  SkColorSetARGB(255, 20, 184, 166),
+  };
+  uint32_t hash = 2166136261u;
+  for (unsigned char c : app_id) {
+    hash = (hash ^ c) * 16777619u;
+  }
+  const SkColor bg = kColors[hash % kColors.size()];
+  std::u16string src = title.empty()
+                           ? base::UTF8ToUTF16(NormalizeWindowAppId(app_id))
+                           : title;
+  std::u16string initial = u"A";
+  for (char16_t ch : src) {
+    if (!base::IsAsciiWhitespace(ch)) {
+      initial = base::i18n::ToUpper(std::u16string(1, ch));
+      break;
+    }
+  }
+  gfx::Canvas canvas(gfx::Size(36, 36), 1.0f, false);
+  cc::PaintFlags flags;
+  flags.setAntiAlias(true);
+  flags.setColor(bg);
+  canvas.DrawRoundRect(gfx::Rect(2, 2, 32, 32), 9, flags);
+  canvas.DrawStringRectWithFlags(
+      initial,
+      gfx::FontList({"Roboto"}, gfx::Font::NORMAL, 16,
+                    gfx::Font::Weight::MEDIUM),
+      SK_ColorWHITE, gfx::Rect(0, 0, 36, 36),
+      gfx::Canvas::TEXT_ALIGN_CENTER | gfx::Canvas::NO_SUBPIXEL_RENDERING);
+  return gfx::ImageSkia::CreateFrom1xBitmap(canvas.GetBitmap());
 }
 
 class AmeliaShelfItemDelegate final : public ash::ShelfItemDelegate {
@@ -338,10 +380,13 @@ std::unique_ptr<ash::ShelfItem> AmeliaShelfController::CreateShelfItemForApp(
       }
     }
     item->image = app_list_client_->GetIconById(app_id.app_id);
+    if (item->image.isNull()) {
+      item->image =
+          app_list_client_->LoadFallbackIconForAppId(app_id.app_id);
+    }
   }
   if (item->image.isNull()) {
-    item->image = gfx::CreateVectorIcon(ash::kAmeliaLogoIcon, 36,
-                                        SkColorSetRGB(0x5c, 0x8d, 0xf6));
+    item->image = CreateShelfMonogramIcon(app_id.app_id, item->title);
   }
   return item;
 }
@@ -551,12 +596,60 @@ void AmeliaShelfController::SyncShelfStatusForApp(
   const int idx = shelf_model_->ItemIndexByAppID(app_id);
 
   base::AutoReset<bool> updating(&updating_model_, true);
+  auto resolve_title = [&](const std::string& id,
+                           const std::u16string& fallback) -> std::u16string {
+    if (app_list_client_) {
+      if (const DesktopAppEntry* entry = app_list_client_->FindEntryById(id)) {
+        if (!entry->name.empty()) {
+          return base::UTF8ToUTF16(entry->name);
+        }
+      }
+    }
+    if (!fallback.empty()) {
+      return fallback;
+    }
+    std::string norm = NormalizeWindowAppId(id);
+    return base::UTF8ToUTF16(norm.empty() ? id : norm);
+  };
+  auto resolve_image = [&](const std::string& id,
+                           const std::u16string& title) -> gfx::ImageSkia {
+    if (app_list_client_) {
+      gfx::ImageSkia img = app_list_client_->GetIconById(id);
+      if (!img.isNull()) {
+        return img;
+      }
+      img = app_list_client_->LoadFallbackIconForAppId(id);
+      if (!img.isNull()) {
+        return img;
+      }
+    }
+    return CreateShelfMonogramIcon(id, title);
+  };
+
   if (idx >= 0) {
     ash::ShelfItem item = shelf_model_->items()[idx];
     if (!running && item.type == ash::TYPE_APP) {
       shelf_model_->RemoveItemAt(idx);
     } else {
       item.status = running ? ash::STATUS_RUNNING : ash::STATUS_CLOSED;
+      if (running && item.type == ash::TYPE_APP) {
+        const std::u16string next_title = resolve_title(app_id, fallback_title);
+        if (!next_title.empty()) {
+          item.title = next_title;
+        }
+        gfx::ImageSkia real_icon;
+        if (app_list_client_) {
+          real_icon = app_list_client_->GetIconById(app_id);
+          if (real_icon.isNull()) {
+            real_icon = app_list_client_->LoadFallbackIconForAppId(app_id);
+          }
+        }
+        if (!real_icon.isNull()) {
+          item.image = real_icon;
+        } else if (item.image.isNull()) {
+          item.image = CreateShelfMonogramIcon(app_id, item.title);
+        }
+      }
       shelf_model_->Set(idx, item);
     }
   } else if (running) {
@@ -564,21 +657,8 @@ void AmeliaShelfController::SyncShelfStatusForApp(
     item.id = ash::ShelfID(app_id);
     item.type = ash::TYPE_APP;
     item.status = ash::STATUS_RUNNING;
-    if (app_list_client_) {
-      if (const DesktopAppEntry* entry =
-              app_list_client_->FindEntryById(app_id)) {
-        item.title = base::UTF8ToUTF16(entry->name);
-      }
-      item.image = app_list_client_->GetIconById(app_id);
-    }
-    if (item.title.empty()) {
-      item.title = fallback_title.empty() ? base::UTF8ToUTF16(app_id)
-                                          : fallback_title;
-    }
-    if (item.image.isNull()) {
-      item.image = gfx::CreateVectorIcon(ash::kAmeliaLogoIcon, 36,
-                                         SkColorSetRGB(0x5c, 0x8d, 0xf6));
-    }
+    item.title = resolve_title(app_id, fallback_title);
+    item.image = resolve_image(app_id, item.title);
     shelf_model_->Add(item, std::make_unique<AmeliaShelfItemDelegate>(
                                 item.id, app_list_client_, this));
   }

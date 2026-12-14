@@ -805,6 +805,8 @@ SystemSnapshot AmeliaSettingsClient::CollectSystemSnapshot(
   snap.os_name = host.os.name;
   snap.os_id = host.os.id;
   snap.os_version_id = host.os.version_id;
+  snap.os_home_url = host.os.home_url;
+  snap.os_home_domain = ExtractUrlHost(host.os.home_url);
   snap.os_type = host.os_type;
   snap.distro_logo_path = host.distro_logo_path;
   snap.distro_logo_bitmap = host.distro_logo_bitmap;

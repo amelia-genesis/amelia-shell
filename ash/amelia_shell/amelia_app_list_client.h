@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -32,6 +33,8 @@ class AppListControllerImpl;
 }
 
 namespace ash::amelia {
+
+std::string NormalizeWindowAppId(std::string_view raw_app_id);
 
 class AmeliaAppListClient final : public ash::AppListClient,
                                   public ash::AppListModelDelegate {
@@ -60,6 +63,7 @@ class AmeliaAppListClient final : public ash::AppListClient,
     return ordered_entries_;
   }
   gfx::ImageSkia GetIconById(const std::string& id) const;
+  gfx::ImageSkia LoadFallbackIconForAppId(const std::string& raw_app_id) const;
 
   // ash::AppListClient:
   void OnAppListControllerDestroyed() override;
@@ -142,6 +146,7 @@ class AmeliaAppListClient final : public ash::AppListClient,
   std::vector<DesktopAppEntry> ordered_entries_;
   std::unordered_map<std::string, DesktopAppEntry> entries_by_id_;
   std::unordered_map<std::string, gfx::ImageSkia> icons_by_id_;
+  std::vector<base::FilePath> icon_search_dirs_;
   std::unordered_set<std::string> promise_item_ids_;
   std::unordered_set<std::string> notified_installs_;
   std::vector<StoreIndexEntry> store_index_;

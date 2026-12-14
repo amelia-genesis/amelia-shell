@@ -42,6 +42,7 @@ int ParseWpctlVolumePercent(std::string_view output);
 bool IsValidHostname(std::string_view hostname);
 bool IsValidSafeToken(std::string_view token);
 std::string FormatBytesHuman(uint64_t bytes);
+std::string ExtractUrlHost(std::string_view url);
 
 }
 

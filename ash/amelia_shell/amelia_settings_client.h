@@ -137,6 +137,8 @@ struct SystemSnapshot {
   std::string os_name = "Linux";
   std::string os_id = "linux";
   std::string os_version_id;
+  std::string os_home_url;
+  std::string os_home_domain;
   std::string os_type = "64-bit";
   std::string distro_logo_path;
   SkBitmap distro_logo_bitmap;

@@ -4,32 +4,50 @@
 
 #include "ash/system/tray/sni_tray_host.h"
 
+#include <dbus/dbus.h>
+
 #include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <optional>
 #include <utility>
 #include <vector>
 
 #include "ash/shell.h"
 #include "ash/system/status_area_widget.h"
 #include "ash/system/tray/imaged_tray_icon.h"
-#include "base/functional/callback_helpers.h"
+#include "base/files/file_path.h"
+#include "base/files/file_util.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
+#include "base/i18n/case_conversion.h"
 #include "base/logging.h"
+#include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "cc/paint/paint_flags.h"
 #include "chromeos/ash/components/dbus/services/cros_dbus_service.h"
 #include "dbus/bus.h"
 #include "dbus/exported_object.h"
 #include "dbus/message.h"
 #include "dbus/object_proxy.h"
-#include "ui/display/display.h"
-#include "ui/display/screen.h"
-#include "ui/menus/simple_menu_model.h"
-#include "ui/views/view.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "ui/display/display.h"
+#include "ui/display/screen.h"
+#include "ui/gfx/canvas.h"
+#include "ui/gfx/codec/png_codec.h"
+#include "ui/gfx/font.h"
+#include "ui/gfx/font_list.h"
+#include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/size.h"
+#include "ui/gfx/image/image_skia_operations.h"
+#include "ui/menus/simple_menu_model.h"
+#include "ui/views/view.h"
 
 namespace ash {
 namespace {
 
+constexpr char kDBusPropertiesInterface[] = "org.freedesktop.DBus.Properties";
 constexpr char kSNIWatcherInterface[] = "org.kde.StatusNotifierWatcher";
 constexpr char kSNIWatcherServiceName[] = "org.kde.StatusNotifierWatcher";
 constexpr char kSNIWatcherObjectPath[] = "/StatusNotifierWatcher";
@@ -41,10 +59,148 @@ constexpr char kSNIHostObjectPath[] = "/StatusNotifierHost";
 constexpr char kDefaultSNIItemObjectPath[] = "/StatusNotifierItem";
 constexpr int64_t kCustomTrayIconViewIdOffset = 10000;
 constexpr int kSNICallTimeoutMs = 5000;
+constexpr int kTrayIconSizePx = 20;
 
-// ---------------------------------------------------------------------------
-// org.kde.StatusNotifierWatcher service.
-// ---------------------------------------------------------------------------
+std::string MakeItemRegistrationKey(const std::string& item_service_or_path,
+                                    const std::string& sender) {
+  if (!item_service_or_path.empty() && item_service_or_path[0] == '/') {
+    return sender + item_service_or_path;
+  }
+  return item_service_or_path + kDefaultSNIItemObjectPath;
+}
+
+std::string StripMenuMnemonic(const std::string& label) {
+  std::string out;
+  out.reserve(label.size());
+  for (size_t i = 0; i < label.size(); ++i) {
+    if (label[i] == '_') {
+      if (i + 1 < label.size() && label[i + 1] == '_') {
+        out.push_back('_');
+        ++i;
+      }
+      continue;
+    }
+    out.push_back(label[i]);
+  }
+  return out;
+}
+
+gfx::ImageSkia ResizeTrayIcon(const gfx::ImageSkia& src) {
+  if (src.isNull()) {
+    return src;
+  }
+  if (src.width() == kTrayIconSizePx && src.height() == kTrayIconSizePx) {
+    return src;
+  }
+  return gfx::ImageSkiaOperations::CreateResizedImage(
+      src, skia::ImageOperations::RESIZE_GOOD,
+      gfx::Size(kTrayIconSizePx, kTrayIconSizePx));
+}
+
+gfx::ImageSkia LoadSniThemeIconPng(const std::string& icon_name,
+                                   const std::string& icon_theme_path) {
+  if (icon_name.empty()) {
+    return gfx::ImageSkia();
+  }
+  auto try_load_png = [](const base::FilePath& path) -> gfx::ImageSkia {
+    if (!base::PathExists(path)) {
+      return gfx::ImageSkia();
+    }
+    std::optional<std::vector<uint8_t>> bytes = base::ReadFileToBytes(path);
+    if (!bytes || bytes->empty()) {
+      return gfx::ImageSkia();
+    }
+    SkBitmap bmp = gfx::PNGCodec::Decode(*bytes);
+    if (bmp.drawsNothing()) {
+      return gfx::ImageSkia();
+    }
+    return ResizeTrayIcon(gfx::ImageSkia::CreateFrom1xBitmap(bmp));
+  };
+
+  if (icon_name.find('/') != std::string::npos) {
+    gfx::ImageSkia img = try_load_png(base::FilePath(icon_name));
+    if (!img.isNull()) {
+      return img;
+    }
+  }
+
+  std::vector<std::string> names = {icon_name};
+  if (!base::EndsWith(icon_name, "-symbolic",
+                      base::CompareCase::INSENSITIVE_ASCII)) {
+    names.push_back(icon_name + "-symbolic");
+  }
+
+  std::vector<base::FilePath> search_roots;
+  if (!icon_theme_path.empty()) {
+    search_roots.emplace_back(icon_theme_path);
+  }
+  if (const char* home = std::getenv("HOME"); home && home[0] != '\0') {
+    base::FilePath home_dir(home);
+    search_roots.push_back(home_dir.Append(".local/share/icons"));
+    search_roots.push_back(home_dir.Append(".icons"));
+  }
+  search_roots.emplace_back("/usr/share/icons/Papirus");
+  search_roots.emplace_back("/usr/share/icons/Papirus-Dark");
+  search_roots.emplace_back("/usr/share/icons/hicolor");
+  search_roots.emplace_back("/usr/share/icons/Adwaita");
+
+  constexpr const char* kSizes[] = {"24x24", "32x32", "48x48", "22x22",
+                                    "16x16", "64x64", "128x128"};
+  constexpr const char* kCats[] = {"apps", "panel", "status", "categories"};
+
+  for (const base::FilePath& root : search_roots) {
+    if (!base::DirectoryExists(root)) {
+      continue;
+    }
+    for (const std::string& candidate : names) {
+      if (gfx::ImageSkia direct =
+              try_load_png(root.Append(candidate + ".png"));
+          !direct.isNull()) {
+        return direct;
+      }
+      for (const char* sz : kSizes) {
+        for (const char* cat : kCats) {
+          if (gfx::ImageSkia img = try_load_png(
+                  root.Append(sz).Append(cat).Append(candidate + ".png"));
+              !img.isNull()) {
+            return img;
+          }
+        }
+      }
+    }
+  }
+
+  for (const std::string& candidate : names) {
+    if (gfx::ImageSkia pix = try_load_png(
+            base::FilePath("/usr/share/pixmaps").Append(candidate + ".png"));
+        !pix.isNull()) {
+      return pix;
+    }
+  }
+  return gfx::ImageSkia();
+}
+
+gfx::ImageSkia CreateTrayBadgeIcon(const std::u16string& label_hint) {
+  std::u16string letter = u"A";
+  for (char16_t ch : label_hint) {
+    if (!base::IsAsciiWhitespace(ch)) {
+      letter = base::i18n::ToUpper(std::u16string(1, ch));
+      break;
+    }
+  }
+  gfx::Canvas canvas(gfx::Size(kTrayIconSizePx, kTrayIconSizePx), 2.0f, false);
+  cc::PaintFlags flags;
+  flags.setAntiAlias(true);
+  flags.setColor(SkColorSetARGB(255, 68, 71, 78));
+  canvas.DrawRoundRect(gfx::Rect(1, 1, 18, 18), 5, flags);
+  canvas.DrawStringRectWithFlags(
+      letter,
+      gfx::FontList({"Roboto"}, gfx::Font::NORMAL, 11,
+                    gfx::Font::Weight::BOLD),
+      SK_ColorWHITE, gfx::Rect(0, 0, kTrayIconSizePx, kTrayIconSizePx),
+      gfx::Canvas::TEXT_ALIGN_CENTER | gfx::Canvas::NO_SUBPIXEL_RENDERING);
+  return gfx::ImageSkia::CreateFromBitmap(canvas.GetBitmap(), 2.0f);
+}
 
 class SniStatusNotifierWatcher
     : public CrosDBusService::ServiceProviderInterface {
@@ -56,14 +212,37 @@ class SniStatusNotifierWatcher
     exported_object_ = exported_object;
     exported_object->ExportMethod(
         kSNIWatcherInterface, "RegisterStatusNotifierItem",
-        base::BindRepeating(&SniStatusNotifierWatcher::RegisterStatusNotifierItem,
-                            weak_ptr_factory_.GetWeakPtr()),
+        base::BindRepeating(
+            &SniStatusNotifierWatcher::RegisterStatusNotifierItem,
+            weak_ptr_factory_.GetWeakPtr()),
         base::BindOnce(&SniStatusNotifierWatcher::OnExported));
     exported_object->ExportMethod(
         kSNIWatcherInterface, "RegisterStatusNotifierHost",
-        base::BindRepeating(&SniStatusNotifierWatcher::RegisterStatusNotifierHost,
+        base::BindRepeating(
+            &SniStatusNotifierWatcher::RegisterStatusNotifierHost,
+            weak_ptr_factory_.GetWeakPtr()),
+        base::BindOnce(&SniStatusNotifierWatcher::OnExported));
+    exported_object->ExportMethod(
+        kDBusPropertiesInterface, "Get",
+        base::BindRepeating(&SniStatusNotifierWatcher::GetProperty,
                             weak_ptr_factory_.GetWeakPtr()),
         base::BindOnce(&SniStatusNotifierWatcher::OnExported));
+    exported_object->ExportMethod(
+        kDBusPropertiesInterface, "GetAll",
+        base::BindRepeating(&SniStatusNotifierWatcher::GetAllProperties,
+                            weak_ptr_factory_.GetWeakPtr()),
+        base::BindOnce(&SniStatusNotifierWatcher::OnExported));
+  }
+
+  void EmitItemUnregistered(const std::string& item_key) {
+    if (!exported_object_) {
+      return;
+    }
+    dbus::Signal signal(kSNIWatcherInterface,
+                        "StatusNotifierItemUnregistered");
+    dbus::MessageWriter writer(&signal);
+    writer.AppendString(item_key);
+    exported_object_->SendSignal(&signal);
   }
 
  private:
@@ -77,6 +256,9 @@ class SniStatusNotifierWatcher
   }
 
   void EmitItemRegistered(const std::string& item) {
+    if (!exported_object_) {
+      return;
+    }
     dbus::Signal signal(kSNIWatcherInterface, "StatusNotifierItemRegistered");
     dbus::MessageWriter writer(&signal);
     writer.AppendString(item);
@@ -91,12 +273,14 @@ class SniStatusNotifierWatcher
     if (reader.HasMoreData()) {
       reader.PopString(&service_or_path);
     }
-    if (std::find(registered_items_.begin(), registered_items_.end(),
-                  service_or_path) == registered_items_.end()) {
-      registered_items_.push_back(service_or_path);
-      EmitItemRegistered(service_or_path);
-      if (auto* host = host_.get()) {
-        host->OnItemRegistered(service_or_path, method_call->GetSender());
+    const std::string sender = method_call->GetSender();
+    const std::string reg_key =
+        MakeItemRegistrationKey(service_or_path, sender);
+    if (auto* host = host_.get()) {
+      const auto& items = host->registered_items();
+      if (std::find(items.begin(), items.end(), reg_key) == items.end()) {
+        host->OnItemRegistered(service_or_path, sender);
+        EmitItemRegistered(reg_key);
       }
     }
     std::move(response_sender).Run(dbus::Response::FromMethodCall(method_call));
@@ -110,16 +294,97 @@ class SniStatusNotifierWatcher
     if (reader.HasMoreData()) {
       reader.PopString(&service);
     }
-    host_registered_ = true;
     if (auto* host = host_.get()) {
       host->OnHostRegistered();
     }
     std::move(response_sender).Run(dbus::Response::FromMethodCall(method_call));
   }
 
+  void GetProperty(dbus::MethodCall* method_call,
+                   dbus::ExportedObject::ResponseSender response_sender) {
+    dbus::MessageReader reader(method_call);
+    std::string interface_name;
+    std::string prop_name;
+    if (!reader.PopString(&interface_name) || !reader.PopString(&prop_name) ||
+        (!interface_name.empty() && interface_name != kSNIWatcherInterface)) {
+      std::move(response_sender)
+          .Run(dbus::ErrorResponse::FromMethodCall(
+              method_call, DBUS_ERROR_INVALID_ARGS, "Unknown interface"));
+      return;
+    }
+    auto response = dbus::Response::FromMethodCall(method_call);
+    dbus::MessageWriter writer(response.get());
+    const std::vector<std::string> items =
+        host_ ? host_->registered_items() : std::vector<std::string>();
+    const bool host_reg = host_ ? host_->is_host_registered() : true;
+    if (prop_name == "RegisteredStatusNotifierItems") {
+      dbus::MessageWriter variant(nullptr);
+      writer.OpenVariant("as", &variant);
+      variant.AppendArrayOfStrings(items);
+      writer.CloseContainer(&variant);
+    } else if (prop_name == "IsStatusNotifierHostRegistered") {
+      writer.AppendVariantOfBool(host_reg);
+    } else if (prop_name == "ProtocolVersion") {
+      writer.AppendVariantOfInt32(0);
+    } else {
+      std::move(response_sender)
+          .Run(dbus::ErrorResponse::FromMethodCall(
+              method_call, DBUS_ERROR_INVALID_ARGS, "Unknown property"));
+      return;
+    }
+    std::move(response_sender).Run(std::move(response));
+  }
+
+  void GetAllProperties(dbus::MethodCall* method_call,
+                        dbus::ExportedObject::ResponseSender response_sender) {
+    dbus::MessageReader reader(method_call);
+    std::string interface_name;
+    if (!reader.PopString(&interface_name) ||
+        (!interface_name.empty() && interface_name != kSNIWatcherInterface)) {
+      std::move(response_sender)
+          .Run(dbus::ErrorResponse::FromMethodCall(
+              method_call, DBUS_ERROR_INVALID_ARGS, "Unknown interface"));
+      return;
+    }
+    auto response = dbus::Response::FromMethodCall(method_call);
+    dbus::MessageWriter writer(response.get());
+    dbus::MessageWriter dict_writer(nullptr);
+    writer.OpenArray("{sv}", &dict_writer);
+
+    const std::vector<std::string> items =
+        host_ ? host_->registered_items() : std::vector<std::string>();
+    const bool host_reg = host_ ? host_->is_host_registered() : true;
+
+    {
+      dbus::MessageWriter entry(nullptr);
+      dict_writer.OpenDictEntry(&entry);
+      entry.AppendString("RegisteredStatusNotifierItems");
+      dbus::MessageWriter variant(nullptr);
+      entry.OpenVariant("as", &variant);
+      variant.AppendArrayOfStrings(items);
+      entry.CloseContainer(&variant);
+      dict_writer.CloseContainer(&entry);
+    }
+    {
+      dbus::MessageWriter entry(nullptr);
+      dict_writer.OpenDictEntry(&entry);
+      entry.AppendString("IsStatusNotifierHostRegistered");
+      entry.AppendVariantOfBool(host_reg);
+      dict_writer.CloseContainer(&entry);
+    }
+    {
+      dbus::MessageWriter entry(nullptr);
+      dict_writer.OpenDictEntry(&entry);
+      entry.AppendString("ProtocolVersion");
+      entry.AppendVariantOfInt32(0);
+      dict_writer.CloseContainer(&entry);
+    }
+
+    writer.CloseContainer(&dict_writer);
+    std::move(response_sender).Run(std::move(response));
+  }
+
   base::WeakPtr<SniTrayHost> host_;
-  std::vector<std::string> registered_items_;
-  bool host_registered_ = false;
   scoped_refptr<dbus::ExportedObject> exported_object_;
   base::WeakPtrFactory<SniStatusNotifierWatcher> weak_ptr_factory_{this};
 };
@@ -212,39 +477,105 @@ std::unique_ptr<SniTrayHost> SniTrayHost::Create() {
   return host;
 }
 
-SniTrayHost::SniTrayHost(scoped_refptr<dbus::Bus> bus) : bus_(std::move(bus)) {}
-
-SniTrayHost::~SniTrayHost() {
-  // Item clients and services go away before `bus_`, which is destroyed last.
-  items_.clear();
-  watcher_service_.reset();
-  host_service_.reset();
-}
-
-void SniTrayHost::OnItemRegistered(const std::string& item_service_or_path,
-                                   const std::string& sender) {
-  if (std::find(registered_items_.begin(), registered_items_.end(),
-                item_service_or_path) != registered_items_.end()) {
-    return;
+  SniTrayHost::SniTrayHost(scoped_refptr<dbus::Bus> bus)
+      : bus_(std::move(bus)), host_registered_(true) {
+    if (dbus::ObjectProxy* dbus_proxy = bus_->GetObjectProxy(
+            "org.freedesktop.DBus",
+            dbus::ObjectPath("/org/freedesktop/DBus"))) {
+      dbus_proxy->ConnectToSignal(
+          "org.freedesktop.DBus", "NameOwnerChanged",
+          base::BindRepeating(&SniTrayHost::OnNameOwnerChanged,
+                              weak_ptr_factory_.GetWeakPtr()),
+          base::BindOnce(&SniTrayHost::OnDBusSignalConnected,
+                         weak_ptr_factory_.GetWeakPtr()));
+    }
   }
-  registered_items_.push_back(item_service_or_path);
 
-  const int64_t tray_id = next_tray_id_++;
-  auto state = std::make_unique<ItemState>();
-  state->client = std::make_unique<StatusNotifierItemClient>(
-      bus_.get(), item_service_or_path, sender);
-  state->activate = base::BindRepeating(
-      [](base::WeakPtr<SniTrayHost> host, int64_t id) {
-        if (auto* tray_host = host.get()) {
-          tray_host->RequestItemActivation(id);
-        }
-      },
-      GetWeakPtr(), tray_id);
-  auto* client = state->client.get();
-  items_.emplace(tray_id, std::move(state));
-  client->FetchDetails(
-      base::BindOnce(&SniTrayHost::OnDetails, GetWeakPtr(), tray_id));
-}
+  SniTrayHost::~SniTrayHost() {
+    items_.clear();
+    watcher_service_.reset();
+    host_service_.reset();
+  }
+
+  void SniTrayHost::OnItemRegistered(const std::string& item_service_or_path,
+                                     const std::string& sender) {
+    const std::string reg_key =
+        MakeItemRegistrationKey(item_service_or_path, sender);
+    if (std::find(registered_items_.begin(), registered_items_.end(),
+                  reg_key) != registered_items_.end()) {
+      return;
+    }
+    registered_items_.push_back(reg_key);
+
+    const int64_t tray_id = next_tray_id_++;
+    auto state = std::make_unique<ItemState>();
+    state->registration_key = reg_key;
+    state->client = std::make_unique<StatusNotifierItemClient>(
+        bus_.get(), item_service_or_path, sender,
+        base::BindRepeating(&SniTrayHost::RefreshItem, GetWeakPtr(), tray_id));
+    state->activate = base::BindRepeating(
+        [](base::WeakPtr<SniTrayHost> host, int64_t id) {
+          if (auto* tray_host = host.get()) {
+            tray_host->RequestItemActivation(id);
+          }
+        },
+        GetWeakPtr(), tray_id);
+    auto* client = state->client.get();
+    items_.emplace(tray_id, std::move(state));
+    client->FetchDetails(
+        base::BindOnce(&SniTrayHost::OnDetails, GetWeakPtr(), tray_id));
+  }
+
+  void SniTrayHost::RefreshItem(int64_t tray_id) {
+    auto it = items_.find(tray_id);
+    if (it == items_.end() || !it->second->client) {
+      return;
+    }
+    it->second->client->FetchDetails(
+        base::BindOnce(&SniTrayHost::OnDetails, GetWeakPtr(), tray_id));
+  }
+
+  void SniTrayHost::OnNameOwnerChanged(dbus::Signal* signal) {
+    if (!signal) {
+      return;
+    }
+    dbus::MessageReader reader(signal);
+    std::string name;
+    std::string old_owner;
+    std::string new_owner;
+    if (!reader.PopString(&name) || !reader.PopString(&old_owner) ||
+        !reader.PopString(&new_owner)) {
+      return;
+    }
+    if (!new_owner.empty()) {
+      return;
+    }
+    std::vector<int64_t> gone_ids;
+    for (const auto& [tray_id, state] : items_) {
+      if (state->client && (state->client->destination() == name ||
+                            (!old_owner.empty() &&
+                             state->client->destination() == old_owner))) {
+        gone_ids.push_back(tray_id);
+      }
+    }
+    for (int64_t tray_id : gone_ids) {
+      auto it = items_.find(tray_id);
+      if (it == items_.end()) {
+        continue;
+      }
+      if (it->second->mounted && Shell::HasInstance()) {
+        TrayIconConfiguration config;
+        config.id = tray_id;
+        Shell::Get()->RemoveStatusTrayIcon(config, it->second->display_id);
+      }
+      std::erase(registered_items_, it->second->registration_key);
+      items_.erase(it);
+    }
+  }
+
+  void SniTrayHost::OnDBusSignalConnected(const std::string& interface_name,
+                                          const std::string& signal_name,
+                                          bool success) {}
 
 void SniTrayHost::OnHostRegistered() {
   host_registered_ = true;
@@ -271,6 +602,9 @@ void SniTrayHost::MountItem(
   if (it == items_.end()) {
     return;
   }
+  if (!Shell::HasInstance()) {
+    return;
+  }
   const int64_t display_id = it->second->display_id;
   auto* root_window = Shell::Get()->GetRootWindowForDisplayId(display_id);
   if (!root_window) {
@@ -285,11 +619,18 @@ void SniTrayHost::MountItem(
   configuration.id = tray_id;
   if (!details.image.isNull()) {
     configuration.image = details.image;
+  } else {
+    configuration.image = CreateTrayBadgeIcon(
+        details.summary.empty() ? details.icon_name : details.summary);
   }
   configuration.tool_tip =
       details.summary.empty() ? details.icon_name : details.summary;
-  Shell::Get()->AddStatusTrayIcon(configuration, display_id,
-                                  it->second->activate);
+  if (!it->second->mounted) {
+    it->second->mounted = Shell::Get()->AddStatusTrayIcon(
+        configuration, display_id, it->second->activate);
+  } else {
+    Shell::Get()->UpdateStatusTrayIcon(configuration, display_id);
+  }
 
   if (auto* icon = FindIcon(display_id, tray_id)) {
     icon->SetActivatedCallback(it->second->activate);
@@ -307,7 +648,12 @@ void SniTrayHost::OnLayout(int64_t tray_id, std::vector<SniMenuNode> nodes) {
     auto model =
         std::make_unique<ui::SimpleMenuModel>(it->second->menu_delegate.get());
     for (const auto& node : nodes) {
-      if (node.visible) {
+      if (!node.visible) {
+        continue;
+      }
+      if (node.is_separator) {
+        model->AddSeparator(ui::NORMAL_SEPARATOR);
+      } else if (!node.label.empty()) {
         model->AddItem(node.id, node.label);
       }
     }
@@ -359,130 +705,175 @@ void SniTrayHost::RequestItemEvent(int64_t tray_id,
 StatusNotifierItemClient::StatusNotifierItemClient(
     dbus::Bus* bus,
     const std::string& item_service_or_path,
-    const std::string& sender) {
+    const std::string& sender,
+    base::RepeatingClosure on_changed)
+    : bus_(bus), on_changed_(std::move(on_changed)) {
   if (!item_service_or_path.empty() && item_service_or_path[0] == '/') {
-    // Registered by object path: the sender is the item's bus name.
     destination_ = sender;
     object_path_ = dbus::ObjectPath(item_service_or_path);
   } else {
     destination_ = item_service_or_path;
     object_path_ = dbus::ObjectPath(kDefaultSNIItemObjectPath);
   }
-  if (!destination_.empty()) {
-    proxy_ = bus->GetObjectProxy(destination_, object_path_);
+  if (bus_ && !destination_.empty()) {
+    proxy_ = bus_->GetObjectProxy(destination_, object_path_);
+    menu_proxy_ = bus_->GetObjectProxy(destination_, menu_object_path_);
   }
 }
 
 void StatusNotifierItemClient::FetchDetails(
     base::OnceCallback<void(ItemDetails)> done) {
-  dbus::MethodCall method_call(kSNIItemInterface, "IconName");
+  if (!proxy_) {
+    std::move(done).Run(ItemDetails());
+    return;
+  }
+  if (!signals_connected_) {
+    signals_connected_ = true;
+    for (const char* sig : {"NewIcon", "NewToolTip", "NewStatus", "NewTitle"}) {
+      proxy_->ConnectToSignal(
+          kSNIItemInterface, sig,
+          base::BindRepeating(&StatusNotifierItemClient::OnSignalChanged,
+                              weak_ptr_factory_.GetWeakPtr()),
+          base::BindOnce(&StatusNotifierItemClient::OnSignalConnected,
+                         weak_ptr_factory_.GetWeakPtr()));
+    }
+  }
+  dbus::MethodCall method_call(kDBusPropertiesInterface, "GetAll");
+  dbus::MessageWriter writer(&method_call);
+  writer.AppendString(kSNIItemInterface);
   proxy_->CallMethod(
       &method_call, kSNICallTimeoutMs,
-      base::BindOnce(&StatusNotifierItemClient::OnIconNameResponse,
+      base::BindOnce(&StatusNotifierItemClient::OnGetAllPropertiesResponse,
                      weak_ptr_factory_.GetWeakPtr(), std::move(done)));
 }
 
-void StatusNotifierItemClient::OnIconNameResponse(
+void StatusNotifierItemClient::OnSignalChanged(dbus::Signal* signal) {
+  if (on_changed_) {
+    on_changed_.Run();
+  }
+}
+
+void StatusNotifierItemClient::OnSignalConnected(
+    const std::string& interface_name,
+    const std::string& signal_name,
+    bool success) {}
+
+void StatusNotifierItemClient::OnGetAllPropertiesResponse(
     base::OnceCallback<void(ItemDetails)> done,
     dbus::Response* response) {
   ItemDetails details;
-  if (response) {
-    details.item_path = object_path_.value();
-    std::string icon_name;
-    dbus::MessageReader reader(response);
-    reader.PopString(&icon_name);
-    details.icon_name = base::UTF8ToUTF16(icon_name);
-  }
-  CallIconPixmap(base::BindOnce(&StatusNotifierItemClient::OnIconPixmapRead,
-                                weak_ptr_factory_.GetWeakPtr(),
-                                std::move(done), std::move(details)));
-}
-
-void StatusNotifierItemClient::CallIconPixmap(
-    base::OnceCallback<void(gfx::ImageSkia)> done) {
-  dbus::MethodCall method_call(kSNIItemInterface, "IconPixmap");
-  proxy_->CallMethod(
-      &method_call, kSNICallTimeoutMs,
-      base::BindOnce(&StatusNotifierItemClient::OnIconPixmapResponse,
-                     weak_ptr_factory_.GetWeakPtr(), std::move(done)));
-}
-
-void StatusNotifierItemClient::OnIconPixmapRead(
-    base::OnceCallback<void(ItemDetails)> done,
-    ItemDetails details,
-    gfx::ImageSkia image) {
-  details.image = std::move(image);
-  CallTooltip(std::move(done), std::move(details));
-}
-
-void StatusNotifierItemClient::CallTooltip(
-    base::OnceCallback<void(ItemDetails)> done,
-    ItemDetails details) {
-  dbus::MethodCall method_call(kSNIItemInterface, "Tooltip");
-  proxy_->CallMethod(
-      &method_call, kSNICallTimeoutMs,
-      base::BindOnce(&StatusNotifierItemClient::OnTooltipResponse,
-                     weak_ptr_factory_.GetWeakPtr(), std::move(done),
-                     std::move(details)));
-}
-
-void StatusNotifierItemClient::OnTooltipResponse(
-    base::OnceCallback<void(ItemDetails)> done,
-    ItemDetails details,
-    dbus::Response* response) {
-  if (response) {
-    dbus::MessageReader reader(response);
-    std::string summary, body;
-    bool has_summary = reader.PopString(&summary);
-    if (has_summary) {
-      reader.PopString(&body);
-    } else {
-      dbus::MessageReader struct_reader(nullptr);
-      if (reader.PopStruct(&struct_reader)) {
-        struct_reader.PopString(&summary);
-        struct_reader.PopString(&body);
-      }
-    }
-    details.summary = base::UTF8ToUTF16(summary);
-    details.body = base::UTF8ToUTF16(body);
-  }
-  std::move(done).Run(std::move(details));
-}
-
-void StatusNotifierItemClient::OnIconPixmapResponse(
-    base::OnceCallback<void(gfx::ImageSkia)> done,
-    dbus::Response* response) {
-  int32_t best_width = 0, best_height = 0;
+  details.item_path = object_path_.value();
+  std::string icon_name_utf8;
+  std::string title_utf8;
+  int32_t best_width = 0;
+  int32_t best_height = 0;
   std::vector<uint8_t> best_data;
+
   if (response) {
     dbus::MessageReader reader(response);
-    dbus::MessageReader pixmaps_reader(nullptr);
-    if (reader.PopArray(&pixmaps_reader)) {
-      while (pixmaps_reader.HasMoreData()) {
-        dbus::MessageReader struct_reader(nullptr);
-        if (!pixmaps_reader.PopStruct(&struct_reader)) {
+    dbus::MessageReader props_reader(nullptr);
+    if (reader.PopArray(&props_reader)) {
+      while (props_reader.HasMoreData()) {
+        dbus::MessageReader entry_reader(nullptr);
+        if (!props_reader.PopDictEntry(&entry_reader)) {
           break;
         }
-        int32_t width = 0, height = 0;
-        base::span<const uint8_t> data;
-        if (!struct_reader.PopInt32(&width) ||
-            !struct_reader.PopInt32(&height) ||
-            !struct_reader.PopArrayOfBytes(&data)) {
-          continue;
+        std::string key;
+        if (!entry_reader.PopString(&key)) {
+          break;
         }
-        if (width > best_width) {
-          best_width = width;
-          best_height = height;
-          best_data.assign(data.begin(), data.end());
+        dbus::MessageReader val_reader(nullptr);
+        if (!entry_reader.PopVariant(&val_reader)) {
+          break;
+        }
+        if (key == "IconName") {
+          val_reader.PopString(&icon_name_utf8);
+        } else if (key == "IconThemePath") {
+          val_reader.PopString(&details.icon_theme_path);
+        } else if (key == "Status") {
+          val_reader.PopString(&details.status);
+        } else if (key == "Title") {
+          val_reader.PopString(&title_utf8);
+        } else if (key == "Menu") {
+          dbus::ObjectPath menu_path;
+          if (val_reader.PopObjectPath(&menu_path) && menu_path.IsValid()) {
+            menu_object_path_ = menu_path;
+            if (bus_) {
+              menu_proxy_ =
+                  bus_->GetObjectProxy(destination_, menu_object_path_);
+            }
+          }
+        } else if (key == "ToolTip") {
+          dbus::MessageReader tt_reader(nullptr);
+          if (val_reader.PopStruct(&tt_reader)) {
+            std::string tt_icon;
+            std::string tt_title;
+            std::string tt_body;
+            tt_reader.PopString(&tt_icon);
+            dbus::MessageReader tt_pix(nullptr);
+            tt_reader.PopArray(&tt_pix);
+            tt_reader.PopString(&tt_title);
+            tt_reader.PopString(&tt_body);
+            if (!tt_title.empty()) {
+              details.summary = base::UTF8ToUTF16(tt_title);
+            }
+            if (!tt_body.empty()) {
+              details.body = base::UTF8ToUTF16(tt_body);
+            }
+            if (icon_name_utf8.empty() && !tt_icon.empty()) {
+              icon_name_utf8 = tt_icon;
+            }
+          }
+        } else if (key == "IconPixmap") {
+          dbus::MessageReader pixmaps_reader(nullptr);
+          if (val_reader.PopArray(&pixmaps_reader)) {
+            while (pixmaps_reader.HasMoreData()) {
+              dbus::MessageReader struct_reader(nullptr);
+              if (!pixmaps_reader.PopStruct(&struct_reader)) {
+                break;
+              }
+              int32_t width = 0;
+              int32_t height = 0;
+              base::span<const uint8_t> data;
+              if (!struct_reader.PopInt32(&width) ||
+                  !struct_reader.PopInt32(&height) ||
+                  !struct_reader.PopArrayOfBytes(&data)) {
+                continue;
+              }
+              const bool better =
+                  best_width == 0 ||
+                  (best_width < kTrayIconSizePx && width > best_width) ||
+                  (width >= kTrayIconSizePx &&
+                   (best_width < kTrayIconSizePx || width < best_width));
+              if (width > 0 && height > 0 && better) {
+                best_width = width;
+                best_height = height;
+                best_data.assign(data.begin(), data.end());
+              }
+            }
+          }
         }
       }
     }
   }
-  gfx::ImageSkia image =
-      best_width > 0 ? ConvertArgbPixmap(best_width, best_height,
-                                         base::span<const uint8_t>(best_data))
-                     : gfx::ImageSkia();
-  std::move(done).Run(std::move(image));
+
+  details.icon_name = base::UTF8ToUTF16(icon_name_utf8);
+  if (details.summary.empty() && !title_utf8.empty()) {
+    details.summary = base::UTF8ToUTF16(title_utf8);
+  }
+  if (best_width > 0 && best_height > 0) {
+    details.image = ResizeTrayIcon(ConvertArgbPixmap(
+        best_width, best_height, base::span<const uint8_t>(best_data)));
+  }
+  if (details.image.isNull() && !icon_name_utf8.empty()) {
+    details.image =
+        LoadSniThemeIconPng(icon_name_utf8, details.icon_theme_path);
+  }
+  if (details.image.isNull()) {
+    details.image = CreateTrayBadgeIcon(
+        details.summary.empty() ? details.icon_name : details.summary);
+  }
+  std::move(done).Run(std::move(details));
 }
 
 gfx::ImageSkia StatusNotifierItemClient::ConvertArgbPixmap(
@@ -502,12 +893,19 @@ gfx::ImageSkia StatusNotifierItemClient::ConvertArgbPixmap(
   auto* words = static_cast<uint32_t*>(bitmap.getPixels());
   const int pixel_count = width * height;
   for (int i = 0; i < pixel_count; ++i) {
-    // Each pixel is a big-endian ARGB32 word: A in the high byte, then R, G,
-    // B.
     const uint8_t a = data[i * 4 + 0];
-    const uint8_t r = data[i * 4 + 1];
-    const uint8_t g = data[i * 4 + 2];
-    const uint8_t b = data[i * 4 + 3];
+    uint8_t r = data[i * 4 + 1];
+    uint8_t g = data[i * 4 + 2];
+    uint8_t b = data[i * 4 + 3];
+    if (a == 0) {
+      r = 0;
+      g = 0;
+      b = 0;
+    } else if (a < 255) {
+      r = static_cast<uint8_t>((static_cast<uint32_t>(r) * a + 127) / 255);
+      g = static_cast<uint8_t>((static_cast<uint32_t>(g) * a + 127) / 255);
+      b = static_cast<uint8_t>((static_cast<uint32_t>(b) * a + 127) / 255);
+    }
     words[i] = SkColorSetARGB(a, r, g, b);
   }
   return gfx::ImageSkia::CreateFrom1xBitmap(bitmap);
@@ -516,14 +914,17 @@ gfx::ImageSkia StatusNotifierItemClient::ConvertArgbPixmap(
 void StatusNotifierItemClient::FetchLayout(
     int32_t parent_id,
     base::OnceCallback<void(std::vector<SniMenuNode>)> done) {
+  dbus::ObjectProxy* target = menu_proxy_ ? menu_proxy_.get() : proxy_.get();
+  if (!target) {
+    std::move(done).Run({});
+    return;
+  }
   dbus::MethodCall method_call(kSNIMenuInterface, "GetLayout");
   dbus::MessageWriter writer(&method_call);
   writer.AppendInt32(parent_id);
-  writer.AppendInt32(-1);  // recursion_depth; -1 = unlimited.
-  dbus::MessageWriter properties_writer(nullptr);
-  writer.OpenArray("a{sv}", &properties_writer);
-  writer.CloseContainer(&properties_writer);
-  proxy_->CallMethod(
+  writer.AppendInt32(-1);
+  writer.AppendArrayOfStrings(std::vector<std::string>());
+  target->CallMethod(
       &method_call, kSNICallTimeoutMs,
       base::BindOnce(&StatusNotifierItemClient::OnLayoutResponse,
                      weak_ptr_factory_.GetWeakPtr(), std::move(done)));
@@ -539,6 +940,10 @@ void StatusNotifierItemClient::OnLayoutResponse(
     reader.PopUint32(&revision);
     dbus::MessageReader layout_reader(nullptr);
     if (reader.PopStruct(&layout_reader)) {
+      int32_t root_id = 0;
+      layout_reader.PopInt32(&root_id);
+      dbus::MessageReader root_props(nullptr);
+      layout_reader.PopArray(&root_props);
       dbus::MessageReader children_reader(nullptr);
       if (layout_reader.PopArray(&children_reader)) {
         OnMenuChildren(&children_reader, &nodes);
@@ -579,31 +984,40 @@ void StatusNotifierItemClient::OnMenuChildren(
         }
         if (key == "label") {
           std::string label;
-          if (value_reader.PopVariantOfString(&label)) {
-            node.label = base::UTF8ToUTF16(label);
+          if (value_reader.PopString(&label)) {
+            node.label = base::UTF8ToUTF16(StripMenuMnemonic(label));
           }
         } else if (key == "visible") {
-          if (!value_reader.PopVariantOfBool(&node.visible)) {
+          if (!value_reader.PopBool(&node.visible)) {
             node.visible = true;
+          }
+        } else if (key == "type") {
+          std::string type;
+          if (value_reader.PopString(&type) && type == "separator") {
+            node.is_separator = true;
           }
         }
       }
+    }
+    if (node.visible && (node.is_separator || !node.label.empty())) {
+      nodes->push_back(node);
     }
     dbus::MessageReader children(nullptr);
     if (node_reader.PopArray(&children)) {
       OnMenuChildren(&children, nodes);
     }
-    if (node.visible) {
-      nodes->push_back(std::move(node));
-    }
   }
 }
 
 void StatusNotifierItemClient::AboutToShow(int32_t node_id) {
+  dbus::ObjectProxy* target = menu_proxy_ ? menu_proxy_.get() : proxy_.get();
+  if (!target) {
+    return;
+  }
   dbus::MethodCall method_call(kSNIMenuInterface, "AboutToShow");
   dbus::MessageWriter writer(&method_call);
   writer.AppendInt32(node_id);
-  proxy_->CallMethod(
+  target->CallMethod(
       &method_call, kSNICallTimeoutMs,
       base::BindOnce(&StatusNotifierItemClient::OnVoidResponse,
                      weak_ptr_factory_.GetWeakPtr()));
@@ -612,13 +1026,17 @@ void StatusNotifierItemClient::AboutToShow(int32_t node_id) {
 void StatusNotifierItemClient::RequestEvent(const std::string& event_type,
                                              int32_t node_id,
                                              uint64_t timestamp) {
+  dbus::ObjectProxy* target = menu_proxy_ ? menu_proxy_.get() : proxy_.get();
+  if (!target) {
+    return;
+  }
   dbus::MethodCall method_call(kSNIMenuInterface, "Event");
   dbus::MessageWriter writer(&method_call);
   writer.AppendInt32(node_id);
   writer.AppendString(event_type);
   writer.AppendVariantOfString("");
   writer.AppendUint32(static_cast<uint32_t>(timestamp));
-  proxy_->CallMethod(
+  target->CallMethod(
       &method_call, kSNICallTimeoutMs,
       base::BindOnce(&StatusNotifierItemClient::OnVoidResponse,
                      weak_ptr_factory_.GetWeakPtr()));

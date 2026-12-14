@@ -308,7 +308,8 @@ void AmeliaAppListClient::Initialize(ash::AppListControllerImpl* controller,
 
 void AmeliaAppListClient::SyncDesktopEntries() {
   ordered_entries_ = LoadDesktopAppEntries();
-  const std::vector<base::FilePath> icon_dirs = GetXdgIconSearchDirs();
+  icon_search_dirs_ = GetXdgIconSearchDirs();
+  const std::vector<base::FilePath>& icon_dirs = icon_search_dirs_;
 
   std::unordered_set<std::string> new_ids;
   new_ids.reserve(ordered_entries_.size());
@@ -571,6 +572,38 @@ void AmeliaAppListClient::LaunchById(const std::string& id, bool force_new) {
   }
 }
 
+std::string NormalizeWindowAppId(std::string_view raw_app_id) {
+  std::string lower = base::ToLowerASCII(
+      base::TrimWhitespaceASCII(raw_app_id, base::TRIM_ALL));
+  if (lower.starts_with("window:")) {
+    lower.erase(0, 7);
+  }
+  constexpr std::string_view kGuestOsPrefix = "org.chromium.guest_os.";
+  constexpr std::string_view kTerminaPrefix = "org.chromium.termina.";
+  if (lower.starts_with(kGuestOsPrefix)) {
+    lower.erase(0, kGuestOsPrefix.size());
+    size_t vm_dot = lower.find('.');
+    if (vm_dot != std::string::npos) {
+      lower.erase(0, vm_dot + 1);
+    }
+  } else if (lower.starts_with(kTerminaPrefix)) {
+    lower.erase(0, kTerminaPrefix.size());
+  }
+  constexpr std::array<std::string_view, 6> kKindPrefixes = {
+      "wayland.", "wmclass.", "xprop.", "desktop_id.", "xid.", "cros.",
+  };
+  for (std::string_view kind : kKindPrefixes) {
+    if (lower.starts_with(kind)) {
+      lower.erase(0, kind.size());
+      break;
+    }
+  }
+  if (lower.ends_with(".desktop") && lower.size() > 8) {
+    lower.resize(lower.size() - 8);
+  }
+  return lower;
+}
+
 std::string AmeliaAppListClient::FindDesktopIdForWindow(
     const std::string& app_id,
     const std::string& title) const {
@@ -582,20 +615,31 @@ std::string AmeliaAppListClient::FindDesktopIdForWindow(
       return app_id + ".desktop";
     }
     const std::string lower_app = base::ToLowerASCII(app_id);
-    std::string stripped = lower_app;
-    if (base::EndsWith(stripped, ".desktop")) {
-      stripped.resize(stripped.size() - 8);
+    const std::string normalized = NormalizeWindowAppId(app_id);
+    std::string tail_stem = normalized;
+    if (size_t last_dot = normalized.rfind('.');
+        last_dot != std::string::npos && last_dot + 1 < normalized.size()) {
+      tail_stem = normalized.substr(last_dot + 1);
     }
+
+    auto matches_id_token = [&](const std::string& candidate) -> bool {
+      if (candidate.empty()) {
+        return false;
+      }
+      return candidate == lower_app || candidate == normalized ||
+             candidate == tail_stem;
+    };
+
     for (const DesktopAppEntry& e : ordered_entries_) {
       std::string lower_id = base::ToLowerASCII(e.desktop_id);
       std::string id_stem = base::EndsWith(lower_id, ".desktop")
                                 ? lower_id.substr(0, lower_id.size() - 8)
                                 : lower_id;
-      if (lower_id == lower_app || id_stem == stripped) {
+      if (lower_id == lower_app || matches_id_token(id_stem)) {
         return e.desktop_id;
       }
       if (!e.startup_wm_class.empty() &&
-          base::ToLowerASCII(e.startup_wm_class) == stripped) {
+          matches_id_token(base::ToLowerASCII(e.startup_wm_class))) {
         return e.desktop_id;
       }
     }
@@ -604,23 +648,29 @@ std::string AmeliaAppListClient::FindDesktopIdForWindow(
       if (!argv.empty()) {
         std::string bin =
             base::ToLowerASCII(base::FilePath(argv[0]).BaseName().value());
-        if (bin == stripped) {
+        if (matches_id_token(bin)) {
           return e.desktop_id;
         }
       }
-      if (base::ToLowerASCII(e.name) == stripped) {
+      if (matches_id_token(base::ToLowerASCII(e.name))) {
         return e.desktop_id;
       }
     }
-    if (stripped.size() >= 4) {
+    const std::string sub_needle =
+        tail_stem.size() >= 4 ? tail_stem : normalized;
+    if (sub_needle.size() >= 4 && !sub_needle.starts_with("0x")) {
       for (const DesktopAppEntry& e : ordered_entries_) {
         std::vector<std::string> argv = ParseExecCommand(e.exec, e.desktop_id);
         if (!argv.empty()) {
           std::string bin =
               base::ToLowerASCII(base::FilePath(argv[0]).BaseName().value());
-          if (bin.find(stripped) != std::string::npos) {
+          if (bin.find(sub_needle) != std::string::npos) {
             return e.desktop_id;
           }
+        }
+        std::string lower_id = base::ToLowerASCII(e.desktop_id);
+        if (lower_id.find(sub_needle) != std::string::npos) {
+          return e.desktop_id;
         }
       }
     }
@@ -628,13 +678,73 @@ std::string AmeliaAppListClient::FindDesktopIdForWindow(
   if (!title.empty()) {
     const std::string lower_title = base::ToLowerASCII(title);
     for (const DesktopAppEntry& e : ordered_entries_) {
-      if (!e.name.empty() &&
-          base::ToLowerASCII(e.name) == lower_title) {
+      if (!e.name.empty() && base::ToLowerASCII(e.name) == lower_title) {
         return e.desktop_id;
       }
     }
+    std::string best_id;
+    size_t best_len = 0;
+    for (const DesktopAppEntry& e : ordered_entries_) {
+      const std::string name_lower = base::ToLowerASCII(e.name);
+      if (name_lower.size() < 3 || name_lower.size() <= best_len) {
+        continue;
+      }
+      const bool prefix_match =
+          lower_title.starts_with(name_lower + " ") ||
+          lower_title.starts_with(name_lower + "-") ||
+          lower_title.starts_with(name_lower + ":");
+      const bool suffix_match =
+          lower_title.ends_with(" - " + name_lower) ||
+          lower_title.ends_with(" \xe2\x80\x94 " + name_lower);
+      if (prefix_match || suffix_match) {
+        best_id = e.desktop_id;
+        best_len = name_lower.size();
+      }
+    }
+    if (!best_id.empty()) {
+      return best_id;
+    }
   }
   return {};
+}
+
+gfx::ImageSkia AmeliaAppListClient::LoadFallbackIconForAppId(
+    const std::string& raw_app_id) const {
+  if (raw_app_id.empty()) {
+    return gfx::ImageSkia();
+  }
+  const std::vector<base::FilePath> dirs =
+      icon_search_dirs_.empty() ? GetXdgIconSearchDirs() : icon_search_dirs_;
+  const std::string normalized = NormalizeWindowAppId(raw_app_id);
+  std::vector<std::string> candidates;
+  if (!normalized.empty()) {
+    candidates.push_back(normalized);
+    if (size_t dot = normalized.rfind('.');
+        dot != std::string::npos && dot + 1 < normalized.size()) {
+      candidates.push_back(normalized.substr(dot + 1));
+    }
+  }
+  for (const std::string& name : candidates) {
+    base::FilePath path = ResolveDesktopIconPath(name, dirs);
+    if (path.empty()) {
+      continue;
+    }
+    SkBitmap gdk_bmp = DecodeImageViaGdkPixbuf(path, 64, 0);
+    if (!gdk_bmp.drawsNothing()) {
+      return gfx::ImageSkia::CreateFrom1xBitmap(gdk_bmp);
+    }
+    if (base::EndsWith(path.value(), ".png",
+                       base::CompareCase::INSENSITIVE_ASCII)) {
+      if (std::optional<std::vector<uint8_t>> bytes =
+              base::ReadFileToBytes(path)) {
+        SkBitmap bmp = gfx::PNGCodec::Decode(*bytes);
+        if (!bmp.drawsNothing()) {
+          return gfx::ImageSkia::CreateFrom1xBitmap(bmp);
+        }
+      }
+    }
+  }
+  return gfx::ImageSkia();
 }
 
 const DesktopAppEntry* AmeliaAppListClient::FindEntryById(

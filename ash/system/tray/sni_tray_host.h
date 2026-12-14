@@ -43,6 +43,7 @@ struct SniMenuNode {
   int32_t id = 0;
   std::u16string label;
   bool visible = true;
+  bool is_separator = false;
 };
 
 // Client proxy of a third-party "org.kde.StatusNotifierItem": reads
@@ -53,6 +54,8 @@ class StatusNotifierItemClient {
   // Details of a registered SNI item, read over D-Bus.
   struct ItemDetails {
     std::string item_path;
+    std::string status;
+    std::string icon_theme_path;
     std::u16string icon_name;
     std::u16string summary;
     std::u16string body;
@@ -61,7 +64,8 @@ class StatusNotifierItemClient {
 
   StatusNotifierItemClient(dbus::Bus* bus,
                            const std::string& item_service_or_path,
-                           const std::string& sender);
+                           const std::string& sender,
+                           base::RepeatingClosure on_changed = base::RepeatingClosure());
   ~StatusNotifierItemClient() = default;
 
   // Reads IconName/IconPixmap/Tooltip and runs |done| with the details.
@@ -88,19 +92,12 @@ class StatusNotifierItemClient {
   const std::string& destination() const { return destination_; }
 
  private:
-  void CallIconPixmap(base::OnceCallback<void(gfx::ImageSkia)> done);
-  void OnIconPixmapRead(base::OnceCallback<void(ItemDetails)> done,
-                        ItemDetails details,
-                        gfx::ImageSkia image);
-  void CallTooltip(base::OnceCallback<void(ItemDetails)> done,
-                   ItemDetails details);
-  void OnIconNameResponse(base::OnceCallback<void(ItemDetails)> done,
-                          dbus::Response* response);
-  void OnIconPixmapResponse(base::OnceCallback<void(gfx::ImageSkia)> done,
-                            dbus::Response* response);
-  void OnTooltipResponse(base::OnceCallback<void(ItemDetails)> done,
-                         ItemDetails details,
-                         dbus::Response* response);
+  void OnGetAllPropertiesResponse(base::OnceCallback<void(ItemDetails)> done,
+                                  dbus::Response* response);
+  void OnSignalChanged(dbus::Signal* signal);
+  void OnSignalConnected(const std::string& interface_name,
+                         const std::string& signal_name,
+                         bool success);
   void OnLayoutResponse(
       base::OnceCallback<void(std::vector<SniMenuNode>)> done,
       dbus::Response* response);
@@ -112,9 +109,14 @@ class StatusNotifierItemClient {
                                           int32_t height,
                                           base::span<const uint8_t> data);
 
+  raw_ptr<dbus::Bus> bus_ = nullptr;
   raw_ptr<dbus::ObjectProxy> proxy_ = nullptr;
+  raw_ptr<dbus::ObjectProxy> menu_proxy_ = nullptr;
   std::string destination_;
   dbus::ObjectPath object_path_;
+  dbus::ObjectPath menu_object_path_{"/MenuBar"};
+  base::RepeatingClosure on_changed_;
+  bool signals_connected_ = false;
   base::WeakPtrFactory<StatusNotifierItemClient> weak_ptr_factory_{this};
 };
 
@@ -150,7 +152,9 @@ class SniTrayHost {
   class SniRemoteMenuDelegate;
 
   struct ItemState {
+    std::string registration_key;
     int64_t display_id = -1;
+    bool mounted = false;
     std::unique_ptr<StatusNotifierItemClient> client;
     base::RepeatingClosure activate;
     std::unique_ptr<SniRemoteMenuDelegate> menu_delegate;
@@ -158,6 +162,11 @@ class SniTrayHost {
 
   explicit SniTrayHost(scoped_refptr<dbus::Bus> bus);
 
+  void RefreshItem(int64_t tray_id);
+  void OnNameOwnerChanged(dbus::Signal* signal);
+  void OnDBusSignalConnected(const std::string& interface_name,
+                             const std::string& signal_name,
+                             bool success);
   // Mounts the tray icon described by |details| and attaches the SNI context
   // menu / activate dispatch when the icon is found.
   void MountItem(int64_t tray_id,

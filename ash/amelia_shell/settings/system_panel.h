@@ -7,9 +7,13 @@
 
 namespace ash::amelia {
 
-void BuildSystemSettingsPanel(views::View* content_box,
-                              const SystemSnapshot& snapshot,
-                              SettingsHostDelegate* host);
+void BuildLanguagesKeyboardPanel(views::View* content_box,
+                                 const SystemSnapshot& snapshot,
+                                 SettingsHostDelegate* host);
+
+void BuildAccountSettingsPanel(views::View* content_box,
+                               const SystemSnapshot& snapshot,
+                               SettingsHostDelegate* host);
 
 }
 

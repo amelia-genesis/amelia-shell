@@ -7,9 +7,17 @@
 
 namespace ash::amelia {
 
-void BuildDeviceSettingsPanel(views::View* content_box,
-                              const SystemSnapshot& snapshot,
-                              SettingsHostDelegate* host);
+void BuildDisplaySettingsPanel(views::View* content_box,
+                               const SystemSnapshot& snapshot,
+                               SettingsHostDelegate* host);
+
+void BuildSoundPeripheralsPanel(views::View* content_box,
+                                const SystemSnapshot& snapshot,
+                                SettingsHostDelegate* host);
+
+void BuildPowerSettingsPanel(views::View* content_box,
+                             const SystemSnapshot& snapshot,
+                             SettingsHostDelegate* host);
 
 void BuildAppsSettingsPanel(views::View* content_box,
                             const SystemSnapshot& snapshot,

@@ -6,10 +6,9 @@
 #include <utility>
 #include <vector>
 
+#include "ash/amelia_shell/amelia_desktop_entry.h"
 #include "ash/amelia_shell/amelia_settings_parsers.h"
 #include "ash/constants/ash_pref_names.h"
-#include "ash/public/cpp/shelf_prefs.h"
-#include "ash/public/cpp/shelf_types.h"
 #include "ash/session/session_controller_impl.h"
 #include "ash/shell.h"
 #include "ash/style/combobox.h"
@@ -19,6 +18,7 @@
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/process/launch.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/thread_pool.h"
@@ -27,7 +27,6 @@
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/simple_combobox_model.h"
 #include "ui/chromeos/styles/cros_tokens_color_mappings.h"
-#include "ui/display/screen.h"
 #include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/views/background.h"
@@ -48,13 +47,6 @@ PrefService* GetActivePrefs() {
   return ash::Shell::Get()
       ->session_controller()
       ->GetLastActiveUserPrefService();
-}
-
-int64_t GetPrimaryDisplayId() {
-  if (auto* screen = display::Screen::Get()) {
-    return screen->GetPrimaryDisplay().id();
-  }
-  return 1;
 }
 
 class TimezoneSelectorRow final : public views::BoxLayoutView,
@@ -84,11 +76,17 @@ class TimezoneSelectorRow final : public views::BoxLayoutView,
     txt->AddChildView(MakeSingleLineText(base::UTF8ToUTF16(active_tz_), true));
     top_row->SetFlexForView(txt, 1);
 
-    auto model = std::make_unique<ui::SimpleComboboxModel>(
-        std::vector<ui::SimpleComboboxModel::Item>());
+    size_t initial_selected = 0;
+    std::vector<ui::SimpleComboboxModel::Item> initial_items =
+        BuildItemsForFilter("", &initial_selected);
+    auto model =
+        std::make_unique<ui::SimpleComboboxModel>(std::move(initial_items));
     model_ = model.get();
     combo_ = top_row->AddChildView(
         std::make_unique<ash::Combobox>(std::move(model)));
+    if (!visible_tzs_.empty() && initial_selected < visible_tzs_.size()) {
+      combo_->SetSelectedIndex(initial_selected);
+    }
     combo_->SetSelectionChangedCallback(base::BindRepeating(
         &TimezoneSelectorRow::OnComboboxSelected, base::Unretained(this)));
 
@@ -104,8 +102,6 @@ class TimezoneSelectorRow final : public views::BoxLayoutView,
         u"Filter timezones (e.g. Asia/Ho_Chi_Minh, Europe/Berlin, UTC)…");
     filter_field_->set_controller(this);
     filter_row->SetFlexForView(filter_field_, 1);
-
-    RebuildVisibleItems("");
   }
 
   void ContentsChanged(views::Textfield* sender,
@@ -116,7 +112,9 @@ class TimezoneSelectorRow final : public views::BoxLayoutView,
   }
 
  private:
-  void RebuildVisibleItems(const std::string& filter) {
+  std::vector<ui::SimpleComboboxModel::Item> BuildItemsForFilter(
+      const std::string& filter,
+      size_t* selected_out) {
     visible_tzs_.clear();
     if (!active_tz_.empty() &&
         (filter.empty() ||
@@ -186,8 +184,21 @@ class TimezoneSelectorRow final : public views::BoxLayoutView,
         selected = i;
       }
     }
+    if (selected_out) {
+      *selected_out = selected;
+    }
+    return items;
+  }
+
+  void RebuildVisibleItems(const std::string& filter) {
+    size_t selected = 0;
+    std::vector<ui::SimpleComboboxModel::Item> items =
+        BuildItemsForFilter(filter, &selected);
+    const size_t count = items.size();
     model_->UpdateItemList(std::move(items));
-    combo_->SetSelectedIndex(selected);
+    if (count > 0 && selected < count) {
+      combo_->SetSelectedIndex(selected);
+    }
   }
 
   void OnComboboxSelected() {
@@ -230,54 +241,11 @@ END_METADATA
 
 }
 
-void BuildSystemSettingsPanel(views::View* content_box,
-                              const SystemSnapshot& snapshot,
-                              SettingsHostDelegate* host) {
-  content_box->AddChildView(MakeSectionTitle(u"System Preferences"));
+void BuildLanguagesKeyboardPanel(views::View* content_box,
+                                 const SystemSnapshot& snapshot,
+                                 SettingsHostDelegate* host) {
+  content_box->AddChildView(MakeSectionTitle(u"Languages and Keyboard"));
   base::WeakPtr<SettingsHostDelegate> weak_host = host->GetWeakDelegate();
-
-  auto* dt_card = AddSettingsCard(content_box, u"Date & Time");
-  AddToggleRow(
-      dt_card, u"Automatic date & time",
-      u"Synchronize system clock automatically using network time (NTP)",
-      snapshot.ntp_enabled,
-      base::BindRepeating(
-          [](base::WeakPtr<SettingsHostDelegate> del, bool on) {
-            base::ThreadPool::PostTaskAndReply(
-                FROM_HERE, {base::MayBlock()},
-                base::BindOnce(
-                    [](bool val) {
-                      AmeliaSettingsClient c;
-                      c.SetNtpEnabled(val);
-                    },
-                    on),
-                base::BindOnce(
-                    [](base::WeakPtr<SettingsHostDelegate> d) {
-                      if (d) {
-                        d->RefreshSnapshot(false);
-                      }
-                    },
-                    del));
-          },
-          weak_host),
-      false);
-
-  dt_card->AddChildView(MakeDivider());
-  dt_card->AddChildView(std::make_unique<TimezoneSelectorRow>(
-      snapshot.timezone, snapshot.available_timezones, weak_host));
-
-  PrefService* prefs = GetActivePrefs();
-  const bool use_24h =
-      prefs ? prefs->GetBoolean(ash::prefs::kUse24HourClock) : false;
-  AddToggleRow(
-      dt_card, u"24-hour clock format",
-      u"Display time using 24-hour format instead of AM/PM", use_24h,
-      base::BindRepeating([](bool on) {
-        if (PrefService* p = GetActivePrefs()) {
-          p->SetBoolean(ash::prefs::kUse24HourClock, on);
-        }
-      }),
-      true);
 
   auto* reg_card = AddSettingsCard(content_box, u"Region & Language");
   std::vector<std::string> locale_opts;
@@ -392,7 +360,74 @@ void BuildSystemSettingsPanel(views::View* content_box,
           keymap_opts, weak_host),
       true);
 
-  auto* users_card = AddSettingsCard(content_box, u"Users");
+  auto* ime_card = AddSettingsCard(content_box, u"Input Method");
+  ime_card->AddChildView(MakeBodyText(
+      u"Fcitx5 and Kimpanel status indicators are integrated into the taskbar.",
+      true));
+  auto* ime_actions = AddActionRow(ime_card);
+  ime_actions->AddChildView(std::make_unique<ash::PillButton>(
+      base::BindRepeating([]() {
+        base::ThreadPool::PostTask(FROM_HERE, {base::MayBlock()},
+                                   base::BindOnce([]() {
+                                     base::LaunchOptions opts;
+                                     ApplySessionDisplayEnv(&opts);
+                                     base::LaunchProcess(
+                                         {"fcitx5-configtool"}, opts);
+                                   }));
+      }),
+      u"Configure Input Methods", ash::PillButton::Type::kSecondaryWithoutIcon));
+
+  auto* dt_card = AddSettingsCard(content_box, u"Date & Time");
+  AddToggleRow(
+      dt_card, u"Automatic date & time",
+      u"Synchronize system clock automatically using network time (NTP)",
+      snapshot.ntp_enabled,
+      base::BindRepeating(
+          [](base::WeakPtr<SettingsHostDelegate> del, bool on) {
+            base::ThreadPool::PostTaskAndReply(
+                FROM_HERE, {base::MayBlock()},
+                base::BindOnce(
+                    [](bool val) {
+                      AmeliaSettingsClient c;
+                      c.SetNtpEnabled(val);
+                    },
+                    on),
+                base::BindOnce(
+                    [](base::WeakPtr<SettingsHostDelegate> d) {
+                      if (d) {
+                        d->RefreshSnapshot(false);
+                      }
+                    },
+                    del));
+          },
+          weak_host),
+      false);
+
+  dt_card->AddChildView(MakeDivider());
+  dt_card->AddChildView(std::make_unique<TimezoneSelectorRow>(
+      snapshot.timezone, snapshot.available_timezones, weak_host));
+
+  PrefService* prefs = GetActivePrefs();
+  const bool use_24h =
+      prefs ? prefs->GetBoolean(ash::prefs::kUse24HourClock) : false;
+  AddToggleRow(
+      dt_card, u"24-hour clock format",
+      u"Display time using 24-hour format instead of AM/PM", use_24h,
+      base::BindRepeating([](bool on) {
+        if (PrefService* p = GetActivePrefs()) {
+          p->SetBoolean(ash::prefs::kUse24HourClock, on);
+        }
+      }),
+      true);
+}
+
+void BuildAccountSettingsPanel(views::View* content_box,
+                               const SystemSnapshot& snapshot,
+                               SettingsHostDelegate* host) {
+  content_box->AddChildView(MakeSectionTitle(u"Account Settings"));
+  base::WeakPtr<SettingsHostDelegate> weak_host = host->GetWeakDelegate();
+
+  auto* users_card = AddSettingsCard(content_box, u"Current User");
   auto* user_row =
       users_card->AddChildView(std::make_unique<views::BoxLayoutView>());
   user_row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
@@ -426,7 +461,7 @@ void BuildSystemSettingsPanel(views::View* content_box,
                             : snapshot.user_full_name),
       false));
   user_txt->AddChildView(MakeSingleLineText(
-      base::UTF8ToUTF16("@" + snapshot.user_username + " • " +
+      base::UTF8ToUTF16("@" + snapshot.user_username + " \xe2\x80\xa2 " +
                         snapshot.user_account_type),
       true));
   user_row->SetFlexForView(user_txt, 1);
@@ -474,81 +509,6 @@ void BuildSystemSettingsPanel(views::View* content_box,
       bar->SetValue(std::clamp(ratio, 0.0, 1.0));
     }
   }
-
-  auto* shell_card = AddSettingsCard(content_box, u"Multitasking & Shell");
-  const int64_t display_id = GetPrimaryDisplayId();
-  ShelfAlignment cur_align =
-      prefs ? ash::GetShelfAlignmentPref(prefs, display_id)
-            : ShelfAlignment::kBottom;
-  size_t align_idx = 0;
-  if (cur_align == ShelfAlignment::kLeft) {
-    align_idx = 1;
-  } else if (cur_align == ShelfAlignment::kRight) {
-    align_idx = 2;
-  }
-  AddComboboxRow(
-      shell_card, u"Shelf position",
-      u"Choose which edge of the screen holds the app dock",
-      {u"Bottom", u"Left", u"Right"}, align_idx,
-      base::BindRepeating(
-          [](int64_t disp_id, size_t idx) {
-            PrefService* p = GetActivePrefs();
-            if (!p) {
-              return;
-            }
-            constexpr std::array<ShelfAlignment, 3> kAligns = {
-                ShelfAlignment::kBottom, ShelfAlignment::kLeft,
-                ShelfAlignment::kRight};
-            if (idx < kAligns.size()) {
-              ash::SetShelfAlignmentPref(p, disp_id, kAligns[idx]);
-            }
-          },
-          display_id),
-      false);
-
-  const bool auto_hide =
-      prefs ? (ash::GetShelfAutoHideBehaviorPref(prefs, display_id) ==
-               ShelfAutoHideBehavior::kAlways)
-            : false;
-  AddToggleRow(
-      shell_card, u"Auto-hide shelf",
-      u"Automatically hide the dock when windows overlap it", auto_hide,
-      base::BindRepeating(
-          [](int64_t disp_id, bool on) {
-            if (PrefService* p = GetActivePrefs()) {
-              ash::SetShelfAutoHideBehaviorPref(
-                  p, disp_id,
-                  on ? ShelfAutoHideBehavior::kAlways
-                     : ShelfAutoHideBehavior::kNever);
-            }
-          },
-          display_id),
-      true);
-
-  const bool ws_visible = prefs ? ash::GetDeskButtonVisibility(prefs) : true;
-  AddToggleRow(
-      shell_card, u"Show Workspace button on shelf",
-      u"Keep the Workspace switcher anchored beside the App Drawer",
-      ws_visible, base::BindRepeating([](bool on) {
-        if (PrefService* p = GetActivePrefs()) {
-          ash::SetShowDeskButtonInShelfPref(p, on);
-        }
-      }),
-      true);
-
-  const bool reduce_anim =
-      prefs
-          ? prefs->GetBoolean(ash::prefs::kAccessibilityReducedAnimationsEnabled)
-          : false;
-  AddToggleRow(
-      shell_card, u"Reduce window animations",
-      u"Minimize motion transitions when opening or switching windows",
-      reduce_anim, base::BindRepeating([](bool on) {
-        if (PrefService* p = GetActivePrefs()) {
-          p->SetBoolean(ash::prefs::kAccessibilityReducedAnimationsEnabled, on);
-        }
-      }),
-      true);
 
   auto* startup_card = AddSettingsCard(content_box, u"Startup Applications");
   if (snapshot.startup_apps.empty()) {

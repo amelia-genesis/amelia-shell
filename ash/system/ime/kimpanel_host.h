@@ -82,6 +82,7 @@ class ASH_EXPORT KimpanelHost {
   void OnSignalReceived(std::unique_ptr<dbus::Signal> signal);
 
  private:
+  class KimpanelMenuDelegate;
   class KimpanelServiceProvider;
   class DBusFilterHelper;
 
@@ -116,6 +117,7 @@ class ASH_EXPORT KimpanelHost {
 
   std::vector<KimpanelProperty> properties_;
   bool tray_icon_registered_ = false;
+  std::unique_ptr<KimpanelMenuDelegate> menu_delegate_;
 
   base::WeakPtrFactory<KimpanelHost> weak_ptr_factory_{this};
 };

@@ -20,12 +20,14 @@
 #include "ash/resources/vector_icons/vector_icons.h"
 #include "ash/shell.h"
 #include "ash/style/pill_button.h"
+#include "ash/style/rounded_container.h"
 #include "ash/style/system_textfield.h"
 #include "ash/style/typography.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/strings/string_util.h"
+#include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/thread_pool.h"
 #include "ui/aura/window.h"
@@ -33,6 +35,8 @@
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/image_model.h"
 #include "ui/chromeos/styles/cros_tokens_color_mappings.h"
+#include "ui/display/display.h"
+#include "ui/display/screen.h"
 #include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/gfx/vector_icon_types.h"
@@ -45,8 +49,10 @@
 #include "ui/views/controls/textfield/textfield_controller.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/layout/box_layout_view.h"
+#include "ui/views/layout/fill_layout.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_delegate.h"
+#include "ui/wm/core/cursor_manager.h"
 
 namespace ash::amelia {
 namespace {
@@ -59,37 +65,43 @@ struct SectionMeta {
   const gfx::VectorIcon* icon;
 };
 
-const std::array<SectionMeta, 9>& GetSections() {
-  static const std::array<SectionMeta, 9> kSections = {{
-      {"network", u"Network", u"Wi-Fi, Ethernet, and saved connections",
+const std::array<SectionMeta, 12>& GetSections() {
+  static const std::array<SectionMeta, 12> kSections = {{
+      {"network", u"Network", u"Wi-Fi, Ethernet, and connections",
        "network wifi wireless ethernet vpn internet ip dns",
        &ash::kUnifiedMenuWifi100PercentIcon},
-      {"bluetooth", u"Bluetooth", u"Adapter power, scanning, and devices",
+      {"bluetooth", u"Bluetooth", u"Wireless devices and audio",
        "bluetooth bt wireless headphones audio pair",
        &ash::kSystemMenuBluetoothIcon},
-      {"device", u"Device", u"Display, sound, mouse & touchpad, keyboard, power",
-       "device display night light mouse touchpad keyboard sound audio volume power battery",
-       &ash::kSystemMenuKeyboardIcon},
-      {"personalization", u"Personalization",
-       u"Wallpaper, theme, typography, launcher logo, and icon packs",
-       "personalization wallpaper dark theme material you logo papirus icon font",
+      {"customization", u"Customization", u"Background, colors, theme",
+       "customization personalization wallpaper dark theme material you logo papirus icon font",
        &ash::kPaintBrushIcon},
-      {"apps", u"Apps", u"Notifications, default apps, and Amelia Store",
-       "apps notifications dnd do not disturb store install default browser",
+      {"display", u"Display", u"Monitors, Night Light, taskbar",
+       "display monitor screen resolution scale night light shelf taskbar workspaces animations",
+       &ash::kSystemMenuComputerIcon},
+      {"sound_peripherals", u"Sound & peripherals",
+       u"Audio, mouse, touchpad, keyboard",
+       "sound audio volume mic microphone speaker mouse touchpad keyboard",
+       &ash::kUnifiedMenuVolumeHighIcon},
+      {"power", u"Power and battery status", u"Battery level and power profile",
+       "power battery charging profile saver balanced performance",
+       &ash::kBatteryIcon},
+      {"security", u"Security", u"Lock screen, firewall, permissions",
+       "security privacy lock screen microphone location trash history firewall",
+       &ash::kSecurityIcon},
+      {"apps", u"Apps and permissions", u"Notifications, defaults, Store",
+       "apps permissions notifications dnd do not disturb store install default browser",
        &ash::kShelfAppsButtonIcon},
-      {"accessibility", u"Accessibility",
-       u"Large cursor, high contrast, and display aids",
+      {"languages", u"Languages and keyboard", u"Locale, keymap, date & time",
+       "languages keyboard locale ime fcitx5 date time timezone ntp",
+       &ash::kUnifiedMenuLocaleIcon},
+      {"account", u"Account settings", u"User profile, storage, startup",
+       "account users profile storage disk startup autostart",
+       &ash::kSystemMenuGuestIcon},
+      {"accessibility", u"Accessibility", u"Cursor size and high contrast",
        "accessibility a11y cursor contrast vision",
        &ash::kUnifiedMenuAccessibilityIcon},
-      {"privacy", u"Privacy and security",
-       u"Screen lock, permissions, file history, trash, and firewall",
-       "privacy security lock screen microphone location trash history firewall",
-       &ash::kSecurityIcon},
-      {"system", u"System preferences",
-       u"Date & time, language, users, storage, multitasking, startup",
-       "system date time timezone ntp language locale keymap users storage disk shelf startup",
-       &ash::kSystemMenuSettingsIcon},
-      {"about", u"About", u"Distro info, device name, hardware, and updates",
+      {"about", u"About systems", u"OS info, hardware, and updates",
        "about distro os version kernel cpu ram gpu hardware model updates hostname",
        &ash::kSystemMenuInfoIcon},
   }};
@@ -97,6 +109,21 @@ const std::array<SectionMeta, 9>& GetSections() {
 }
 
 std::string NormalizeSectionId(const std::string& id) {
+  if (id == "personalization") {
+    return "customization";
+  }
+  if (id == "device") {
+    return "display";
+  }
+  if (id == "sound") {
+    return "sound_peripherals";
+  }
+  if (id == "privacy") {
+    return "security";
+  }
+  if (id == "system") {
+    return "languages";
+  }
   for (const SectionMeta& meta : GetSections()) {
     if (id == meta.id) {
       return id;
@@ -105,45 +132,183 @@ std::string NormalizeSectionId(const std::string& id) {
   return "network";
 }
 
+std::u16string BuildLiveSubtitle(const SectionMeta& meta,
+                                 const SystemSnapshot& snap) {
+  const std::string_view id(meta.id);
+  if (id == "network") {
+    if (!snap.active_wifi.ssid.empty()) {
+      return base::UTF8ToUTF16(snap.active_wifi.ssid);
+    }
+    for (const EthernetDeviceInfo& eth : snap.ethernet_devices) {
+      if (eth.state.find("connected") != std::string::npos) {
+        return base::UTF8ToUTF16(
+            eth.connection.empty() ? "Ethernet (" + eth.device + ")"
+                                   : eth.connection);
+      }
+    }
+    if (snap.has_wifi_device) {
+      return snap.wifi_enabled ? u"Not connected" : u"Wi-Fi off";
+    }
+    return meta.subtitle;
+  }
+  if (id == "bluetooth") {
+    if (!snap.has_bluetooth_adapter) {
+      return u"Unavailable";
+    }
+    for (const BluetoothDeviceInfo& dev : snap.bluetooth_devices) {
+      if (dev.connected) {
+        return base::UTF8ToUTF16(dev.name);
+      }
+    }
+    return snap.bluetooth_enabled ? u"On" : u"Off";
+  }
+  if (id == "display") {
+    if (auto* screen = display::Screen::Get()) {
+      const display::Display d = screen->GetPrimaryDisplay();
+      const gfx::Size px = d.GetSizeInPixel();
+      return base::UTF8ToUTF16(base::StringPrintf(
+          "%dx%d, %.0f%%", px.width(), px.height(),
+          d.device_scale_factor() * 100.0f));
+    }
+    return meta.subtitle;
+  }
+  if (id == "sound_peripherals") {
+    if (snap.audio_muted) {
+      return u"Muted, Mouse & touchpad";
+    }
+    if (snap.audio_volume_percent >= 0) {
+      return base::UTF8ToUTF16("Volume " +
+                               std::to_string(snap.audio_volume_percent) +
+                               "%, Peripherals");
+    }
+    return meta.subtitle;
+  }
+  if (id == "power") {
+    if (snap.battery.present) {
+      std::string out = std::to_string(snap.battery.capacity_percent) + "%";
+      if (!snap.battery.status.empty()) {
+        out += ", " + snap.battery.status;
+      }
+      return base::UTF8ToUTF16(out);
+    }
+    return base::UTF8ToUTF16("AC power \xe2\x80\xa2 " + snap.power_profile);
+  }
+  if (id == "security") {
+    return snap.firewall_active ? u"Firewall active"
+                                : u"Lock screen, firewall";
+  }
+  if (id == "languages") {
+    std::string loc = snap.locale;
+    if (size_t dot = loc.find('.'); dot != std::string::npos) {
+      loc.resize(dot);
+    }
+    if (!loc.empty() && !snap.keyboard_layout.empty()) {
+      return base::UTF8ToUTF16(loc + ", " + snap.keyboard_layout);
+    }
+    return meta.subtitle;
+  }
+  if (id == "account") {
+    if (!snap.user_username.empty()) {
+      return base::UTF8ToUTF16(snap.user_username + " \xe2\x80\xa2 " +
+                               snap.user_account_type);
+    }
+    return meta.subtitle;
+  }
+  if (id == "accessibility") {
+    auto* ctrl = ash::Shell::HasInstance()
+                     ? ash::Shell::Get()->accessibility_controller()
+                     : nullptr;
+    if (ctrl && ctrl->large_cursor().enabled()) {
+      return u"Large cursor enabled";
+    }
+    if (ctrl && ctrl->high_contrast().enabled()) {
+      return u"High contrast enabled";
+    }
+    return meta.subtitle;
+  }
+  if (id == "about") {
+    const std::string distro =
+        snap.os_name.empty() ? "Linux" : snap.os_name;
+    return base::UTF8ToUTF16(distro + " and Amelia Shell");
+  }
+  return meta.subtitle;
+}
+
 class SidebarNavButton : public views::Button {
   METADATA_HEADER(SidebarNavButton, views::Button)
 
  public:
   SidebarNavButton(const gfx::VectorIcon& icon,
                    const std::u16string& title,
+                   const std::u16string& subtitle,
                    bool selected,
                    PressedCallback callback)
-      : views::Button(std::move(callback)) {
+      : views::Button(std::move(callback)),
+        icon_(icon),
+        selected_(selected) {
     auto* layout = SetLayoutManager(std::make_unique<views::BoxLayout>(
-        views::BoxLayout::Orientation::kHorizontal, gfx::Insets::VH(10, 14),
+        views::BoxLayout::Orientation::kHorizontal, gfx::Insets::VH(8, 12),
         12));
     layout->set_cross_axis_alignment(
         views::BoxLayout::CrossAxisAlignment::kCenter);
-    if (selected) {
-      SetBackground(views::CreateRoundedRectBackground(
-          cros_tokens::kCrosSysPrimaryContainer, 20));
-    } else {
-      SetBackground(views::CreateSolidBackground(cros_tokens::kCrosSysAppBase));
-    }
 
-    auto* icon_view = AddChildView(std::make_unique<views::ImageView>());
-    icon_view->SetImage(ui::ImageModel::FromVectorIcon(
-        icon,
-        selected ? cros_tokens::kCrosSysOnPrimaryContainer
-                 : cros_tokens::kCrosSysOnSurfaceVariant,
-        18));
+    icon_view_ = AddChildView(std::make_unique<views::ImageView>());
 
-    auto* lbl = AddChildView(std::make_unique<views::Label>(title));
-    lbl->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-    lbl->SetElideBehavior(gfx::ELIDE_TAIL);
+    auto* text_col = AddChildView(std::make_unique<views::BoxLayoutView>());
+    text_col->SetOrientation(views::BoxLayout::Orientation::kVertical);
+    text_col->SetBetweenChildSpacing(1);
+
+    title_label_ = text_col->AddChildView(std::make_unique<views::Label>(title));
+    title_label_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+    title_label_->SetElideBehavior(gfx::ELIDE_TAIL);
+
+    subtitle_label_ =
+        text_col->AddChildView(std::make_unique<views::Label>(subtitle));
+    subtitle_label_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+    subtitle_label_->SetElideBehavior(gfx::ELIDE_TAIL);
     ash::TypographyProvider::Get()->StyleLabel(
-        selected ? ash::TypographyToken::kCrosButton1
-                 : ash::TypographyToken::kCrosBody1,
-        *lbl);
-    lbl->SetEnabledColor(selected ? cros_tokens::kCrosSysOnPrimaryContainer
-                                  : cros_tokens::kCrosSysOnSurface);
-    layout->SetFlexForView(lbl, 1);
+        ash::TypographyToken::kCrosAnnotation1, *subtitle_label_);
+
+    layout->SetFlexForView(text_col, 1);
+    UpdateVisuals();
   }
+
+  void StateChanged(ButtonState old_state) override {
+    views::Button::StateChanged(old_state);
+    UpdateVisuals();
+  }
+
+ private:
+  void UpdateVisuals() {
+    if (selected_) {
+      SetBackground(views::CreateRoundedRectBackground(
+          cros_tokens::kCrosSysPrimary, 14));
+    } else if (GetState() == STATE_HOVERED || GetState() == STATE_PRESSED) {
+      SetBackground(views::CreateRoundedRectBackground(
+          cros_tokens::kCrosSysHoverOnSubtle, 14));
+    } else {
+      SetBackground(nullptr);
+    }
+    const ui::ColorId fg = selected_ ? cros_tokens::kCrosSysOnPrimary
+                                     : cros_tokens::kCrosSysOnSurface;
+    const ui::ColorId sub_fg = selected_
+                                   ? cros_tokens::kCrosSysOnPrimary
+                                   : cros_tokens::kCrosSysOnSurfaceVariant;
+    icon_view_->SetImage(ui::ImageModel::FromVectorIcon(*icon_, sub_fg, 18));
+    ash::TypographyProvider::Get()->StyleLabel(
+        selected_ ? ash::TypographyToken::kCrosButton2
+                  : ash::TypographyToken::kCrosBody2,
+        *title_label_);
+    title_label_->SetEnabledColor(fg);
+    subtitle_label_->SetEnabledColor(sub_fg);
+    SchedulePaint();
+  }
+
+  const raw_ref<const gfx::VectorIcon> icon_;
+  bool selected_ = false;
+  raw_ptr<views::ImageView> icon_view_ = nullptr;
+  raw_ptr<views::Label> title_label_ = nullptr;
+  raw_ptr<views::Label> subtitle_label_ = nullptr;
 };
 
 BEGIN_METADATA(SidebarNavButton)
@@ -176,29 +341,57 @@ class AmeliaSettingsWindowView final : public views::WidgetDelegate,
     SetCanMaximize(true);
     SetCanMinimize(true);
     SetHasWindowSizeControls(true);
-    SetBackground(views::CreateSolidBackground(cros_tokens::kCrosSysAppBase));
+    SetBackground(
+        views::CreateSolidBackground(cros_tokens::kCrosSysAppBaseShaded));
 
-    auto* root_layout = SetLayoutManager(std::make_unique<views::BoxLayout>(
-        views::BoxLayout::Orientation::kVertical, gfx::Insets::VH(12, 16), 12));
+    auto* split = AddChildView(std::make_unique<views::BoxLayoutView>());
+    split->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+    split->SetBetweenChildSpacing(14);
+    split->SetBorder(views::CreateEmptyBorder(gfx::Insets(14)));
+    SetLayoutManager(std::make_unique<views::FillLayout>());
 
-    auto* top_bar = AddChildView(std::make_unique<views::BoxLayoutView>());
-    top_bar->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
-    top_bar->SetBetweenChildSpacing(12);
-    top_bar->SetCrossAxisAlignment(
-        views::BoxLayout::CrossAxisAlignment::kCenter);
+    auto* left_col = split->AddChildView(std::make_unique<views::BoxLayoutView>());
+    left_col->SetOrientation(views::BoxLayout::Orientation::kVertical);
+    left_col->SetBetweenChildSpacing(10);
+    left_col->SetPreferredSize(gfx::Size(248, 600));
 
     auto* brand_row =
-        top_bar->AddChildView(std::make_unique<views::BoxLayoutView>());
+        left_col->AddChildView(std::make_unique<views::BoxLayoutView>());
     brand_row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
     brand_row->SetBetweenChildSpacing(10);
     brand_row->SetCrossAxisAlignment(
         views::BoxLayout::CrossAxisAlignment::kCenter);
-    brand_row->SetPreferredSize(gfx::Size(236, 36));
+    brand_row->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(4, 8)));
     auto* brand_icon =
         brand_row->AddChildView(std::make_unique<views::ImageView>());
     brand_icon->SetImage(ui::ImageModel::FromVectorIcon(
-        ash::kAmeliaLogoIcon, cros_tokens::kCrosSysPrimary, 22));
+        ash::kAmeliaLogoIcon, cros_tokens::kCrosSysPrimary, 20));
     brand_row->AddChildView(MakeCardHeading(u"Settings"));
+
+    auto* nav_scroll =
+        left_col->AddChildView(std::make_unique<views::ScrollView>(
+            views::ScrollView::ScrollWithLayers::kEnabled));
+    nav_scroll->SetHorizontalScrollBarMode(
+        views::ScrollView::ScrollBarMode::kDisabled);
+    nav_scroll->SetBackgroundColor(std::nullopt);
+    nav_scroll->ClipHeightTo(0, 10000);
+    left_col->SetFlexForView(nav_scroll, 1);
+    sidebar_box_ =
+        nav_scroll->SetContents(std::make_unique<views::BoxLayoutView>());
+    sidebar_box_->SetOrientation(views::BoxLayout::Orientation::kVertical);
+    sidebar_box_->SetBetweenChildSpacing(3);
+
+    auto* right_col =
+        split->AddChildView(std::make_unique<views::BoxLayoutView>());
+    right_col->SetOrientation(views::BoxLayout::Orientation::kVertical);
+    right_col->SetBetweenChildSpacing(12);
+    split->SetFlexForView(right_col, 1);
+
+    auto* top_bar = right_col->AddChildView(std::make_unique<views::BoxLayoutView>());
+    top_bar->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+    top_bar->SetBetweenChildSpacing(10);
+    top_bar->SetCrossAxisAlignment(
+        views::BoxLayout::CrossAxisAlignment::kCenter);
 
     search_field_ = top_bar->AddChildView(std::make_unique<ash::SystemTextfield>(
         ash::SystemTextfield::Type::kMedium));
@@ -214,31 +407,21 @@ class AmeliaSettingsWindowView final : public views::WidgetDelegate,
         u"Refresh", ash::PillButton::Type::kSecondaryWithIconLeading,
         &ash::kOverviewRefreshIcon));
 
-    auto* split = AddChildView(std::make_unique<views::BoxLayoutView>());
-    split->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
-    split->SetBetweenChildSpacing(20);
-    root_layout->SetFlexForView(split, 1);
+    auto* content_pane = right_col->AddChildView(
+        std::make_unique<ash::RoundedContainer>(
+            ash::RoundedContainer::Behavior::kAllRounded, 16));
+    content_pane->SetBackground(
+        views::CreateRoundedRectBackground(cros_tokens::kCrosSysAppBase, 16));
+    content_pane->SetLayoutManager(std::make_unique<views::FillLayout>());
+    right_col->SetFlexForView(content_pane, 1);
 
-    auto* nav_scroll = split->AddChildView(std::make_unique<views::ScrollView>(
-        views::ScrollView::ScrollWithLayers::kEnabled));
-    nav_scroll->SetPreferredSize(gfx::Size(236, 600));
-    nav_scroll->SetHorizontalScrollBarMode(
-        views::ScrollView::ScrollBarMode::kDisabled);
-    nav_scroll->SetBackgroundColor(std::nullopt);
-    nav_scroll->ClipHeightTo(0, 10000);
-    sidebar_box_ =
-        nav_scroll->SetContents(std::make_unique<views::BoxLayoutView>());
-    sidebar_box_->SetOrientation(views::BoxLayout::Orientation::kVertical);
-    sidebar_box_->SetBetweenChildSpacing(4);
-
-    auto* content_scroll = split->AddChildView(
+    auto* content_scroll = content_pane->AddChildView(
         std::make_unique<views::ScrollView>(
             views::ScrollView::ScrollWithLayers::kEnabled));
     content_scroll->SetHorizontalScrollBarMode(
         views::ScrollView::ScrollBarMode::kDisabled);
     content_scroll->SetBackgroundColor(std::nullopt);
     content_scroll->ClipHeightTo(0, 10000);
-    split->SetFlexForView(content_scroll, 1);
 
     auto* center_wrapper = content_scroll->SetContents(
         std::make_unique<views::BoxLayoutView>());
@@ -246,7 +429,7 @@ class AmeliaSettingsWindowView final : public views::WidgetDelegate,
     center_wrapper->SetCrossAxisAlignment(
         views::BoxLayout::CrossAxisAlignment::kStretch);
     center_wrapper->SetBorder(
-        views::CreateEmptyBorder(gfx::Insets::TLBR(4, 8, 24, 16)));
+        views::CreateEmptyBorder(gfx::Insets::TLBR(18, 22, 24, 22)));
 
     content_box_ = center_wrapper->AddChildView(
         std::make_unique<views::BoxLayoutView>());
@@ -277,17 +460,17 @@ class AmeliaSettingsWindowView final : public views::WidgetDelegate,
 
   void OnTypographyChanged() override {
     RebuildSidebar();
-    if (active_section_ != "personalization") {
+    if (active_section_ != "customization") {
       RebuildContent();
     }
   }
 
   gfx::Size CalculatePreferredSize(
       const views::SizeBounds& available_size) const override {
-    return gfx::Size(1060, 720);
+    return gfx::Size(1080, 740);
   }
 
-  gfx::Size GetMinimumSize() const override { return gfx::Size(760, 500); }
+  gfx::Size GetMinimumSize() const override { return gfx::Size(780, 520); }
 
   void RefreshSnapshot(bool rescan_wifi) override {
     RefreshSystemSnapshot(rescan_wifi);
@@ -297,9 +480,10 @@ class AmeliaSettingsWindowView final : public views::WidgetDelegate,
     if (section_id.empty()) {
       return;
     }
+    const std::string normalized = NormalizeSectionId(section_id);
     for (const SectionMeta& meta : GetSections()) {
-      if (section_id == meta.id) {
-        active_section_ = section_id;
+      if (normalized == meta.id) {
+        active_section_ = normalized;
         search_query_.clear();
         if (search_field_) {
           search_field_->SetText(u"");
@@ -347,7 +531,8 @@ class AmeliaSettingsWindowView final : public views::WidgetDelegate,
       return;
     }
     snapshot_ = std::move(snap);
-    if (search_query_.empty() && active_section_ != "personalization") {
+    RebuildSidebar();
+    if (search_query_.empty() && active_section_ != "customization") {
       RebuildContent();
     }
   }
@@ -363,7 +548,7 @@ class AmeliaSettingsWindowView final : public views::WidgetDelegate,
     for (const SectionMeta& meta : GetSections()) {
       const bool selected = (active_section_ == meta.id);
       sidebar_box_->AddChildView(std::make_unique<SidebarNavButton>(
-          *meta.icon, meta.title, selected,
+          *meta.icon, meta.title, BuildLiveSubtitle(meta, snapshot_), selected,
           base::BindRepeating(&AmeliaSettingsWindowView::SelectSection,
                               base::Unretained(this), std::string(meta.id))));
     }
@@ -371,33 +556,43 @@ class AmeliaSettingsWindowView final : public views::WidgetDelegate,
   }
 
   void RebuildContent() {
+    ::wm::CursorManager* cm =
+        ash::Shell::HasInstance() ? ash::Shell::Get()->cursor_manager()
+                                  : nullptr;
+    const bool was_cursor_visible = cm && cm->IsCursorVisible();
     content_box_->RemoveAllChildViews();
     if (!search_query_.empty()) {
       BuildSearchResults();
-      content_box_->InvalidateLayout();
-      return;
-    }
-    if (active_section_ == "network") {
+    } else if (active_section_ == "network") {
       BuildNetworkSection();
     } else if (active_section_ == "bluetooth") {
       BuildBluetoothSection();
-    } else if (active_section_ == "device") {
-      BuildDeviceSettingsPanel(content_box_, snapshot_, this);
-    } else if (active_section_ == "personalization") {
-      content_box_->AddChildView(MakeSectionTitle(u"Personalization"));
+    } else if (active_section_ == "customization") {
+      content_box_->AddChildView(MakeSectionTitle(u"Customization"));
       content_box_->AddChildView(CreateAmeliaPersonalizationPanel(callbacks_));
+    } else if (active_section_ == "display") {
+      BuildDisplaySettingsPanel(content_box_, snapshot_, this);
+    } else if (active_section_ == "sound_peripherals") {
+      BuildSoundPeripheralsPanel(content_box_, snapshot_, this);
+    } else if (active_section_ == "power") {
+      BuildPowerSettingsPanel(content_box_, snapshot_, this);
+    } else if (active_section_ == "security") {
+      BuildPrivacySettingsPanel(content_box_, snapshot_, this);
     } else if (active_section_ == "apps") {
       BuildAppsSettingsPanel(content_box_, snapshot_, this);
+    } else if (active_section_ == "languages") {
+      BuildLanguagesKeyboardPanel(content_box_, snapshot_, this);
+    } else if (active_section_ == "account") {
+      BuildAccountSettingsPanel(content_box_, snapshot_, this);
     } else if (active_section_ == "accessibility") {
       BuildAccessibilitySection();
-    } else if (active_section_ == "privacy") {
-      BuildPrivacySettingsPanel(content_box_, snapshot_, this);
-    } else if (active_section_ == "system") {
-      BuildSystemSettingsPanel(content_box_, snapshot_, this);
     } else {
       BuildAboutSettingsPanel(content_box_, snapshot_, this);
     }
     content_box_->InvalidateLayout();
+    if (was_cursor_visible && cm && !cm->IsCursorVisible()) {
+      cm->ShowCursor();
+    }
   }
 
   void BuildSearchResults() {

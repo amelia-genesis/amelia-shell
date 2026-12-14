@@ -6,28 +6,47 @@
 
 #include <dbus/dbus.h>
 
+#include <cctype>
+#include <cstdlib>
+#include <optional>
 #include <string_view>
 #include <utility>
 
 #include "ash/shell.h"
 #include "ash/system/status_area_widget.h"
-#include "base/functional/callback_helpers.h"
+#include "ash/system/tray/imaged_tray_icon.h"
+#include "base/files/file_path.h"
+#include "base/files/file_util.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/logging.h"
 #include "base/strings/string_split.h"
+#include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
+#include "cc/paint/paint_flags.h"
 #include "chromeos/ash/components/dbus/services/cros_dbus_service.h"
 #include "dbus/bus.h"
 #include "dbus/exported_object.h"
 #include "dbus/message.h"
 #include "dbus/object_path.h"
+#include "third_party/skia/include/core/SkBitmap.h"
+#include "third_party/skia/include/core/SkColor.h"
 #include "ui/base/ime/ash/ime_bridge.h"
 #include "ui/base/ime/ash/ime_candidate_window_handler_interface.h"
 #include "ui/base/ime/candidate_window.h"
 #include "ui/display/display.h"
 #include "ui/display/screen.h"
+#include "ui/gfx/canvas.h"
+#include "ui/gfx/codec/png_codec.h"
+#include "ui/gfx/font.h"
+#include "ui/gfx/font_list.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/size.h"
+#include "ui/gfx/image/image_skia.h"
+#include "ui/gfx/image/image_skia_operations.h"
+#include "ui/menus/simple_menu_model.h"
+#include "ui/views/view.h"
 
 namespace ash {
 namespace {
@@ -40,6 +59,174 @@ constexpr char kKimpanel2Interface[] = "org.kde.impanel2";
 constexpr char kKimpanelInputMethodInterface[] = "org.kde.kimpanel.inputmethod";
 
 constexpr int64_t kKimpanelTrayIconId = 20000;
+constexpr int64_t kCustomTrayIconViewIdOffset = 10000;
+constexpr int kKimpanelIconSizePx = 20;
+constexpr int kConfigureCommandId = 9000;
+
+std::string DeriveImeBadgeCode(const std::string& label,
+                               const std::string& icon,
+                               const std::string& tip) {
+  std::string trimmed = base::TrimWhitespaceASCII(label, base::TRIM_ALL);
+  if (!trimmed.empty() && trimmed.size() <= 3) {
+    bool all_ascii_alnum = true;
+    for (unsigned char c : trimmed) {
+      if (!std::isalnum(c)) {
+        all_ascii_alnum = false;
+        break;
+      }
+    }
+    if (all_ascii_alnum) {
+      std::string upper = base::ToUpperASCII(trimmed);
+      if (upper.size() > 2) {
+        upper.resize(2);
+      }
+      return upper;
+    }
+  }
+  const std::string combined =
+      base::ToLowerASCII(label + " " + icon + " " + tip);
+  if (combined.find("lotus") != std::string::npos ||
+      combined.find("unikey") != std::string::npos ||
+      combined.find("bamboo") != std::string::npos ||
+      combined.find("telex") != std::string::npos ||
+      combined.find("viet") != std::string::npos ||
+      combined.find("xkb:vn") != std::string::npos) {
+    return "VI";
+  }
+  if (combined.find("keyboard-us") != std::string::npos ||
+      combined.find("english") != std::string::npos ||
+      combined.find("en_us") != std::string::npos ||
+      combined.find("en-us") != std::string::npos ||
+      combined.find("xkb:us") != std::string::npos) {
+    return "EN";
+  }
+  if (combined.find("mozc") != std::string::npos ||
+      combined.find("anthy") != std::string::npos ||
+      combined.find("kkc") != std::string::npos ||
+      combined.find("japanese") != std::string::npos) {
+    return "JP";
+  }
+  if (combined.find("hangul") != std::string::npos ||
+      combined.find("korean") != std::string::npos) {
+    return "KR";
+  }
+  if (combined.find("pinyin") != std::string::npos ||
+      combined.find("rime") != std::string::npos ||
+      combined.find("chinese") != std::string::npos) {
+    return "ZH";
+  }
+  std::string letters;
+  const std::string& src = !trimmed.empty() ? trimmed : tip;
+  for (unsigned char c : src) {
+    if (std::isalnum(c)) {
+      letters.push_back(static_cast<char>(std::toupper(c)));
+      if (letters.size() == 2) {
+        break;
+      }
+    }
+  }
+  return letters.empty() ? "IM" : letters;
+}
+
+gfx::ImageSkia LoadKimpanelIconPng(const std::string& icon_name) {
+  if (icon_name.empty() || icon_name == "input-keyboard" ||
+      base::StartsWith(icon_name, "keyboard",
+                       base::CompareCase::INSENSITIVE_ASCII)) {
+    return gfx::ImageSkia();
+  }
+  auto try_load = [](const base::FilePath& path) -> gfx::ImageSkia {
+    if (!base::PathExists(path)) {
+      return gfx::ImageSkia();
+    }
+    std::optional<std::vector<uint8_t>> bytes = base::ReadFileToBytes(path);
+    if (!bytes || bytes->empty()) {
+      return gfx::ImageSkia();
+    }
+    SkBitmap bmp = gfx::PNGCodec::Decode(*bytes);
+    if (bmp.drawsNothing()) {
+      return gfx::ImageSkia();
+    }
+    return gfx::ImageSkiaOperations::CreateResizedImage(
+        gfx::ImageSkia::CreateFrom1xBitmap(bmp),
+        skia::ImageOperations::RESIZE_GOOD,
+        gfx::Size(kKimpanelIconSizePx, kKimpanelIconSizePx));
+  };
+  if (icon_name.find('/') != std::string::npos) {
+    gfx::ImageSkia direct = try_load(base::FilePath(icon_name));
+    if (!direct.isNull()) {
+      return direct;
+    }
+  }
+  std::vector<base::FilePath> roots;
+  if (const char* home = std::getenv("HOME"); home && home[0] != '\0') {
+    base::FilePath h(home);
+    roots.push_back(h.Append(".local/share/icons"));
+    roots.push_back(h.Append(".icons"));
+  }
+  roots.emplace_back("/usr/share/icons/Papirus");
+  roots.emplace_back("/usr/share/icons/hicolor");
+  roots.emplace_back("/usr/share/icons/Adwaita");
+  constexpr const char* kSizes[] = {"24x24", "32x32", "48x48", "22x22",
+                                    "16x16", "64x64"};
+  constexpr const char* kCats[] = {"apps", "status", "panel"};
+  for (const base::FilePath& root : roots) {
+    if (!base::DirectoryExists(root)) {
+      continue;
+    }
+    for (const char* sz : kSizes) {
+      for (const char* cat : kCats) {
+        gfx::ImageSkia img = try_load(
+            root.Append(sz).Append(cat).Append(icon_name + ".png"));
+        if (!img.isNull()) {
+          return img;
+        }
+      }
+    }
+  }
+  return try_load(
+      base::FilePath("/usr/share/pixmaps").Append(icon_name + ".png"));
+}
+
+gfx::ImageSkia CreateKimpanelTrayImage(const std::string& label,
+                                       const std::string& icon_name,
+                                       const std::string& tip) {
+  if (gfx::ImageSkia png = LoadKimpanelIconPng(icon_name); !png.isNull()) {
+    return png;
+  }
+  const std::string badge = DeriveImeBadgeCode(label, icon_name, tip);
+  gfx::Canvas canvas(gfx::Size(kKimpanelIconSizePx, kKimpanelIconSizePx), 2.0f,
+                     false);
+  cc::PaintFlags flags;
+  flags.setAntiAlias(true);
+  flags.setColor(badge == "VI" ? SkColorSetARGB(255, 63, 81, 181)
+                               : SkColorSetARGB(255, 58, 66, 82));
+  canvas.DrawRoundRect(gfx::Rect(1, 1, 18, 18), 5, flags);
+  canvas.DrawStringRectWithFlags(
+      base::UTF8ToUTF16(badge),
+      gfx::FontList({"Roboto"}, gfx::Font::NORMAL, 9,
+                    gfx::Font::Weight::BOLD),
+      SK_ColorWHITE, gfx::Rect(0, 0, kKimpanelIconSizePx, kKimpanelIconSizePx),
+      gfx::Canvas::TEXT_ALIGN_CENTER | gfx::Canvas::NO_SUBPIXEL_RENDERING);
+  return gfx::ImageSkia::CreateFromBitmap(canvas.GetBitmap(), 2.0f);
+}
+
+ImagedTrayIcon* FindKimpanelTrayIcon(int64_t display_id) {
+  if (!Shell::HasInstance()) {
+    return nullptr;
+  }
+  aura::Window* root = Shell::Get()->GetRootWindowForDisplayId(display_id);
+  if (!root) {
+    return nullptr;
+  }
+  StatusAreaWidget* status_area = StatusAreaWidget::ForWindow(root);
+  if (!status_area || !status_area->GetContentsView()) {
+    return nullptr;
+  }
+  const int view_id =
+      static_cast<int>(kKimpanelTrayIconId + kCustomTrayIconViewIdOffset);
+  views::View* view = status_area->GetContentsView()->GetViewByID(view_id);
+  return view ? static_cast<ImagedTrayIcon*>(view) : nullptr;
+}
 
 void OnExported(const std::string& interface_name,
                 const std::string& method_name,
@@ -51,6 +238,31 @@ void OnExported(const std::string& interface_name,
 }
 
 }  // namespace
+
+class KimpanelHost::KimpanelMenuDelegate : public ui::SimpleMenuModel::Delegate {
+ public:
+  KimpanelMenuDelegate(base::WeakPtr<KimpanelHost> host,
+                       std::vector<std::string> property_keys)
+      : host_(std::move(host)), property_keys_(std::move(property_keys)) {}
+
+  void ExecuteCommand(int command_id, int event_flags) override {
+    if (!host_) {
+      return;
+    }
+    if (command_id == kConfigureCommandId) {
+      host_->EmitConfigure();
+      return;
+    }
+    if (command_id >= 0 &&
+        static_cast<size_t>(command_id) < property_keys_.size()) {
+      host_->EmitTriggerProperty(property_keys_[command_id]);
+    }
+  }
+
+ private:
+  base::WeakPtr<KimpanelHost> host_;
+  std::vector<std::string> property_keys_;
+};
 
 // ---------------------------------------------------------------------------
 // KimpanelHost::KimpanelServiceProvider
@@ -1033,6 +1245,7 @@ void KimpanelHost::UpdateStatusIndicator() {
   const auto& prop = properties_.front();
   TrayIconConfiguration config;
   config.id = kKimpanelTrayIconId;
+  config.image = CreateKimpanelTrayImage(prop.label, prop.icon, prop.tip);
   const std::string tip = !prop.tip.empty() ? prop.tip : prop.label;
   if (!tip.empty()) {
     config.tool_tip = base::UTF8ToUTF16(tip);
@@ -1048,6 +1261,30 @@ void KimpanelHost::UpdateStatusIndicator() {
                             weak_ptr_factory_.GetWeakPtr()));
   } else {
     Shell::Get()->UpdateStatusTrayIcon(config, display_id);
+  }
+
+  if (ImagedTrayIcon* icon = FindKimpanelTrayIcon(display_id)) {
+    std::vector<std::string> keys;
+    keys.reserve(properties_.size());
+    for (const auto& item : properties_) {
+      keys.push_back(item.key);
+    }
+    menu_delegate_ = std::make_unique<KimpanelMenuDelegate>(
+        weak_ptr_factory_.GetWeakPtr(), std::move(keys));
+    auto model = std::make_unique<ui::SimpleMenuModel>(menu_delegate_.get());
+    for (size_t i = 0; i < properties_.size(); ++i) {
+      const std::string& text = !properties_[i].tip.empty()
+                                    ? properties_[i].tip
+                                    : properties_[i].label;
+      if (!text.empty()) {
+        model->AddItem(static_cast<int>(i), base::UTF8ToUTF16(text));
+      }
+    }
+    if (model->GetItemCount() > 0) {
+      model->AddSeparator(ui::NORMAL_SEPARATOR);
+    }
+    model->AddItem(kConfigureCommandId, u"Configure Input Method");
+    icon->SetContextMenuModel(std::move(model), menu_delegate_.get());
   }
 }
 

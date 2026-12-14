@@ -36,7 +36,7 @@ PrefService* GetActivePrefs() {
 void BuildPrivacySettingsPanel(views::View* content_box,
                                const SystemSnapshot& snapshot,
                                SettingsHostDelegate* host) {
-  content_box->AddChildView(MakeSectionTitle(u"Privacy and Security"));
+  content_box->AddChildView(MakeSectionTitle(u"Security"));
   base::WeakPtr<SettingsHostDelegate> weak_host = host->GetWeakDelegate();
 
   auto* lock_card = AddSettingsCard(content_box, u"Screen Lock");

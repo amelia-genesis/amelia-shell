@@ -318,4 +318,19 @@ std::string FormatBytesHuman(uint64_t bytes) {
   return std::string(buf);
 }
 
+std::string ExtractUrlHost(std::string_view url) {
+  std::string_view s = Trim(url);
+  if (size_t scheme = s.find("://"); scheme != std::string_view::npos) {
+    s = s.substr(scheme + 3);
+  }
+  size_t slash = s.find_first_of("/?#");
+  if (slash != std::string_view::npos) {
+    s = s.substr(0, slash);
+  }
+  if (s.starts_with("www.") && s.size() > 4) {
+    s = s.substr(4);
+  }
+  return std::string(s);
+}
+
 }

@@ -63,6 +63,7 @@
 #include "base/task/thread_pool.h"
 #include "build/build_config.h"
 #include "components/exo/display.h"
+#include "components/exo/pointer.h"
 #include "components/exo/security_delegate.h"
 #include "components/exo/wayland/client_tracker.h"
 #include "components/exo/wayland/content_type.h"
@@ -110,6 +111,7 @@
 #include <text-input-unstable-v3-server-protocol.h>
 #include "components/exo/wayland/zwp_text_input_manager_v3.h"
 #include "components/exo/wayland/zxdg_decoration_manager.h"
+#include "ui/base/cursor/mojom/cursor_type.mojom-shared.h"
 #include "ui/ozone/public/ozone_platform.h"
 
 namespace exo {
@@ -631,38 +633,142 @@ void bind_xdg_foreign_importer(wl_client* client, void* data, uint32_t version,
 // wp_cursor_shape_manager_v1: lets Wayland clients pick cursor shapes for
 // the pointer and tablet tools.
 
+ui::mojom::CursorType ConvertCursorShapeV1(uint32_t shape) {
+  switch (shape) {
+#define ADD_SHAPE_CASE(wl_shape, chrome_cursor)    \
+  case WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_##wl_shape: \
+    return ui::mojom::CursorType::chrome_cursor
+
+    ADD_SHAPE_CASE(DEFAULT, kPointer);
+    ADD_SHAPE_CASE(CONTEXT_MENU, kContextMenu);
+    ADD_SHAPE_CASE(HELP, kHelp);
+    ADD_SHAPE_CASE(POINTER, kHand);
+    ADD_SHAPE_CASE(PROGRESS, kProgress);
+    ADD_SHAPE_CASE(WAIT, kWait);
+    ADD_SHAPE_CASE(CELL, kCell);
+    ADD_SHAPE_CASE(CROSSHAIR, kCross);
+    ADD_SHAPE_CASE(TEXT, kIBeam);
+    ADD_SHAPE_CASE(VERTICAL_TEXT, kVerticalText);
+    ADD_SHAPE_CASE(ALIAS, kAlias);
+    ADD_SHAPE_CASE(COPY, kCopy);
+    ADD_SHAPE_CASE(MOVE, kMove);
+    ADD_SHAPE_CASE(NO_DROP, kNoDrop);
+    ADD_SHAPE_CASE(NOT_ALLOWED, kNotAllowed);
+    ADD_SHAPE_CASE(GRAB, kGrab);
+    ADD_SHAPE_CASE(GRABBING, kGrabbing);
+    ADD_SHAPE_CASE(E_RESIZE, kEastResize);
+    ADD_SHAPE_CASE(N_RESIZE, kNorthResize);
+    ADD_SHAPE_CASE(NE_RESIZE, kNorthEastResize);
+    ADD_SHAPE_CASE(NW_RESIZE, kNorthWestResize);
+    ADD_SHAPE_CASE(S_RESIZE, kSouthResize);
+    ADD_SHAPE_CASE(SE_RESIZE, kSouthEastResize);
+    ADD_SHAPE_CASE(SW_RESIZE, kSouthWestResize);
+    ADD_SHAPE_CASE(W_RESIZE, kWestResize);
+    ADD_SHAPE_CASE(EW_RESIZE, kEastWestResize);
+    ADD_SHAPE_CASE(NS_RESIZE, kNorthSouthResize);
+    ADD_SHAPE_CASE(NESW_RESIZE, kNorthEastSouthWestResize);
+    ADD_SHAPE_CASE(NWSE_RESIZE, kNorthWestSouthEastResize);
+    ADD_SHAPE_CASE(COL_RESIZE, kColumnResize);
+    ADD_SHAPE_CASE(ROW_RESIZE, kRowResize);
+    ADD_SHAPE_CASE(ALL_SCROLL, kMiddlePanning);
+    ADD_SHAPE_CASE(ZOOM_IN, kZoomIn);
+    ADD_SHAPE_CASE(ZOOM_OUT, kZoomOut);
+#ifdef WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DND_ASK_SINCE_VERSION
+    ADD_SHAPE_CASE(DND_ASK, kDndCopy);
+#endif
+#ifdef WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_ALL_RESIZE_SINCE_VERSION
+    ADD_SHAPE_CASE(ALL_RESIZE, kMove);
+#endif
+#undef ADD_SHAPE_CASE
+    default:
+      return ui::mojom::CursorType::kNull;
+  }
+}
+
 class WaylandCursorShapeDeviceV1 {
  public:
-  explicit WaylandCursorShapeDeviceV1(wl_resource* resource)
-      : resource_(resource) {}
+  WaylandCursorShapeDeviceV1(wl_resource* resource,
+                             wl_resource* pointer_resource,
+                             Pointer* pointer)
+      : resource_(resource), pointer_(pointer) {
+    if (pointer_resource && pointer_) {
+      pointer_destroy_listener_.owner = this;
+      pointer_destroy_listener_.listener.notify = &OnPointerResourceDestroyed;
+      wl_resource_add_destroy_listener(pointer_resource,
+                                       &pointer_destroy_listener_.listener);
+      listening_pointer_destroy_ = true;
+    }
+  }
 
-  // wp_cursor_shape_device_v1::set_shape(shape): the client picked a cursor
-  // shape; Exo surfaces don't need it for rendering, so just record it.
-  void SetShape(uint32_t shape) { shape_ = shape; }
+  ~WaylandCursorShapeDeviceV1() {
+    if (listening_pointer_destroy_) {
+      wl_list_remove(&pointer_destroy_listener_.listener.link);
+      listening_pointer_destroy_ = false;
+    }
+  }
+
+  void SetShape(uint32_t shape) {
+    if (!pointer_) {
+      return;
+    }
+    ui::mojom::CursorType cursor_type = ConvertCursorShapeV1(shape);
+    if (cursor_type == ui::mojom::CursorType::kNull) {
+      wl_resource_post_error(resource_,
+                             WP_CURSOR_SHAPE_DEVICE_V1_ERROR_INVALID_SHAPE,
+                             "Unrecognized shape %u", shape);
+      return;
+    }
+    pointer_->SetCursorType(cursor_type);
+  }
 
  private:
+  struct PointerDestroyListener {
+    wl_listener listener;
+    raw_ptr<WaylandCursorShapeDeviceV1> owner = nullptr;
+  };
+
+  static void OnPointerResourceDestroyed(wl_listener* listener, void* data) {
+    PointerDestroyListener* holder =
+        reinterpret_cast<PointerDestroyListener*>(listener);
+    if (holder && holder->owner) {
+      holder->owner->pointer_ = nullptr;
+      holder->owner->listening_pointer_destroy_ = false;
+    }
+  }
+
   raw_ptr<wl_resource, DanglingUntriaged> resource_;
-  uint32_t shape_ = 0;
+  raw_ptr<Pointer, DanglingUntriaged> pointer_ = nullptr;
+  PointerDestroyListener pointer_destroy_listener_;
+  bool listening_pointer_destroy_ = false;
 };
 
 class WaylandCursorShapeManagerV1 {
  public:
-  void GetPointer(uint32_t id, wl_resource* seat_resource) {
-    GetCursorShapeDevice(id, seat_resource);
+  explicit WaylandCursorShapeManagerV1(uint32_t version) : version_(version) {}
+
+  void GetPointer(uint32_t id, wl_resource* pointer_resource) {
+    Pointer* pointer = GetUserDataAs<Pointer>(pointer_resource);
+    GetCursorShapeDevice(id, pointer_resource, pointer_resource, pointer);
   }
 
   void GetTabletToolV2(uint32_t id, wl_resource* tablet_tool_resource) {
-    GetCursorShapeDevice(id, tablet_tool_resource);
+    GetCursorShapeDevice(id, tablet_tool_resource, nullptr, nullptr);
   }
 
  private:
-  void GetCursorShapeDevice(uint32_t id, wl_resource* resource) {
-    wl_client* client = wl_resource_get_client(resource);
-    wl_resource* device =
-        wl_resource_create(client, &wp_cursor_shape_device_v1_interface, 2, id);
+  void GetCursorShapeDevice(uint32_t id,
+                            wl_resource* client_resource,
+                            wl_resource* pointer_resource,
+                            Pointer* pointer) {
+    wl_client* client = wl_resource_get_client(client_resource);
+    wl_resource* device = wl_resource_create(
+        client, &wp_cursor_shape_device_v1_interface, version_, id);
     SetImplementation(device, &cursor_shape_device_impl,
-                      std::make_unique<WaylandCursorShapeDeviceV1>(device));
+                      std::make_unique<WaylandCursorShapeDeviceV1>(
+                          device, pointer_resource, pointer));
   }
+
+  uint32_t version_;
 };
 
 void cursor_shape_manager_destroy(wl_client* client, wl_resource* resource) {
@@ -672,8 +778,8 @@ void cursor_shape_manager_destroy(wl_client* client, wl_resource* resource) {
 void cursor_shape_manager_get_pointer(wl_client* client,
                                       wl_resource* resource,
                                       uint32_t id,
-                                      wl_resource* seat) {
-  GetUserDataAs<WaylandCursorShapeManagerV1>(resource)->GetPointer(id, seat);
+                                      wl_resource* pointer) {
+  GetUserDataAs<WaylandCursorShapeManagerV1>(resource)->GetPointer(id, pointer);
 }
 
 void cursor_shape_manager_get_tablet_tool_v2(wl_client* client,
@@ -705,11 +811,12 @@ const struct wp_cursor_shape_device_v1_interface cursor_shape_device_impl = {
 
 void bind_cursor_shape_manager(wl_client* client, void* data, uint32_t version,
                                uint32_t id) {
+  const uint32_t bound_version = std::min(2u, version);
   wl_resource* resource = wl_resource_create(
-      client, &wp_cursor_shape_manager_v1_interface, std::min(2u, version),
-      id);
-  SetImplementation(resource, &cursor_shape_manager_impl,
-                   std::make_unique<WaylandCursorShapeManagerV1>());
+      client, &wp_cursor_shape_manager_v1_interface, bound_version, id);
+  SetImplementation(
+      resource, &cursor_shape_manager_impl,
+      std::make_unique<WaylandCursorShapeManagerV1>(bound_version));
 }
 
 // ---------------------------------------------------------------------------
