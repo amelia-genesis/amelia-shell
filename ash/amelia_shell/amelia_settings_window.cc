@@ -3,6 +3,7 @@
 #include <array>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -25,6 +26,7 @@
 #include "ash/style/typography.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
@@ -35,6 +37,7 @@
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/image_model.h"
 #include "ui/chromeos/styles/cros_tokens_color_mappings.h"
+#include "ui/color/color_id.h"
 #include "ui/display/display.h"
 #include "ui/display/screen.h"
 #include "ui/gfx/geometry/insets.h"
@@ -409,7 +412,7 @@ class AmeliaSettingsWindowView final : public views::WidgetDelegate,
 
     auto* content_pane = right_col->AddChildView(
         std::make_unique<ash::RoundedContainer>(
-            ash::RoundedContainer::Behavior::kAllRounded, 16));
+            ash::RoundedContainer::Behavior::kAllRounded));
     content_pane->SetBackground(
         views::CreateRoundedRectBackground(cros_tokens::kCrosSysAppBase, 16));
     content_pane->SetLayoutManager(std::make_unique<views::FillLayout>());

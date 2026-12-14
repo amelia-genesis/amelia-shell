@@ -372,7 +372,9 @@ void BuildLanguagesKeyboardPanel(views::View* content_box,
                                      base::LaunchOptions opts;
                                      ApplySessionDisplayEnv(&opts);
                                      base::LaunchProcess(
-                                         {"fcitx5-configtool"}, opts);
+                                         std::vector<std::string>{
+                                             "fcitx5-configtool"},
+                                         opts);
                                    }));
       }),
       u"Configure Input Methods", ash::PillButton::Type::kSecondaryWithoutIcon));

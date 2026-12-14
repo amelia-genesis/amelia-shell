@@ -66,7 +66,7 @@ constexpr int kConfigureCommandId = 9000;
 std::string DeriveImeBadgeCode(const std::string& label,
                                const std::string& icon,
                                const std::string& tip) {
-  std::string trimmed = base::TrimWhitespaceASCII(label, base::TRIM_ALL);
+  std::string trimmed(base::TrimWhitespaceASCII(label, base::TRIM_ALL));
   if (!trimmed.empty() && trimmed.size() <= 3) {
     bool all_ascii_alnum = true;
     for (unsigned char c : trimmed) {

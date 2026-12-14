@@ -25,6 +25,7 @@ class Bus;
 class MessageReader;
 class ObjectProxy;
 class Response;
+class Signal;
 }  // namespace dbus
 
 namespace ui {

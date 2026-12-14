@@ -3,6 +3,7 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "ash/amelia_shell/amelia_desktop_entry.h"
 #include "ash/amelia_shell/amelia_settings_parsers.h"
@@ -52,7 +53,8 @@ void LaunchExternalUrl(const std::string& url) {
           [](std::string target) {
             base::LaunchOptions opts;
             ApplySessionDisplayEnv(&opts);
-            base::LaunchProcess({"xdg-open", target}, opts);
+            base::LaunchProcess(std::vector<std::string>{"xdg-open", target},
+                                opts);
           },
           url));
 }
@@ -203,7 +205,7 @@ void BuildAboutSettingsPanel(views::View* content_box,
       base::BindRepeating(&LaunchExternalUrl,
                           std::string(kAmeliaShellHomepage))));
 
-  auto* copy_status = MakeSingleLineText(u"", true);
+  auto copy_status = MakeSingleLineText(u"", true);
   auto* copy_status_ptr = copy_status.get();
   copy_status_ptr->SetVisible(false);
   auto* copy_row = AddActionRow(content_box);

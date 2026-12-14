@@ -22,6 +22,7 @@
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
 #include "base/path_service.h"
 #include "base/strings/string_util.h"
@@ -33,6 +34,7 @@
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/image_model.h"
 #include "ui/chromeos/styles/cros_tokens_color_mappings.h"
+#include "ui/color/color_id.h"
 #include "ui/events/event.h"
 #include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/gfx/codec/jpeg_codec.h"
@@ -375,7 +377,7 @@ class AmeliaFilePickerView final : public views::WidgetDelegate,
 
     auto* list_card = body->AddChildView(
         std::make_unique<ash::RoundedContainer>(
-            ash::RoundedContainer::Behavior::kAllRounded, 16));
+            ash::RoundedContainer::Behavior::kAllRounded));
     list_card->SetBackground(
         views::CreateRoundedRectBackground(cros_tokens::kCrosSysAppBase, 16));
     list_card->SetLayoutManager(std::make_unique<views::FillLayout>());
@@ -398,7 +400,7 @@ class AmeliaFilePickerView final : public views::WidgetDelegate,
 
     preview_card_ = body->AddChildView(
         std::make_unique<ash::RoundedContainer>(
-            ash::RoundedContainer::Behavior::kAllRounded, 16));
+            ash::RoundedContainer::Behavior::kAllRounded));
     preview_card_->SetBackground(
         views::CreateRoundedRectBackground(cros_tokens::kCrosSysAppBase, 16));
     preview_card_->SetPreferredSize(gfx::Size(224, 400));
@@ -414,7 +416,7 @@ class AmeliaFilePickerView final : public views::WidgetDelegate,
 
     auto* thumb_frame = preview_card_->AddChildView(
         std::make_unique<ash::RoundedContainer>(
-            ash::RoundedContainer::Behavior::kAllRounded, 12));
+            ash::RoundedContainer::Behavior::kAllRounded, 4, 12));
     thumb_frame->SetBackground(views::CreateRoundedRectBackground(
         cros_tokens::kCrosSysSystemOnBase, 12));
     thumb_frame->SetPreferredSize(gfx::Size(196, 148));
