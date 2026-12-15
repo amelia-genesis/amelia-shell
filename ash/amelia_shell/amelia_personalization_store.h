@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "ash/amelia_shell/amelia_icon_resolver.h"
 #include "base/files/file_path.h"
 #include "base/values.h"
 
@@ -17,10 +18,13 @@ struct IconPackInfo {
   bool is_user_installed = false;
 };
 
-struct PapirusIconEntry {
+struct ThemeIconEntry {
   std::string name;
   base::FilePath path;
+  std::string theme_name;
 };
+
+using PapirusIconEntry = ThemeIconEntry;
 
 base::FilePath GetAmeliaConfigDir();
 base::FilePath GetAmeliaSettingsStatePath();
@@ -39,11 +43,11 @@ bool SetAmeliaIntSetting(const std::string& key, int value);
 
 void ApplyLauncherLogoFromSettings();
 bool SetLauncherLogoAmelia();
-bool SetLauncherLogoPapirus(const std::string& icon_name);
+bool SetLauncherLogoThemeIcon(const std::string& icon_name);
 bool ImportCustomLauncherLogo(const base::FilePath& source_path,
                               std::string* error_out);
-std::vector<PapirusIconEntry> ListPapirusIcons(const std::string& query,
-                                               size_t max_results = 96);
+std::vector<ThemeIconEntry> ListThemeIcons(const std::string& query,
+                                           size_t max_results = 96);
 
 std::vector<IconPackInfo> ListInstalledIconPacks();
 bool ImportIconPackFromPath(const base::FilePath& source_path,

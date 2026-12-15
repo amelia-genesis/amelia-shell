@@ -5,6 +5,7 @@
 import("//build/config/linux/pkg_config.gni")
 import("//build/config/ozone.gni")
 import("//build/config/ui.gni")
+import("//testing/test.gni")
 import("//tools/grit/repack.gni")
 
 assert(is_chromeos)
@@ -58,6 +59,27 @@ repack("amelia_shell_100_percent") {
     "//ui/strings:ax_strings",
     "//ui/strings:ui_strings",
     "//ui/views/resources",
+  ]
+}
+
+source_set("amelia_icon_resolver") {
+  sources = [
+    "amelia_icon_resolver.cc",
+    "amelia_icon_resolver.h",
+  ]
+
+  deps = [ "//base" ]
+}
+
+test("amelia_shell_unittests") {
+  sources = [ "amelia_icon_resolver_unittest.cc" ]
+
+  deps = [
+    ":amelia_icon_resolver",
+    "//base",
+    "//base/test:run_all_unittests",
+    "//base/test:test_support",
+    "//testing/gtest",
   ]
 }
 
@@ -115,6 +137,7 @@ executable("amelia_shell") {
   ]
 
   deps = [
+    ":amelia_icon_resolver",
     ":amelia_shell_100_percent",
     "//ash",
     "//ash/amelia_store:amelia_store_views",
