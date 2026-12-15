@@ -139,11 +139,11 @@ class WallpaperTileButton : public views::Button {
 BEGIN_METADATA(WallpaperTileButton)
 END_METADATA
 
-class PapirusIconTileButton : public views::Button {
-  METADATA_HEADER(PapirusIconTileButton, views::Button)
+class ThemeIconTileButton : public views::Button {
+  METADATA_HEADER(ThemeIconTileButton, views::Button)
 
  public:
-  PapirusIconTileButton(const std::u16string& name, PressedCallback callback)
+  ThemeIconTileButton(const std::u16string& name, PressedCallback callback)
       : views::Button(std::move(callback)) {
     SetPreferredSize(gfx::Size(196, 40));
     auto* layout = SetLayoutManager(std::make_unique<views::BoxLayout>(
@@ -173,7 +173,7 @@ class PapirusIconTileButton : public views::Button {
   raw_ptr<views::ImageView> icon_view_ = nullptr;
 };
 
-BEGIN_METADATA(PapirusIconTileButton)
+BEGIN_METADATA(ThemeIconTileButton)
 END_METADATA
 
 std::unique_ptr<views::Label> MakeCardTitle(const std::u16string& text) {
@@ -236,14 +236,14 @@ class AmeliaPersonalizationPanel final
   void OnBoundsChanged(const gfx::Rect& previous_bounds) override {
     views::View::OnBoundsChanged(previous_bounds);
     const size_t new_wp_cols = ComputeWallpaperColumns();
-    const size_t new_pap_cols = ComputePapirusColumns();
+    const size_t new_icon_cols = ComputeThemeIconColumns();
     if (new_wp_cols != wallpaper_columns_ && !loaded_wallpapers_.empty()) {
       wallpaper_columns_ = new_wp_cols;
       RenderWallpaperGrid();
     }
-    if (new_pap_cols != papirus_columns_ && !loaded_papirus_icons_.empty()) {
-      papirus_columns_ = new_pap_cols;
-      RenderPapirusGrid();
+    if (new_icon_cols != theme_icon_columns_ && !loaded_theme_icons_.empty()) {
+      theme_icon_columns_ = new_icon_cols;
+      RenderThemeIconGrid();
     }
   }
 
@@ -253,10 +253,10 @@ class AmeliaPersonalizationPanel final
 
   void ContentsChanged(views::Textfield* sender,
                        const std::u16string& new_contents) override {
-    if (sender == papirus_search_) {
-      papirus_search_timer_.Start(
+    if (sender == theme_icon_search_) {
+      theme_icon_search_timer_.Start(
           FROM_HERE, base::Milliseconds(150),
-          base::BindOnce(&AmeliaPersonalizationPanel::RefreshPapirusGrid,
+          base::BindOnce(&AmeliaPersonalizationPanel::RefreshThemeIconGrid,
                          weak_factory_.GetWeakPtr(),
                          base::UTF16ToUTF8(new_contents)));
     }
@@ -270,8 +270,8 @@ class AmeliaPersonalizationPanel final
     status_label_ = nullptr;
     dark_switch_ = nullptr;
     wallpaper_grid_ = nullptr;
-    papirus_search_ = nullptr;
-    papirus_list_ = nullptr;
+    theme_icon_search_ = nullptr;
+    theme_icon_list_ = nullptr;
     icon_pack_list_ = nullptr;
     font_combobox_ = nullptr;
     size_combobox_ = nullptr;
@@ -597,7 +597,8 @@ class AmeliaPersonalizationPanel final
         views::BoxLayout::Orientation::kVertical, gfx::Insets(16), 10));
     card->AddChildView(MakeCardTitle(u"Launcher Logo"));
     card->AddChildView(MakeCardSubtitle(
-        u"Use the Amelia 8-pointed star, choose a Papirus icon, or upload SVG/PNG."));
+        u"Use the Amelia 8-pointed star, choose an icon from your active icon "
+        u"theme, or upload SVG/PNG."));
 
     auto* btn_row =
         card->AddChildView(std::make_unique<views::BoxLayoutView>());
@@ -613,19 +614,19 @@ class AmeliaPersonalizationPanel final
                             base::Unretained(this)),
         u"Upload SVG / PNG...", ash::PillButton::Type::kSecondaryWithoutIcon));
 
-    papirus_search_ = card->AddChildView(std::make_unique<ash::SystemTextfield>(
+    theme_icon_search_ = card->AddChildView(std::make_unique<ash::SystemTextfield>(
         ash::SystemTextfield::Type::kMedium));
-    papirus_search_->SetBackgroundMode(
+    theme_icon_search_->SetBackgroundMode(
         ash::SystemTextfield::BackgroundMode::kAlways);
-    papirus_search_->SetPlaceholderText(
-        u"Search Papirus icons (e.g. star, firefox, terminal, linux)...");
-    papirus_search_->set_controller(this);
+    theme_icon_search_->SetPlaceholderText(
+        u"Search icons from active theme (e.g. star, firefox, terminal, files)...");
+    theme_icon_search_->set_controller(this);
 
-    papirus_list_ =
+    theme_icon_list_ =
         card->AddChildView(std::make_unique<views::BoxLayoutView>());
-    papirus_list_->SetOrientation(views::BoxLayout::Orientation::kVertical);
-    papirus_list_->SetBetweenChildSpacing(6);
-    RefreshPapirusGrid("");
+    theme_icon_list_->SetOrientation(views::BoxLayout::Orientation::kVertical);
+    theme_icon_list_->SetBetweenChildSpacing(6);
+    RefreshThemeIconGrid("");
   }
 
   void BuildIconPackCard() {
@@ -824,7 +825,7 @@ class AmeliaPersonalizationPanel final
     return std::max<size_t>(1, static_cast<size_t>((avail + 8) / (152 + 8)));
   }
 
-  size_t ComputePapirusColumns() const {
+  size_t ComputeThemeIconColumns() const {
     const int avail = width() > 0 ? width() - 32 : 660;
     return std::max<size_t>(1, static_cast<size_t>((avail + 8) / (196 + 8)));
   }
@@ -933,62 +934,62 @@ class AmeliaPersonalizationPanel final
     }
   }
 
-  void OnSelectPapirusLogo(const std::string& name) {
-    if (SetLauncherLogoPapirus(name)) {
-      SetStatus("Launcher logo set to Papirus icon: " + name);
+  void OnSelectThemeLogo(const std::string& name) {
+    if (SetLauncherLogoThemeIcon(name)) {
+      SetStatus("Launcher logo set to theme icon: " + name);
     } else {
-      SetStatus("Could not load Papirus icon: " + name);
+      SetStatus("Could not load theme icon: " + name);
     }
   }
 
-  void RefreshPapirusGrid(const std::string& query) {
-    if (!papirus_list_) {
+  void RefreshThemeIconGrid(const std::string& query) {
+    if (!theme_icon_list_) {
       return;
     }
-    const uint64_t gen = ++papirus_generation_;
-    papirus_list_->RemoveAllChildViews();
-    papirus_list_->AddChildView(MakeCardSubtitle(u"Searching icons..."));
+    const uint64_t gen = ++theme_icon_generation_;
+    theme_icon_list_->RemoveAllChildViews();
+    theme_icon_list_->AddChildView(MakeCardSubtitle(u"Searching icons..."));
     io_runner_->PostTaskAndReplyWithResult(
-        FROM_HERE, base::BindOnce(&ListPapirusIcons, query, 18),
-        base::BindOnce(&AmeliaPersonalizationPanel::OnPapirusIconsLoaded,
+        FROM_HERE, base::BindOnce(&ListThemeIcons, query, 18),
+        base::BindOnce(&AmeliaPersonalizationPanel::OnThemeIconsLoaded,
                        weak_factory_.GetWeakPtr(), gen));
   }
 
-  void OnPapirusIconsLoaded(uint64_t gen,
-                            std::vector<PapirusIconEntry> icons) {
-    if (gen != papirus_generation_ || !papirus_list_) {
+  void OnThemeIconsLoaded(uint64_t gen,
+                          std::vector<ThemeIconEntry> icons) {
+    if (gen != theme_icon_generation_ || !theme_icon_list_) {
       return;
     }
-    loaded_papirus_icons_ = std::move(icons);
-    papirus_columns_ = ComputePapirusColumns();
-    RenderPapirusGrid();
+    loaded_theme_icons_ = std::move(icons);
+    theme_icon_columns_ = ComputeThemeIconColumns();
+    RenderThemeIconGrid();
   }
 
-  void RenderPapirusGrid() {
-    if (!papirus_list_) {
+  void RenderThemeIconGrid() {
+    if (!theme_icon_list_) {
       return;
     }
-    papirus_list_->RemoveAllChildViews();
-    if (loaded_papirus_icons_.empty()) {
-      papirus_list_->AddChildView(MakeCardSubtitle(
-          u"No matching Papirus icons found in /usr/share/icons/Papirus."));
-      papirus_list_->InvalidateLayout();
+    theme_icon_list_->RemoveAllChildViews();
+    if (loaded_theme_icons_.empty()) {
+      theme_icon_list_->AddChildView(MakeCardSubtitle(
+          u"No matching icons found in active icon theme."));
+      theme_icon_list_->InvalidateLayout();
       return;
     }
-    const size_t cols = std::max<size_t>(1, papirus_columns_);
+    const size_t cols = std::max<size_t>(1, theme_icon_columns_);
     views::BoxLayoutView* row = nullptr;
-    for (size_t i = 0; i < loaded_papirus_icons_.size(); ++i) {
+    for (size_t i = 0; i < loaded_theme_icons_.size(); ++i) {
       if (i % cols == 0) {
-        row = papirus_list_->AddChildView(
+        row = theme_icon_list_->AddChildView(
             std::make_unique<views::BoxLayoutView>());
         row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
         row->SetBetweenChildSpacing(8);
       }
-      auto* tile = row->AddChildView(std::make_unique<PapirusIconTileButton>(
-          base::UTF8ToUTF16(loaded_papirus_icons_[i].name),
-          base::BindRepeating(&AmeliaPersonalizationPanel::OnSelectPapirusLogo,
+      auto* tile = row->AddChildView(std::make_unique<ThemeIconTileButton>(
+          base::UTF8ToUTF16(loaded_theme_icons_[i].name),
+          base::BindRepeating(&AmeliaPersonalizationPanel::OnSelectThemeLogo,
                               base::Unretained(this),
-                              loaded_papirus_icons_[i].name)));
+                              loaded_theme_icons_[i].name)));
       auto tracker = std::make_unique<views::ViewTracker>(tile);
       io_runner_->PostTaskAndReplyWithResult(
           FROM_HERE,
@@ -1000,16 +1001,16 @@ class AmeliaPersonalizationPanel final
                 }
                 return gfx::ImageSkia::CreateFrom1xBitmap(bmp);
               },
-              loaded_papirus_icons_[i].path),
+              loaded_theme_icons_[i].path),
           base::BindOnce(
               [](std::unique_ptr<views::ViewTracker> vt, gfx::ImageSkia img) {
                 if (views::View* v = vt->view()) {
-                  static_cast<PapirusIconTileButton*>(v)->SetIconImage(img);
+                  static_cast<ThemeIconTileButton*>(v)->SetIconImage(img);
                 }
               },
               std::move(tracker)));
     }
-    papirus_list_->InvalidateLayout();
+    theme_icon_list_->InvalidateLayout();
   }
 
   void OnImportIconPack() {
@@ -1149,16 +1150,16 @@ class AmeliaPersonalizationPanel final
 
   PersonalizationCallbacks callbacks_;
   scoped_refptr<base::SequencedTaskRunner> io_runner_;
-  base::OneShotTimer papirus_search_timer_;
+  base::OneShotTimer theme_icon_search_timer_;
   uint64_t wallpaper_generation_ = 0;
-  uint64_t papirus_generation_ = 0;
+  uint64_t theme_icon_generation_ = 0;
   uint64_t icon_pack_generation_ = 0;
   std::string current_wallpaper_path_;
   std::string current_wallpaper_layout_ = "fill";
   size_t wallpaper_columns_ = 3;
-  size_t papirus_columns_ = 2;
+  size_t theme_icon_columns_ = 2;
   std::vector<base::FilePath> loaded_wallpapers_;
-  std::vector<PapirusIconEntry> loaded_papirus_icons_;
+  std::vector<ThemeIconEntry> loaded_theme_icons_;
   std::vector<std::string> all_fonts_;
   std::vector<std::pair<std::string, raw_ptr<ash::PillButton>>> scheme_buttons_;
   std::vector<std::pair<std::string, raw_ptr<ash::PillButton>>> layout_buttons_;
@@ -1166,8 +1167,8 @@ class AmeliaPersonalizationPanel final
   raw_ptr<views::Label> status_label_ = nullptr;
   raw_ptr<ash::Switch> dark_switch_ = nullptr;
   raw_ptr<views::BoxLayoutView> wallpaper_grid_ = nullptr;
-  raw_ptr<ash::SystemTextfield> papirus_search_ = nullptr;
-  raw_ptr<views::BoxLayoutView> papirus_list_ = nullptr;
+  raw_ptr<ash::SystemTextfield> theme_icon_search_ = nullptr;
+  raw_ptr<views::BoxLayoutView> theme_icon_list_ = nullptr;
   raw_ptr<views::BoxLayoutView> icon_pack_list_ = nullptr;
   raw_ptr<ash::Combobox> font_combobox_ = nullptr;
   raw_ptr<ash::Combobox> size_combobox_ = nullptr;
