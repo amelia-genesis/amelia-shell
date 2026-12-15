@@ -1,6 +1,6 @@
 # Amelia Shell
 
-Standalone desktop shell & Wayland compositor for **Amelia Linux** (Debian Testing), carved directly out of **ChromiumOS Ash + Exo (`160.0.8177.0`)** without the Chromium browser (`chrome/`), `content/`, `third_party/blink/renderer/`, or `pdfium/`.
+Standalone desktop shell & Wayland compositor for **common Linux distributions outside ChromiumOS** (Debian Testing initially), carved directly out of **ChromiumOS Ash + Exo (`160.0.8177.0`)** without the Chromium browser (`chrome/`), `content/`, `third_party/blink/renderer/`, or `pdfium/`.
 
 ## Architecture & Scope
 
