@@ -317,6 +317,10 @@ void AmeliaThemeSync::SyncNow() {
   int ui_font_size = 12;
   std::string icon_theme = is_dark ? "Amelia-Icons-Dark" : "Amelia-Icons";
   ReadAmeliaThemePrefs(config_home, &ui_font, &ui_font_size, &icon_theme);
+  if (icon_theme.empty() || icon_theme == "Amelia-Icons" ||
+      icon_theme == "Amelia-Icons-Dark") {
+    icon_theme = is_dark ? "Amelia-Icons-Dark" : "Amelia-Icons";
+  }
   ash::TypographyProvider::SetUiFont(ui_font, ui_font_size);
   WriteIsolatedFontconfig(config_home, ui_font);
   const std::string css_font = EscapeCssString(ui_font);

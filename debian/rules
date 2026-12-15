@@ -44,6 +44,7 @@ override_dh_auto_install:
 	install -m 0644 debian/icons/Amelia-Icons-Dark/index.theme debian/amelia-shell/usr/share/icons/Amelia-Icons-Dark/index.theme
 	cp -a debian/icons/Amelia-Icons/scalable debian/amelia-shell/usr/share/icons/Amelia-Icons/
 	cp -a debian/icons/Amelia-Icons/scalable debian/amelia-shell/usr/share/icons/Amelia-Icons-Dark/
+	cp -a debian/icons/Amelia-Icons-Dark/scalable/. debian/amelia-shell/usr/share/icons/Amelia-Icons-Dark/scalable/
 	install -m 0644 debian/amelia-shell.desktop debian/amelia-shell/usr/share/wayland-sessions/amelia-shell.desktop
 	install -m 0755 $(OUT_DIR)/helpers/sommelier debian/amelia-shell/usr/bin/sommelier
 	install -m 0755 $(OUT_DIR)/helpers/xdg-desktop-portal-ash debian/amelia-shell/usr/libexec/xdg-desktop-portal-ash

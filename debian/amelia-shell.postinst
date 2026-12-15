@@ -5,4 +5,8 @@ set -e
 
 if [ "$1" = "configure" ]; then
     ldconfig
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+        gtk-update-icon-cache -f -t /usr/share/icons/Amelia-Icons >/dev/null 2>&1 || true
+        gtk-update-icon-cache -f -t /usr/share/icons/Amelia-Icons-Dark >/dev/null 2>&1 || true
+    fi
 fi
