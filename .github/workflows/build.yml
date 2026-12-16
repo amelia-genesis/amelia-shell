@@ -171,14 +171,14 @@ jobs:
           SKIP_HELPERS=1 bash scripts/ci-common.sh build-final
 
       - name: Save ccache main v2
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@v4
         with:
           path: /tmp/ccache
           key: amelia-ccache-v2-main-${{ github.run_id }}
 
       - name: Prune old ccaches
-        if: success() && github.event_name != 'pull_request'
+        if: success() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash scripts/ci-common.sh prune-caches "amelia-ccache-v2-main-${{ github.run_id }}"
@@ -187,7 +187,7 @@ jobs:
         run: bash scripts/ci-common.sh package-deb
 
       - name: Publish rolling .deb release
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -385,14 +385,14 @@ jobs:
           SKIP_HELPERS=1 bash scripts/ci-common.sh build-final
 
       - name: Save unified ccache main v2
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@v4
         with:
           path: /tmp/ccache
           key: amelia-ccache-v2-main-${{ github.run_id }}
 
       - name: Prune temporary and old ccaches
-        if: success() && github.event_name != 'pull_request'
+        if: success() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash scripts/ci-common.sh prune-caches "amelia-ccache-v2-main-${{ github.run_id }}"
@@ -401,7 +401,7 @@ jobs:
         run: bash scripts/ci-common.sh package-deb
 
       - name: Publish rolling .deb release
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
