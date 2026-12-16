@@ -559,6 +559,9 @@ std::optional<gfx::Rect> ShellSurface::GetWidgetBounds() const {
   // Defer if configure requests are pending.
   if (!pending_configs_.empty() || scoped_configure_)
     return std::nullopt;
+  if (GetVisibleBounds().IsEmpty()) {
+    return std::nullopt;
+  }
 
   gfx::Rect new_widget_bounds = GetWidgetBoundsFromVisibleBounds();
 
@@ -1043,10 +1046,17 @@ void ShellSurface::Configure(bool ends_drag) {
       auto occlusion_state = occlusion_observer_->state();
       auto restore_state_type = std::optional<chromeos::WindowStateType>{
           window_state->GetRestoreWindowState()};
+      const bool has_content =
+          !host_window()->bounds().IsEmpty() ||
+          !root_surface()->surface_hierarchy_content_bounds().IsEmpty();
+      const gfx::Rect bounds =
+          (has_content || initial_bounds_)
+              ? GetClientBoundsInScreen(widget_)
+              : GetInitialBoundsForState(window_state->GetStateType());
       serial = configure_callback_.Run(
-          GetClientBoundsInScreen(widget_), window_state->GetStateType(),
+          bounds, window_state->GetStateType(),
           IsResizing(), widget_->IsActive(), origin_offset,
-          /*raster_scale=*/1.0, occlusion_state, restore_state_type);
+          1.0, occlusion_state, restore_state_type);
     } else {
       auto state = chromeos::ToWindowStateType(initial_show_state_);
       auto occlusion_state =
