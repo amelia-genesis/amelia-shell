@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "base/memory/scoped_refptr.h"
@@ -26,6 +27,8 @@ class MethodCall;
 }  // namespace dbus
 
 namespace ash {
+
+std::u16string SanitizeNotificationMarkup(std::string_view raw_body);
 
 // Bridges the Freedesktop Notifications API (org.freedesktop.Notifications,
 // the ActionInvoked/NotificationClosed signals) to message_center.
@@ -68,6 +71,7 @@ class FreedesktopNotificationsHost
   std::unique_ptr<CrosDBusService> service_;
   scoped_refptr<dbus::ExportedObject> exported_object_;
   std::map<std::string, std::vector<std::string>> actions_by_id_;
+  std::map<std::string, int32_t> close_reasons_;
   uint32_t next_id_ = 1;
   base::WeakPtrFactory<FreedesktopNotificationsHost> weak_ptr_factory_{this};
 };
