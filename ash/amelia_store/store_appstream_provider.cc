@@ -414,7 +414,7 @@ StoreCatalogResult LoadLocalAppStreamCatalog(bool force_refresh) {
   if (has_flatpak) {
     out.providers.push_back({"flatpak", "Flatpak"});
   }
-  out.providers.push_back({"apt", "Debian APT"});
+  out.providers.push_back({"apt", GetDistroPackageRepoLabel()});
 
   std::unordered_set<std::string> featured_ids;
   for (const char* feat_path :

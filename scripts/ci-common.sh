@@ -109,11 +109,16 @@ build_helpers() {
   mkdir -p "$helpers_out"
 
   local sommelier_build="$OUT_DIR/sommelier-build"
+  local dri_dir="${AMELIA_DRI_DIR:-}"
+  if [[ -z "$dri_dir" ]] && command -v pkg-config >/dev/null 2>&1; then
+    dri_dir="$(pkg-config --variable=dridriverdir dri 2>/dev/null || true)"
+  fi
+  dri_dir="${dri_dir:-/usr/lib/x86_64-linux-gnu/dri}"
   if [[ ! -f "$sommelier_build/build.ninja" ]]; then
     meson setup "$sommelier_build" third_party/sommelier \
       --prefix=/usr \
       -Dxwayland_path=/usr/bin/Xwayland \
-      -Dxwayland_gl_driver_path=/usr/lib/x86_64-linux-gnu/dri \
+      -Dxwayland_gl_driver_path="$dri_dir" \
       -Dwith_tests=false
   fi
   ninja -C "$sommelier_build" -j"$(nproc)" sommelier

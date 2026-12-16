@@ -10,6 +10,7 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
+#include <string_view>
 #include <utility>
 
 #include "ash/amelia_store/store_appstream_provider.h"
@@ -26,6 +27,7 @@
 #include "base/process/kill.h"
 #include "base/process/launch.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/synchronization/lock.h"
 #include "base/task/bind_post_task.h"
@@ -260,7 +262,7 @@ std::optional<base::DictValue> CallRpc(const std::string& method,
 StoreCatalogResult BuildEmergencyCuratedFallback() {
   StoreCatalogResult out;
   out.ok = true;
-  out.providers.push_back({"apt", "Debian APT"});
+  out.providers.push_back({"apt", GetDistroPackageRepoLabel()});
   struct CuratedItem {
     const char* pkg;
     const char* name;
@@ -298,7 +300,7 @@ StoreCatalogResult BuildEmergencyCuratedFallback() {
     e.icon_name = item.icon;
     e.icon_url = ResolveLocalPngIconUrl(item.icon);
     e.desktop_id = item.desktop_id;
-    e.version = "Debian repo";
+    e.version = GetDistroPackageRepoLabel();
     out.apps.push_back(std::move(e));
   }
   return out;
@@ -611,6 +613,29 @@ std::pair<bool, std::string> RunAppOpOnWorker(std::string method,
   return {ok, msg ? *msg : (ok ? "Done" : "Failed")};
 }
 
+}
+
+std::string GetDistroPackageRepoLabel() {
+  std::string contents;
+  if (!base::ReadFileToString(base::FilePath("/etc/os-release"), &contents)) {
+    return "System Packages";
+  }
+  for (const std::string& line :
+       base::SplitString(contents, "\n", base::TRIM_WHITESPACE,
+                         base::SPLIT_WANT_NONEMPTY)) {
+    constexpr std::string_view kPrefix = "NAME=";
+    if (!base::StartsWith(line, kPrefix)) {
+      continue;
+    }
+    std::string name = line.substr(kPrefix.size());
+    if (name.size() >= 2 && name.front() == '"' && name.back() == '"') {
+      name = name.substr(1, name.size() - 2);
+    }
+    if (!name.empty()) {
+      return name;
+    }
+  }
+  return "System Packages";
 }
 
 StoreAppEntry::StoreAppEntry() = default;

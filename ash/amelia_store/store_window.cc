@@ -480,7 +480,7 @@ void AmeliaStoreView::RebuildSourceSlider() {
 }
 
 void AmeliaStoreView::ReloadCatalog(bool force_refresh) {
-  status_label_->SetText(u"Loading Debian & Flatpak AppStream catalog…");
+  status_label_->SetText(u"Loading system & Flatpak AppStream catalog…");
   status_label_->SetVisible(true);
   client_->LoadCatalog(
       force_refresh,
@@ -649,7 +649,7 @@ void AmeliaStoreView::RenderFeed() {
 
     if (filtered.empty()) {
       auto* clean_lbl = feed_box_->AddChildView(std::make_unique<views::Label>(
-          u"All Debian and Flatpak software is up to date."));
+          u"All system and Flatpak software is up to date."));
       clean_lbl->SetEnabledColor(cros_tokens::kCrosSysOnSurfaceVariant);
       ash::TypographyProvider::Get()->StyleLabel(
           ash::TypographyToken::kCrosBody1, *clean_lbl);
@@ -1114,8 +1114,8 @@ void AmeliaStoreView::ShowDetail(const StoreAppEntry& app) {
     auto* src_slider = nav->AddChildView(
         std::make_unique<ash::TabSlider>(app.sources.size()));
     for (const auto& opt : app.sources) {
-      std::u16string lbl =
-          opt.source == "flatpak" ? u"Flatpak" : u"Debian APT";
+      std::u16string lbl = base::UTF8ToUTF16(
+          opt.source == "flatpak" ? "Flatpak" : GetDistroPackageRepoLabel());
       auto* b = src_slider->AddButton(std::make_unique<ash::LabelSliderButton>(
           base::BindRepeating(
               [](AmeliaStoreView* self, StoreAppEntry entry,
@@ -1195,10 +1195,11 @@ void AmeliaStoreView::ShowDetail(const StoreAppEntry& app) {
   } else {
     auto* install_btn = actions->AddChildView(std::make_unique<ash::PillButton>(
         views::Button::PressedCallback(),
-        base::UTF8ToUTF16("Install (" +
-                          (eff_source == "flatpak" ? std::string("Flatpak")
-                                                   : std::string("Debian APT")) +
-                          ")"),
+        base::UTF8ToUTF16(
+            "Install (" +
+            (eff_source == "flatpak" ? std::string("Flatpak")
+                                     : GetDistroPackageRepoLabel()) +
+            ")"),
         ash::PillButton::Type::kPrimaryLargeWithoutIcon));
     install_btn->SetCallback(base::BindRepeating(
         &AmeliaStoreView::RunAppOperation, base::Unretained(this),
@@ -1248,7 +1249,9 @@ void AmeliaStoreView::ShowDetail(const StoreAppEntry& app) {
       base::UTF8ToUTF16(eff_ver.empty() ? "Latest" : eff_ver), false));
   info_card->AddChildView(MakeMetaRow(
       u"Source",
-      eff_source == "flatpak" ? u"Flatpak" : u"Debian APT", true));
+      base::UTF8ToUTF16(eff_source == "flatpak" ? "Flatpak"
+                                                : GetDistroPackageRepoLabel()),
+      true));
   info_card->AddChildView(MakeMetaRow(
       u"Package ID", base::UTF8ToUTF16(eff_pkg), true));
   if (!app.license.empty()) {

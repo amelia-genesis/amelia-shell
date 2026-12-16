@@ -12,6 +12,8 @@
 
 namespace ash::amelia_store {
 
+std::string GetDistroPackageRepoLabel();
+
 struct StoreProviderInfo {
   std::string id;
   std::string display_name;

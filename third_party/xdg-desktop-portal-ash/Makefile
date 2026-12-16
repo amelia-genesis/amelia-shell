@@ -25,13 +25,16 @@ $(BIN): $(OBJS)
 
 DESTDIR ?=
 PREFIX ?= /usr
+LIBEXECDIR ?= $(PREFIX)/libexec
 
 install: $(BIN)
-	install -Dm755 $(BIN) "$(DESTDIR)$(PREFIX)/libexec/xdg-desktop-portal-ash"
+	install -Dm755 $(BIN) "$(DESTDIR)$(LIBEXECDIR)/xdg-desktop-portal-ash"
 	install -Dm644 ash.portal "$(DESTDIR)$(PREFIX)/share/xdg-desktop-portal/portals/ash.portal"
 	install -Dm644 ash-portals.conf "$(DESTDIR)$(PREFIX)/share/xdg-desktop-portal/ash-portals.conf"
-	install -Dm644 xdg-desktop-portal-ash.service "$(DESTDIR)$(PREFIX)/lib/systemd/user/xdg-desktop-portal-ash.service"
-	install -Dm644 org.freedesktop.impl.portal.desktop.ash.service "$(DESTDIR)$(PREFIX)/share/dbus-1/services/org.freedesktop.impl.portal.desktop.ash.service"
+	install -d "$(DESTDIR)$(PREFIX)/lib/systemd/user" "$(DESTDIR)$(PREFIX)/share/dbus-1/services"
+	sed "s|/usr/libexec/xdg-desktop-portal-ash|$(LIBEXECDIR)/xdg-desktop-portal-ash|g" xdg-desktop-portal-ash.service > "$(DESTDIR)$(PREFIX)/lib/systemd/user/xdg-desktop-portal-ash.service"
+	sed "s|/usr/libexec/xdg-desktop-portal-ash|$(LIBEXECDIR)/xdg-desktop-portal-ash|g" org.freedesktop.impl.portal.desktop.ash.service > "$(DESTDIR)$(PREFIX)/share/dbus-1/services/org.freedesktop.impl.portal.desktop.ash.service"
+	chmod 0644 "$(DESTDIR)$(PREFIX)/lib/systemd/user/xdg-desktop-portal-ash.service" "$(DESTDIR)$(PREFIX)/share/dbus-1/services/org.freedesktop.impl.portal.desktop.ash.service"
 
 clean:
 	rm -f $(OBJS) $(BIN)

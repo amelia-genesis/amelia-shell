@@ -110,6 +110,6 @@ Recommends:
  ptyxis,
  upower,
  wireplumber
-Description: Standalone ChromiumOS Ash + Exo Wayland shell for Amelia Linux
+Description: Standalone ChromiumOS Ash + Exo Wayland shell for Linux distributions outside ChromiumOS
  Extracted and decoupled from ChromiumOS Ash and Exo without the Chromium
  browser UI, Content layer, or Blink HTML/DOM renderer.

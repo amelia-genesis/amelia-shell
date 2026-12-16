@@ -132,7 +132,7 @@ resolve_shell_bin() {
 SHELL_BIN="$(resolve_shell_bin)"
 if [[ ! -x "$SHELL_BIN" ]] && ! command -v "$SHELL_BIN" >/dev/null 2>&1; then
   echo "amelia-session: cannot find executable 'amelia-shell' (tried PATH and local out/{Amelia,Default}/amelia-shell)." >&2
-  echo "amelia-session: install the amelia-shell .deb package or set AMELIA_SHELL_BIN=/path/to/amelia-shell." >&2
+  echo "amelia-session: install amelia-shell or set AMELIA_SHELL_BIN=/path/to/amelia-shell." >&2
   exit 127
 fi
 SHELL_DIR="$(cd "$(dirname "$(command -v "$SHELL_BIN" 2>/dev/null || echo "$SHELL_BIN")")" && pwd)"
@@ -151,6 +151,8 @@ if [[ -n "${AMELIA_PORTAL_BIN:-}" ]]; then
   PORTAL_ASH_BIN="$AMELIA_PORTAL_BIN"
 elif [[ -x /usr/libexec/xdg-desktop-portal-ash ]]; then
   PORTAL_ASH_BIN="/usr/libexec/xdg-desktop-portal-ash"
+elif [[ -x /usr/lib/xdg-desktop-portal-ash ]]; then
+  PORTAL_ASH_BIN="/usr/lib/xdg-desktop-portal-ash"
 elif [[ -x "$SHELL_DIR/helpers/xdg-desktop-portal-ash" ]]; then
   PORTAL_ASH_BIN="$SHELL_DIR/helpers/xdg-desktop-portal-ash"
 else

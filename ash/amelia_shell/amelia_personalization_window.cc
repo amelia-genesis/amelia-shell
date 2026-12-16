@@ -564,7 +564,7 @@ class AmeliaPersonalizationPanel final
         cros_tokens::kCrosSysSystemOnBase, 12));
 
     font_preview_heading_ = preview->AddChildView(std::make_unique<views::Label>(
-        u"Amelia Linux — Tiếng Việt & Typography Preview"));
+        u"Amelia Shell — Tiếng Việt & Typography Preview"));
     font_preview_heading_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
     font_preview_heading_->SetEnabledColor(cros_tokens::kCrosSysOnSurface);
 
