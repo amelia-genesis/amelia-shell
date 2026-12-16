@@ -2,6 +2,7 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+import("//ash/amelia_shell/buildflags.gni")
 import("//build/config/features.gni")
 import("//build/config/linux/pkg_config.gni")
 import("//build/config/ui.gni")
@@ -100,7 +101,7 @@ component("platform") {
     "//ui/display",
   ]
 
-  if (enable_extensions || is_fuchsia) {
+  if ((enable_extensions || is_fuchsia) && !amelia_standalone) {
     sources += [
       # Use by the Automation API and the Accessibility service.
       # TODO(crbug.com/1357889): Rename to atp/ or javascript/?

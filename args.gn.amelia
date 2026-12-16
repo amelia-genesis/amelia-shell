@@ -14,3 +14,4 @@ use_libseat = true
 use_system_libffi = true
 use_system_minigbm = true
 use_clang_modules = false
+amelia_standalone = true
