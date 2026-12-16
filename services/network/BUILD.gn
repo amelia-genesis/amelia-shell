@@ -382,8 +382,6 @@ component("network_service") {
     "//components/variations/net",
     "//components/vrp_flags:buildflags",
     "//components/web_package",
-    "//components/webrtc:fake_ssl_socket",
-    "//components/webrtc:features",
     "//crypto",
     "//mojo/public/cpp/base",
     "//mojo/public/cpp/base:protobuf_support",
@@ -431,6 +429,8 @@ component("network_service") {
 
   if (is_p2p_enabled) {
     deps += [
+      "//components/webrtc:fake_ssl_socket",
+      "//components/webrtc:features",
       "//services/network/public/cpp:cpp_p2p",
       "//third_party/webrtc_overrides:webrtc_component",
     ]
@@ -565,6 +565,10 @@ source_set("tests") {
       "p2p/socket_test_utils.h",
       "p2p/socket_udp_unittest.cc",
     ]
+    deps += [
+      "//components/webrtc:fake_ssl_socket",
+      "//components/webrtc:features",
+    ]
   }
 
   if (enable_disk_cache_sql_backend) {
@@ -636,8 +640,6 @@ source_set("tests") {
     "//components/variations/net",
     "//components/vrp_flags:buildflags",
     "//components/web_package",
-    "//components/webrtc:fake_ssl_socket",
-    "//components/webrtc:features",
     "//crypto",
     "//crypto:test_support",
     "//mojo/public/cpp/bindings",
