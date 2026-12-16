@@ -8,6 +8,8 @@ Standalone desktop shell & Wayland compositor for **common Linux distributions o
 - **Root GN Target**: `//:default` -> `//ash:ash`, `//ash/amelia_shell:amelia_shell`, `//ash/amelia_shell:amelia_shell_100_percent`, `//components/exo/wayland:wayland` (plus helper binaries `sommelier` and `xdg-desktop-portal-ash` built via `scripts/ci-common.sh build-helpers`).
 - **Session Launcher**: `amelia-session` (`debian/bin/amelia-session`) starts `dbus-run-session` if needed, launches `amelia-shell` with the Exo Wayland server, bridges client apps through `sommelier` + `Xwayland`, updates D-Bus/systemd activation environments, and starts `xdg-desktop-portal-ash`.
 - **Excluded binary toolchains** (fetched via `scripts/fetch-toolchains.sh`): Clang/LLD 24, Rust/Crubit, `llvm-libclang`, `node`, `jdk`, `cpython3`, `esbuild`, `tsc`, `closure_compiler`, and Dawn Go.
+- **Lean standalone build graph**: `args.gn.amelia` sets `amelia_standalone = true`, `is_p2p_enabled = false`, and `enable_on_device_translation = false`. This removes `v8`/`gin` and the heavy `components/live_caption` UI from `//:default`; the Exo `text-input-v3`/`input-method-v2` protocol wiring (`0002`) and `libseat` DRM/evdev event loop (`0003`) are active in-tree.
+- **Remaining WebRTC edge**: `//third_party/webrtc_overrides:webrtc_component` is still reachable through `//third_party/blink/public:blink_headers`, `//media/capture`, and `chromeos/ash/components/boca`; disabling P2P removes the `services/network` WebRTC sockets but cannot remove those UI-facing dependencies.
 
 ## Installing & Adding to the Debian Login Screen
 
@@ -99,13 +101,20 @@ OUT_DIR=out/Amelia bash scripts/ci-common.sh package-deb
 sudo apt install ./dist/amelia-shell_*.deb
 ```
 
-## Known Upstream Patch Roadmap
+### Non-Debian Distributions (Arch, Fedora, Generic Linux)
 
-Amelia Shell inherits the `neo-lacros/aur-chromium-ash-de` Linux adaptation patches (`0001`–`0012`, dropping `0007`/`0008` browser-only bits):
+`scripts/install-prefix.sh` stages the same layout on any distribution and honors `DESTDIR`, `PREFIX`, `LIBDIR`, `LIBEXECDIR`, and `OUT_DIR`:
 
-1. **Fix `0002` (Exo `text-input-v3` / `input-method-v2`)**: replace the 0-request stub interface definitions with real `wayland-scanner` generated protocol wiring so `cros-imed` / `fcitx5` and text input work reliably.
-2. **Fix `0003` (`libseat` DRM/evdev)**: hook `libseat_get_fd()` + `libseat_dispatch()` into the Ozone event loop and pass the `libseat_open_device` fd cleanly instead of discarding `raw_fd`.
-3. **Sever remaining non-UI heavy subtrees**: decouple transitive deps pulling `v8` (`ui/accessibility/platform -> gin`), `webrtc` (`services/network:cpp_p2p`), and `xnnpack`/`tflite` (`components/live_caption`).
+```bash
+sudo DESTDIR= PREFIX=/usr LIBDIR=/usr/lib LIBEXECDIR=/usr/lib \
+  OUT_DIR=out/Amelia bash scripts/install-prefix.sh
+```
+
+Use `LIBDIR=/usr/lib64` on Fedora and `LIBEXECDIR=/usr/libexec` where the distribution reserves `libexec`. `scripts/ci-common.sh build-helpers` detects the Xwayland DRI directory through `pkg-config --variable=dridriverdir dri`; override it with `AMELIA_DRI_DIR=/usr/lib64/dri` or `AMELIA_DRI_DIR=/usr/lib/dri` when pkg-config is unavailable.
+
+## Upstream Adaptation Status
+
+Amelia Shell inherits the `neo-lacros/aur-chromium-ash-de` Linux adaptation patches (`0001`–`0012`, dropping `0007`/`0008` browser-only bits). `0002` (Exo `text-input-v3` / `input-method-v2` with `wayland-scanner` protocol wiring) and `0003` (`libseat` DRM/evdev event loop) are active in-tree. The remaining heavy dependency edge is WebRTC through `blink_headers`, `media/capture`, and `boca`; `services/network` P2P sockets are disabled in the standalone build.
 
 ## Licensing
 
