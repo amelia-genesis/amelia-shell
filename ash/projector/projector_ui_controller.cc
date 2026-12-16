@@ -4,7 +4,6 @@
 
 #include "ash/projector/projector_ui_controller.h"
 
-#include "ash/accessibility/caption_bubble_context_ash.h"
 #include "ash/annotator/annotator_controller.h"
 #include "ash/constants/ash_features.h"
 #include "ash/constants/notifier_catalogs.h"
@@ -17,8 +16,6 @@
 #include "ash/shell.h"
 #include "ash/system/toast/toast_manager_impl.h"
 #include "base/functional/callback_helpers.h"
-#include "components/live_caption/views/caption_bubble.h"
-#include "components/live_caption/views/caption_bubble_model.h"
 #include "ui/aura/window.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/gfx/vector_icon_types.h"
