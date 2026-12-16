@@ -72,7 +72,11 @@ source_set("amelia_icon_resolver") {
 }
 
 test("amelia_shell_unittests") {
-  sources = [ "amelia_icon_resolver_unittest.cc" ]
+  sources = [
+    "amelia_icon_resolver_unittest.cc",
+    "amelia_lock_authenticator.cc",
+    "amelia_lock_authenticator_unittest.cc",
+  ]
 
   deps = [
     ":amelia_icon_resolver",
@@ -81,6 +85,8 @@ test("amelia_shell_unittests") {
     "//base/test:test_support",
     "//testing/gtest",
   ]
+
+  libs = [ "pam" ]
 }
 
 executable("amelia_shell") {
@@ -97,6 +103,8 @@ executable("amelia_shell") {
     "amelia_desktop_entry.h",
     "amelia_file_picker.cc",
     "amelia_file_picker.h",
+    "amelia_lock_authenticator.cc",
+    "amelia_lock_authenticator.h",
     "amelia_network_config.cc",
     "amelia_network_config.h",
     "amelia_personalization_store.cc",
@@ -111,16 +119,6 @@ executable("amelia_shell") {
     "amelia_settings_parsers.h",
     "amelia_settings_window.cc",
     "amelia_settings_window.h",
-    "settings/about_panel.cc",
-    "settings/about_panel.h",
-    "settings/device_apps_panels.cc",
-    "settings/device_apps_panels.h",
-    "settings/privacy_panel.cc",
-    "settings/privacy_panel.h",
-    "settings/settings_ui_helpers.cc",
-    "settings/settings_ui_helpers.h",
-    "settings/system_panel.cc",
-    "settings/system_panel.h",
     "amelia_shelf_controller.cc",
     "amelia_shelf_controller.h",
     "amelia_shell_delegate.cc",
@@ -134,6 +132,16 @@ executable("amelia_shell") {
     "amelia_wifi_dialog.cc",
     "amelia_wifi_dialog.h",
     "main.cc",
+    "settings/about_panel.cc",
+    "settings/about_panel.h",
+    "settings/device_apps_panels.cc",
+    "settings/device_apps_panels.h",
+    "settings/privacy_panel.cc",
+    "settings/privacy_panel.h",
+    "settings/settings_ui_helpers.cc",
+    "settings/settings_ui_helpers.h",
+    "settings/system_panel.cc",
+    "settings/system_panel.h",
   ]
 
   deps = [
@@ -224,6 +232,8 @@ executable("amelia_shell") {
   ]
 
   data_deps = [ "//ash/amelia_store:amelia_store_ui" ]
+
+  libs = [ "pam" ]
 
   defines = [ "AMELIA_USE_GDK_PIXBUF=1" ]
   configs += [

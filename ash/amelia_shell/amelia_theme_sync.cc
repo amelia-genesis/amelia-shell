@@ -388,12 +388,16 @@ void AmeliaThemeSync::SyncNow() {
       "@define-color card_fg_color %s;\n"
       "@define-color dialog_bg_color %s;\n"
       "@define-color dialog_fg_color %s;\n"
+      "@define-color shade_color %s;\n"
+      "@define-color scrollbar_outline_color %s;\n"
       "@define-color popover_bg_color %s;\n"
       "@define-color popover_fg_color %s;\n"
       "* { font-family: \"%s\", \"Roboto\", sans-serif; }\n"
       "window, .background { border-radius: 12px; }\n"
       "button.suggested-action { border-radius: 9999px; }\n"
-      "entry, searchbar entry { border-radius: 9999px; }\n",
+      "entry, searchbar entry { border-radius: 9999px; }\n"
+      ".navigation-sidebar { background-color: %s; color: %s; }\n"
+      "windowcontrols { color: %s; }\n",
       is_dark ? "Default-dark.css" : "Default-light.css",
       ToHexRgb(primary).c_str(), ToHexRgb(primary).c_str(),
       ToHexRgb(on_primary).c_str(), ToHexRgb(error_color).c_str(),
@@ -407,8 +411,10 @@ void AmeliaThemeSync::SyncNow() {
       ToHexRgb(app_base_shaded).c_str(), ToHexRgb(on_surface_variant).c_str(),
       ToHexRgb(base_elevated).c_str(), ToHexRgb(on_surface).c_str(),
       ToHexRgb(base_elevated).c_str(), ToHexRgb(on_surface).c_str(),
+      ToHexRgb(app_base_shaded).c_str(), ToHexRgb(app_base_shaded).c_str(),
       ToHexRgb(base_elevated).c_str(), ToHexRgb(on_surface).c_str(),
-      css_font.c_str());
+      css_font.c_str(), ToHexRgb(app_base_shaded).c_str(),
+      ToHexRgb(on_surface).c_str(), ToHexRgb(on_surface).c_str());
 
   WriteAtomicFile(theme_dir.Append("gtk-4.0").Append("gtk.css"), gtk4_css);
 
@@ -431,10 +437,9 @@ void AmeliaThemeSync::SyncNow() {
       ToHexRgb(app_base).c_str(), ToHexRgb(on_surface).c_str(),
       ToHexRgb(base_elevated).c_str(), ToHexRgb(on_surface).c_str(),
       ToHexRgb(primary_container).c_str(),
-      ToHexRgb(on_primary_container).c_str(),
-      ToHexRgb(app_base_shaded).c_str(), ToHexRgb(on_surface_variant).c_str(),
-      ToHexRgb(app_base_shaded).c_str(), css_font.c_str(),
-      ToHexRgb(header).c_str(), ToHexRgb(on_surface).c_str());
+      ToHexRgb(on_primary_container).c_str(), ToHexRgb(app_base_shaded).c_str(),
+      ToHexRgb(on_surface_variant).c_str(), ToHexRgb(app_base_shaded).c_str(),
+      css_font.c_str(), ToHexRgb(header).c_str(), ToHexRgb(on_surface).c_str());
 
   WriteAtomicFile(theme_dir.Append("gtk-3.0").Append("gtk.css"), gtk3_css);
   base::DeleteFile(theme_dir.Append("gtk-3.0").Append("settings.ini"));
@@ -460,11 +465,56 @@ void AmeliaThemeSync::SyncNow() {
 
   const base::FilePath foot_ini = foot_dir.Append("foot.ini");
   if (!base::PathExists(foot_ini)) {
-    WriteAtomicFile(
-        foot_ini,
-        "include=" + foot_dir.Append("amelia-colors.ini").value() +
-            "\n\n[main]\nfont=monospace:size=11\npad=12x12\n");
+    WriteAtomicFile(foot_ini,
+                    "include=" + foot_dir.Append("amelia-colors.ini").value() +
+                        "\n\n[main]\nfont=monospace:size=11\npad=12x12\n");
   }
+
+  const base::FilePath shell_config = config_home.Append("amelia-shell");
+  const std::vector<SkColor> palette_colors = {
+      app_base,           on_surface,         base_elevated,
+      on_surface,         primary_container,  on_primary_container,
+      app_base_shaded,    on_surface_variant, primary,
+      on_primary,         primary_container,  on_primary_container,
+      app_base,           on_surface,         base_elevated,
+      on_surface_variant, error_color,        on_error};
+  std::string palette;
+  for (size_t i = 0; i < palette_colors.size(); ++i) {
+    if (i) {
+      palette += ", ";
+    }
+    palette += ToHexRgb(palette_colors[i]);
+  }
+  const std::string qt_palette = "[ColorScheme]\nactive_colors=" + palette +
+                                 "\ndisabled_colors=" + palette +
+                                 "\ninactive_colors=" + palette + "\n";
+  const std::string qt_font =
+      ui_font + "," + std::to_string(gtk_pt) + ",-1,5,400,0,0,0,0,0";
+  for (const std::string version : {"qt6ct", "qt5ct"}) {
+    const base::FilePath qt_dir = shell_config.Append(version);
+    WriteAtomicFile(qt_dir.Append("colors").Append("amelia-md3.conf"),
+                    qt_palette);
+    WriteAtomicFile(
+        qt_dir.Append(version + ".conf"),
+        "[Appearance]\nstyle=Fusion\ncustom_palette=true\ncolor_scheme_path=" +
+            qt_dir.Append("colors").Append("amelia-md3.conf").value() +
+            "\nicon_theme=" + icon_theme + "\nfont=\"" + qt_font + "\"\n");
+  }
+  auto rgb = [](SkColor color) {
+    return base::StringPrintf("%d,%d,%d", SkColorGetR(color),
+                              SkColorGetG(color), SkColorGetB(color));
+  };
+  const std::string kde_colors =
+      "[General]\nColorScheme=Amelia-MD3\n\n[Icons]\nTheme=" + icon_theme +
+      "\n\n[Colors:Window]\nBackgroundNormal=" + rgb(app_base) +
+      "\nForegroundNormal=" + rgb(on_surface) +
+      "\n\n[Colors:View]\nBackgroundNormal=" + rgb(base_elevated) +
+      "\nForegroundNormal=" + rgb(on_surface) +
+      "\n\n[Colors:Button]\nBackgroundNormal=" + rgb(app_base_shaded) +
+      "\nForegroundNormal=" + rgb(on_surface) +
+      "\n\n[Colors:Selection]\nBackgroundNormal=" + rgb(primary) +
+      "\nForegroundNormal=" + rgb(on_primary) + "\n";
+  WriteAtomicFile(shell_config.Append("kdeglobals"), kde_colors);
 
   std::vector<std::vector<std::string>> gsettings_cmds = {
       {"gsettings", "set", "org.gnome.desktop.interface", "color-scheme",

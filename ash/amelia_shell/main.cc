@@ -23,6 +23,7 @@
 #include "ash/amelia_shell/amelia_context_factory.h"
 #include "ash/amelia_shell/amelia_desktop_entry.h"
 #include "ash/amelia_shell/amelia_file_picker.h"
+#include "ash/amelia_shell/amelia_lock_authenticator.h"
 #include "ash/amelia_shell/amelia_network_config.h"
 #include "ash/amelia_shell/amelia_personalization_store.h"
 #include "ash/amelia_shell/amelia_personalization_window.h"
@@ -43,6 +44,9 @@
 #include "ash/public/cpp/accessibility_controller_client.h"
 #include "ash/public/cpp/ambient/ambient_client.h"
 #include "ash/public/cpp/ash_prefs.h"
+#include "ash/public/cpp/child_accounts/parent_access_controller.h"
+#include "ash/public/cpp/login_screen.h"
+#include "ash/public/cpp/login_screen_client.h"
 #include "ash/public/cpp/new_window_delegate.h"
 #include "ash/public/cpp/session/session_controller.h"
 #include "ash/public/cpp/session/session_controller_client.h"
@@ -59,6 +63,7 @@
 #include "ash/style/typography.h"
 #include "ash/system/model/system_tray_model.h"
 #include "ash/system/night_light/night_light_controller_impl.h"
+#include "ash/system/notification_center/freedesktop_notifications_host.h"
 #include "ash/wallpaper/wallpaper_controller_impl.h"
 #include "base/at_exit.h"
 #include "base/base_paths.h"
@@ -79,8 +84,6 @@
 #include "base/memory/discardable_memory_allocator.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
-#include "base/trace_event/memory_allocator_dump.h"
-#include "base/trace_event/process_memory_dump.h"
 #include "base/memory_coordinator/dummy_memory_consumer_registry.h"
 #include "base/memory_coordinator/memory_consumer_registry.h"
 #include "base/message_loop/message_pump_type.h"
@@ -96,6 +99,8 @@
 #include "base/task/thread_pool/thread_pool_instance.h"
 #include "base/threading/thread.h"
 #include "base/time/time.h"
+#include "base/trace_event/memory_allocator_dump.h"
+#include "base/trace_event/process_memory_dump.h"
 #include "chromeos/ash/components/audio/audio_devices_pref_handler_stub.h"
 #include "chromeos/ash/components/audio/cras_audio_handler.h"
 #include "chromeos/ash/components/dbus/audio/cras_audio_client.h"
@@ -129,6 +134,8 @@
 #include "components/session_manager/core/session_manager_delegate.h"
 #include "components/user_manager/user_manager_impl.h"
 #include "dbus/bus.h"
+#include "dbus/message.h"
+#include "dbus/object_proxy.h"
 #include "device/bluetooth/dbus/bluez_dbus_manager.h"
 #include "device/bluetooth/floss/floss_dbus_manager.h"
 #include "device/bluetooth/floss/floss_features.h"
@@ -1008,10 +1015,12 @@ class AmeliaSessionControllerClient final
   AmeliaSessionControllerClient(ash::SessionControllerImpl* controller,
                                 PrefService* signin_prefs,
                                 PrefService* user_prefs,
+                                session_manager::SessionManager* manager,
                                 base::OnceClosure quit_closure)
       : controller_(controller),
         signin_prefs_(signin_prefs),
         user_prefs_(user_prefs),
+        manager_(manager),
         quit_closure_(std::move(quit_closure)) {}
   ~AmeliaSessionControllerClient() override {
     if (controller_) {
@@ -1019,11 +1028,21 @@ class AmeliaSessionControllerClient final
     }
   }
 
+  void UpdateSessionInfo(const ash::SessionInfo& info) {
+    session_info_ = info;
+    controller_->SetSessionInfo(session_info_);
+  }
+
+  void SetSessionState(session_manager::SessionState state) {
+    manager_->SetSessionState(state);
+    session_info_.state = state;
+    controller_->SetSessionInfo(session_info_);
+  }
+
   void RequestLockScreen() override {
-    if (std::getenv("XDG_SESSION_ID")) {
-      base::LaunchProcess(
-          std::vector<std::string>{"loginctl", "lock-session"},
-          base::LaunchOptions());
+    SetSessionState(session_manager::SessionState::LOCKED);
+    if (ash::LoginScreen* login_screen = ash::LoginScreen::Get()) {
+      login_screen->ShowLockScreen();
     }
   }
   void RequestSignOut() override {
@@ -1057,7 +1076,160 @@ class AmeliaSessionControllerClient final
   raw_ptr<ash::SessionControllerImpl> controller_;
   raw_ptr<PrefService> signin_prefs_;
   raw_ptr<PrefService> user_prefs_;
+  raw_ptr<session_manager::SessionManager> manager_;
+  ash::SessionInfo session_info_;
   base::OnceClosure quit_closure_;
+};
+
+class AmeliaLoginScreenClient final : public ash::LoginScreenClient {
+ public:
+  AmeliaLoginScreenClient(AmeliaSessionControllerClient* session_client,
+                          std::string username)
+      : session_client_(session_client), username_(std::move(username)) {}
+
+  ~AmeliaLoginScreenClient() override {
+    if (ash::LoginScreen* login_screen = ash::LoginScreen::Get()) {
+      login_screen->SetClient(nullptr);
+    }
+  }
+
+  void AuthenticateUserWithPasswordOrPin(
+      const AccountId& account_id, const std::string& password,
+      bool authenticated_by_pin,
+      base::OnceCallback<void(bool)> callback) override {
+    if (authenticated_by_pin) {
+      std::move(callback).Run(false);
+      return;
+    }
+    authenticator_.AuthenticatePassword(
+        username_, password,
+        base::BindOnce(
+            [](AmeliaSessionControllerClient* session_client,
+               base::OnceCallback<void(bool)> callback, bool success) {
+              if (success) {
+                session_client->SetSessionState(
+                    session_manager::SessionState::ACTIVE);
+              }
+              std::move(callback).Run(success);
+            },
+            session_client_, std::move(callback)));
+  }
+
+  void AuthenticateUserWithEasyUnlock(const AccountId& account_id) override {}
+  void AuthenticateUserWithChallengeResponse(
+      const AccountId& account_id,
+      base::OnceCallback<void(bool)> callback) override {
+    std::move(callback).Run(false);
+  }
+  ash::ParentCodeValidationResult ValidateParentAccessCode(
+      const AccountId& account_id, const std::string& access_code,
+      base::Time validation_time) override {
+    return ash::ParentCodeValidationResult::kInvalid;
+  }
+  void OnFocusPod(const AccountId& account_id) override {}
+  void CancelAddUser() override {}
+  void ShowGuestTosScreen() override {}
+  void OnMaxIncorrectPasswordAttempted(const AccountId& account_id) override {}
+  void FocusOobeDialog() override {}
+  void ShowGaiaSignin(const AccountId& prefilled_account) override {}
+  void StartUserRecovery(const AccountId& account_to_recover) override {}
+  void ShowOsInstallScreen() override {}
+  void OnRemoveUserWarningShown() override {}
+  void RemoveUser(const AccountId& account_id) override {}
+  void LaunchPublicSession(const AccountId& account_id,
+                           const std::string& locale,
+                           const std::string& input_method) override {}
+  void RequestPublicSessionKeyboardLayouts(const AccountId& account_id,
+                                           const std::string& locale) override {
+  }
+  void HandleAccelerator(ash::LoginAcceleratorAction action) override {}
+  void ShowAccountAccessHelpApp(gfx::NativeWindow parent_window) override {}
+  void ShowParentAccessHelpApp() override {}
+  void OnFocusLeavingSystemTray(bool reverse) override {}
+  void OnSystemTrayBubbleShown() override {}
+  void OnLoginScreenShown() override {}
+  views::Widget* GetLoginWindowWidget() override { return nullptr; }
+
+ private:
+  raw_ptr<AmeliaSessionControllerClient> session_client_;
+  std::string username_;
+  ash::amelia::AmeliaLockAuthenticator authenticator_;
+};
+
+class AmeliaLogindLockBridge final {
+ public:
+  AmeliaLogindLockBridge(scoped_refptr<dbus::Bus> bus,
+                         AmeliaSessionControllerClient* session_client)
+      : bus_(std::move(bus)), session_client_(session_client) {}
+
+  AmeliaLogindLockBridge(const AmeliaLogindLockBridge&) = delete;
+  AmeliaLogindLockBridge& operator=(const AmeliaLogindLockBridge&) = delete;
+  ~AmeliaLogindLockBridge() = default;
+
+  void Start(const std::string& session_id) {
+    if (!bus_ || session_id.empty()) {
+      return;
+    }
+    manager_proxy_ = bus_->GetObjectProxy(
+        "org.freedesktop.login1", dbus::ObjectPath("/org/freedesktop/login1"));
+    dbus::MethodCall call("org.freedesktop.login1.Manager", "GetSession");
+    dbus::MessageWriter writer(&call);
+    writer.AppendString(session_id);
+    manager_proxy_->CallMethod(
+        &call, dbus::ObjectProxy::TIMEOUT_USE_DEFAULT,
+        base::BindOnce(&AmeliaLogindLockBridge::OnSessionResolved,
+                       weak_factory_.GetWeakPtr()));
+  }
+
+ private:
+  void OnSessionResolved(dbus::Response* response) {
+    if (!response) {
+      return;
+    }
+    dbus::MessageReader reader(response);
+    dbus::ObjectPath session_path;
+    if (!reader.PopObjectPath(&session_path)) {
+      return;
+    }
+    session_proxy_ =
+        bus_->GetObjectProxy("org.freedesktop.login1", session_path);
+    session_proxy_->ConnectToSignal(
+        "org.freedesktop.login1.Session", "Lock",
+        base::BindRepeating(&AmeliaLogindLockBridge::OnLock,
+                            weak_factory_.GetWeakPtr()),
+        base::BindOnce(&AmeliaLogindLockBridge::OnSignalConnected,
+                       weak_factory_.GetWeakPtr()));
+    session_proxy_->ConnectToSignal(
+        "org.freedesktop.login1.Session", "Unlock",
+        base::BindRepeating(&AmeliaLogindLockBridge::OnUnlock,
+                            weak_factory_.GetWeakPtr()),
+        base::BindOnce(&AmeliaLogindLockBridge::OnSignalConnected,
+                       weak_factory_.GetWeakPtr()));
+  }
+
+  void OnLock(dbus::Signal* signal) {
+    session_client_->SetSessionState(session_manager::SessionState::LOCKED);
+    if (ash::LoginScreen* login_screen = ash::LoginScreen::Get()) {
+      login_screen->ShowLockScreen();
+    }
+  }
+
+  void OnUnlock(dbus::Signal* signal) {
+    session_client_->SetSessionState(session_manager::SessionState::ACTIVE);
+  }
+
+  void OnSignalConnected(const std::string& interface_name,
+                         const std::string& signal_name, bool success) {
+    if (!success) {
+      LOG(WARNING) << "Unable to subscribe to logind " << signal_name;
+    }
+  }
+
+  scoped_refptr<dbus::Bus> bus_;
+  raw_ptr<dbus::ObjectProxy> manager_proxy_ = nullptr;
+  raw_ptr<dbus::ObjectProxy> session_proxy_ = nullptr;
+  raw_ptr<AmeliaSessionControllerClient> session_client_;
+  base::WeakPtrFactory<AmeliaLogindLockBridge> weak_factory_{this};
 };
 
 class AmeliaSecurityDelegate final : public exo::SecurityDelegate {
@@ -1371,14 +1543,24 @@ int main(int argc, char** argv) {
   auto shelf_controller =
       std::make_unique<ash::amelia::AmeliaShelfController>();
   auto theme_sync = std::make_unique<ash::amelia::AmeliaThemeSync>();
+  std::unique_ptr<ash::FreedesktopNotificationsHost> notifications_host;
+  if (!use_fake_dbus) {
+    notifications_host = ash::FreedesktopNotificationsHost::Create();
+  }
 
   auto session_client = std::make_unique<AmeliaSessionControllerClient>(
       shell->session_controller(), signin_prefs.get(), user_prefs.get(),
-      run_loop.QuitClosure());
+      session_manager.get(), run_loop.QuitClosure());
   shell->session_controller()->SetClient(session_client.get());
 
   const LinuxUserIdentity linux_user = ResolveLinuxUserIdentity();
   const AccountId account_id = AccountId::FromUserEmail(linux_user.email);
+  auto login_client = std::make_unique<AmeliaLoginScreenClient>(
+      session_client.get(),
+      linux_user.email.substr(0, linux_user.email.find('@')));
+  if (ash::LoginScreen* login_screen = ash::LoginScreen::Get()) {
+    login_screen->SetClient(login_client.get());
+  }
   user_manager->EnsureUser(account_id, user_manager::UserType::kRegular, true);
   session_manager->CreateSession(account_id, linux_user.user_hash, false,
                                  false);
@@ -1393,11 +1575,21 @@ int main(int argc, char** argv) {
   shell->session_controller()->SetUserSessionOrder({1});
 
   ash::SessionInfo session_info;
-  session_info.can_lock_screen = false;
+  session_info.can_lock_screen = true;
   session_info.state = session_manager::SessionState::ACTIVE;
-  shell->session_controller()->SetSessionInfo(session_info);
+  session_client->UpdateSessionInfo(session_info);
   session_manager->SetSessionState(session_manager::SessionState::ACTIVE);
   shell->session_controller()->NotifyFirstSessionReady();
+  std::unique_ptr<AmeliaLogindLockBridge> logind_lock_bridge;
+  const bool nested_x11 = cmd->GetSwitchValueASCII("ozone-platform") == "x11";
+  if (system_bus && !use_fake_dbus &&
+      (!nested_x11 || cmd->HasSwitch("amelia-allow-nested-lock"))) {
+    const char* session_id = std::getenv("XDG_SESSION_ID");
+    logind_lock_bridge = std::make_unique<AmeliaLogindLockBridge>(
+        system_bus, session_client.get());
+    logind_lock_bridge->Start(session_id ? session_id : "");
+  }
+
   RestorePersistedSettings(shell, user_prefs.get(), account_id);
   app_list_client->Initialize(shell->app_list_controller(), user_data_dir);
   shelf_controller->Initialize(app_list_client.get(), user_data_dir);
@@ -1546,6 +1738,8 @@ int main(int argc, char** argv) {
     close(sig_pipe[1]);
   }
 
+  logind_lock_bridge.reset();
+  notifications_host.reset();
   user_prefs->CommitPendingWrite();
   local_state->CommitPendingWrite();
   wayland_server.reset();
@@ -1566,6 +1760,7 @@ int main(int argc, char** argv) {
   shell->app_list_controller()->SetClient(nullptr);
   shell->system_tray_model()->SetClient(nullptr);
   shell->accessibility_controller()->SetClient(nullptr);
+  login_client.reset();
   session_client.reset();
   app_list_client.reset();
   tray_client.reset();

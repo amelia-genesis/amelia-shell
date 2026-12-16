@@ -173,6 +173,25 @@ case ":${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:" in
   *) export XDG_DATA_DIRS="$AMELIA_DATA_DIR:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}" ;;
 esac
 export GTK_THEME="${AMELIA_GTK_THEME:-Amelia-MD3}"
+AMELIA_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/amelia-shell"
+if [[ -z "${QT_QPA_PLATFORMTHEME:-}" ]]; then
+  for plugin in /usr/lib*/qt6/plugins/platformthemes/libqt6ct.so /usr/lib/qt6/plugins/platformthemes/libqt6ct.so; do
+    if [[ -f "$plugin" ]]; then
+      export QT_QPA_PLATFORMTHEME=qt6ct
+      export QT6CT_CONFIG_DIR="$AMELIA_CONFIG_DIR/qt6ct"
+      break
+    fi
+  done
+  if [[ -z "${QT_QPA_PLATFORMTHEME:-}" ]]; then
+    for plugin in /usr/lib*/qt5/plugins/platformthemes/libqt5ct.so /usr/lib/qt5/plugins/platformthemes/libqt5ct.so; do
+      if [[ -f "$plugin" ]]; then
+        export QT_QPA_PLATFORMTHEME=qt5ct
+        export QT5CT_CONFIG_DIR="$AMELIA_CONFIG_DIR/qt5ct"
+        break
+      fi
+    done
+  fi
+fi
 export GSETTINGS_BACKEND="keyfile"
 export GSK_RENDERER="${AMELIA_GSK_RENDERER:-gl}"
 if command -v gsettings >/dev/null 2>&1; then
