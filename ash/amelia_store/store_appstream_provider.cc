@@ -370,8 +370,8 @@ std::string ResolveLocalPngIconUrl(const std::string& icon_name) {
   if (std::find(themes.begin(), themes.end(), "Adwaita") == themes.end()) {
     themes.emplace_back("Adwaita");
   }
-  constexpr std::array<const char*, 5> kSizes = {"128x128", "64x64", "48x48",
-                                                 "256x256", "32x32"};
+  constexpr std::array<const char*, 6> kSizes = {"192x192", "128x128", "64x64",
+                                                 "48x48",   "256x256", "32x32"};
   for (const std::string& theme : themes) {
     for (const base::FilePath& root : base_dirs) {
       for (const char* sz : kSizes) {

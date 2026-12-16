@@ -47,9 +47,9 @@ constexpr std::array<std::string_view, 9> kTerminalCandidates = {
     "xfce4-terminal", "konsole",        "xterm",
 };
 
-constexpr std::array<std::string_view, 10> kIconSizes = {
-    "scalable", "128x128", "96x96", "64x64", "48x48",
-    "256x256",  "512x512", "32x32", "24x24", "16x16",
+constexpr std::array<std::string_view, 11> kIconSizes = {
+    "scalable", "192x192", "128x128", "96x96", "64x64", "48x48",
+    "256x256",  "512x512", "32x32",   "24x24", "16x16",
 };
 
 constexpr std::array<std::string_view, 5> kIconThemes = {

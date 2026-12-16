@@ -158,8 +158,8 @@ base::FilePath FindThemeIconFile(
 
   const std::vector<std::string> themes =
       ResolveIconThemeChain(active_theme, base_dirs);
-  constexpr std::array<const char*, 5> kSizes = {"64x64", "48x48", "32x32",
-                                                 "scalable", "24x24"};
+  constexpr std::array<const char*, 6> kSizes = {"192x192", "64x64",   "48x48",
+                                                 "32x32",   "scalable", "24x24"};
   constexpr std::array<const char*, 7> kContexts = {
       "apps", "places", "categories", "emblems", "devices", "mimetypes",
       "status"};
