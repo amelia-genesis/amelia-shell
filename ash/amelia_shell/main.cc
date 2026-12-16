@@ -41,12 +41,15 @@
 #include "ash/host/ash_window_tree_host.h"
 #include "ash/keyboard/ui/keyboard_ui.h"
 #include "ash/keyboard/ui/keyboard_ui_factory.h"
+#include "ash/login/ui/lock_screen.h"
 #include "ash/public/cpp/accessibility_controller_client.h"
 #include "ash/public/cpp/ambient/ambient_client.h"
 #include "ash/public/cpp/ash_prefs.h"
 #include "ash/public/cpp/child_accounts/parent_access_controller.h"
 #include "ash/public/cpp/login_screen.h"
 #include "ash/public/cpp/login_screen_client.h"
+#include "ash/public/cpp/login_screen_model.h"
+#include "ash/public/cpp/login_types.h"
 #include "ash/public/cpp/new_window_delegate.h"
 #include "ash/public/cpp/session/session_controller.h"
 #include "ash/public/cpp/session/session_controller_client.h"
@@ -63,8 +66,8 @@
 #include "ash/style/typography.h"
 #include "ash/system/model/system_tray_model.h"
 #include "ash/system/night_light/night_light_controller_impl.h"
-#include "ash/system/notification_center/freedesktop_notifications_host.h"
 #include "ash/wallpaper/wallpaper_controller_impl.h"
+#include "chromeos/ash/components/login/auth/auth_events_recorder.h"
 #include "base/at_exit.h"
 #include "base/base_paths.h"
 #include "base/command_line.h"
@@ -1040,10 +1043,16 @@ class AmeliaSessionControllerClient final
   }
 
   void RequestLockScreen() override {
+    if (ash::LockScreen::HasInstance()) {
+      return;
+    }
     SetSessionState(session_manager::SessionState::LOCKED);
     if (ash::LoginScreen* login_screen = ash::LoginScreen::Get()) {
       login_screen->ShowLockScreen();
     }
+  }
+  base::WeakPtr<AmeliaSessionControllerClient> GetWeakPtr() {
+    return weak_factory_.GetWeakPtr();
   }
   void RequestSignOut() override {
     if (quit_closure_) {
@@ -1079,6 +1088,7 @@ class AmeliaSessionControllerClient final
   raw_ptr<session_manager::SessionManager> manager_;
   ash::SessionInfo session_info_;
   base::OnceClosure quit_closure_;
+  base::WeakPtrFactory<AmeliaSessionControllerClient> weak_factory_{this};
 };
 
 class AmeliaLoginScreenClient final : public ash::LoginScreenClient {
@@ -1104,15 +1114,15 @@ class AmeliaLoginScreenClient final : public ash::LoginScreenClient {
     authenticator_.AuthenticatePassword(
         username_, password,
         base::BindOnce(
-            [](AmeliaSessionControllerClient* session_client,
+            [](base::WeakPtr<AmeliaSessionControllerClient> session_client,
                base::OnceCallback<void(bool)> callback, bool success) {
-              if (success) {
+              std::move(callback).Run(success);
+              if (success && session_client) {
                 session_client->SetSessionState(
                     session_manager::SessionState::ACTIVE);
               }
-              std::move(callback).Run(success);
             },
-            session_client_, std::move(callback)));
+            session_client_->GetWeakPtr(), std::move(callback)));
   }
 
   void AuthenticateUserWithEasyUnlock(const AccountId& account_id) override {}
@@ -1167,18 +1177,29 @@ class AmeliaLogindLockBridge final {
   ~AmeliaLogindLockBridge() = default;
 
   void Start(const std::string& session_id) {
-    if (!bus_ || session_id.empty()) {
+    if (!bus_) {
       return;
     }
     manager_proxy_ = bus_->GetObjectProxy(
         "org.freedesktop.login1", dbus::ObjectPath("/org/freedesktop/login1"));
-    dbus::MethodCall call("org.freedesktop.login1.Manager", "GetSession");
-    dbus::MessageWriter writer(&call);
-    writer.AppendString(session_id);
-    manager_proxy_->CallMethod(
-        &call, dbus::ObjectProxy::TIMEOUT_USE_DEFAULT,
-        base::BindOnce(&AmeliaLogindLockBridge::OnSessionResolved,
-                       weak_factory_.GetWeakPtr()));
+    if (!session_id.empty()) {
+      dbus::MethodCall call("org.freedesktop.login1.Manager", "GetSession");
+      dbus::MessageWriter writer(&call);
+      writer.AppendString(session_id);
+      manager_proxy_->CallMethod(
+          &call, dbus::ObjectProxy::TIMEOUT_USE_DEFAULT,
+          base::BindOnce(&AmeliaLogindLockBridge::OnSessionResolved,
+                         weak_factory_.GetWeakPtr()));
+    } else {
+      dbus::MethodCall call("org.freedesktop.login1.Manager",
+                            "GetSessionByPID");
+      dbus::MessageWriter writer(&call);
+      writer.AppendUint32(static_cast<uint32_t>(getpid()));
+      manager_proxy_->CallMethod(
+          &call, dbus::ObjectProxy::TIMEOUT_USE_DEFAULT,
+          base::BindOnce(&AmeliaLogindLockBridge::OnSessionResolved,
+                         weak_factory_.GetWeakPtr()));
+    }
   }
 
  private:
@@ -1208,6 +1229,9 @@ class AmeliaLogindLockBridge final {
   }
 
   void OnLock(dbus::Signal* signal) {
+    if (ash::LockScreen::HasInstance()) {
+      return;
+    }
     session_client_->SetSessionState(session_manager::SessionState::LOCKED);
     if (ash::LoginScreen* login_screen = ash::LoginScreen::Get()) {
       login_screen->ShowLockScreen();
@@ -1440,6 +1464,7 @@ int main(int argc, char** argv) {
       std::make_unique<AmeliaUserManagerDelegate>(), local_state.get());
   user_manager->Initialize();
   session_manager->OnUserManagerCreated(user_manager.get());
+  auto auth_events_recorder = ash::AuthEventsRecorder::CreateForTesting();
 
   const bool use_fake_dbus = cmd->HasSwitch("amelia-fake-dbus");
 
@@ -1543,10 +1568,6 @@ int main(int argc, char** argv) {
   auto shelf_controller =
       std::make_unique<ash::amelia::AmeliaShelfController>();
   auto theme_sync = std::make_unique<ash::amelia::AmeliaThemeSync>();
-  std::unique_ptr<ash::FreedesktopNotificationsHost> notifications_host;
-  if (!use_fake_dbus) {
-    notifications_host = ash::FreedesktopNotificationsHost::Create();
-  }
 
   auto session_client = std::make_unique<AmeliaSessionControllerClient>(
       shell->session_controller(), signin_prefs.get(), user_prefs.get(),
@@ -1571,8 +1592,17 @@ int main(int argc, char** argv) {
   user_session.user_info.account_id = account_id;
   user_session.user_info.display_name = linux_user.display_name;
   user_session.user_info.display_email = linux_user.email;
+  ash::LoginUserInfo login_user;
+  login_user.basic_user_info = user_session.user_info;
+  login_user.is_signed_in = true;
+  login_user.can_remove = false;
   shell->session_controller()->UpdateUserSession(std::move(user_session));
   shell->session_controller()->SetUserSessionOrder({1});
+  if (ash::LoginScreen* login_screen = ash::LoginScreen::Get()) {
+    if (ash::LoginScreenModel* model = login_screen->GetModel()) {
+      model->SetUserList({login_user});
+    }
+  }
 
   ash::SessionInfo session_info;
   session_info.can_lock_screen = true;
@@ -1739,7 +1769,9 @@ int main(int argc, char** argv) {
   }
 
   logind_lock_bridge.reset();
-  notifications_host.reset();
+  if (ash::LockScreen::HasInstance()) {
+    ash::LockScreen::Get()->Destroy();
+  }
   user_prefs->CommitPendingWrite();
   local_state->CommitPendingWrite();
   wayland_server.reset();
@@ -1805,6 +1837,7 @@ int main(int argc, char** argv) {
   system_monitor.reset();
   wm_state.reset();
   ax_platform.reset();
+  auth_events_recorder.reset();
   session_manager.reset();
   user_manager->Destroy();
   user_manager.reset();

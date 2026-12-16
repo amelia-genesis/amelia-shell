@@ -33,6 +33,7 @@
 #include "base/files/file_util.h"
 #include "base/functional/callback.h"
 #include "base/path_service.h"
+#include "base/process/kill.h"
 #include "base/process/launch.h"
 #include "base/time/time.h"
 #include "chromeos/ash/components/audio/system_sounds_delegate_impl.h"
@@ -87,6 +88,9 @@ base::FilePath GetScreenshotsDir() {
 }
 
 void OpenCaptureFile(const base::FilePath& file_path) {
+  if (file_path.empty()) {
+    return;
+  }
   base::LaunchOptions options;
   ApplySessionDisplayEnv(&options);
   base::Process process =

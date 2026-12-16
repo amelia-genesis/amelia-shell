@@ -15,7 +15,9 @@
 #include "ash/wm/window_util.h"
 #include "chromeos/components/mahi/public/cpp/mahi_util.h"
 #include "components/app_restore/window_properties.h"
+#if !defined(AMELIA_STANDALONE)
 #include "components/live_caption/views/caption_bubble.h"
+#endif
 #include "ui/aura/client/aura_constants.h"
 #include "ui/aura/window.h"
 #include "ui/base/mojom/ui_base_types.mojom-shared.h"
@@ -133,11 +135,11 @@ aura::Window* GetDefaultParentForWindow(aura::Window* window,
         kShellWindowId_DragImageAndTooltipContainer);
   }
 
-  // Live caption bubble always goes into its dedicated container, above the
-  // float, always-on-top and shelf containers for example.
+#if !defined(AMELIA_STANDALONE)
   if (window->GetProperty(captions::kIsCaptionBubbleKey)) {
     return target_root->GetChildById(kShellWindowId_LiveCaptionContainer);
   }
+#endif
 
   // The MahiMenu always goes into the settings bubble container, this ensures
   // that it is displayed on top of the MahiPanelWidget which can often

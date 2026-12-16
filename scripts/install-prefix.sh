@@ -23,11 +23,17 @@ install -d \
   "${LIB_ROOT}/amelia-shell" \
   "${LIBEXEC_ROOT}"
 
+if [[ "${LIBDIR}" == "${PREFIX}/lib" ]]; then
+  BIN_REL="../lib/amelia-shell"
+else
+  BIN_REL="${LIBDIR}/amelia-shell"
+fi
+
 install -m 0755 "${OUT_DIR}/amelia-shell" "${LIB_ROOT}/amelia-shell/amelia-shell"
-ln -sfn "${LIBDIR}/amelia-shell/amelia-shell" "${ROOT}/bin/amelia-shell"
+ln -sfn "${BIN_REL}/amelia-shell" "${ROOT}/bin/amelia-shell"
 
 install -m 0755 "${OUT_DIR}/amelia-store-ui" "${LIB_ROOT}/amelia-shell/amelia-store-ui"
-ln -sfn "${LIBDIR}/amelia-shell/amelia-store-ui" "${ROOT}/bin/amelia-store-ui"
+ln -sfn "${BIN_REL}/amelia-store-ui" "${ROOT}/bin/amelia-store-ui"
 
 install -m 0755 debian/bin/amelia-session "${ROOT}/bin/amelia-session"
 install -m 0755 debian/bin/amelia-shell-ctl "${ROOT}/bin/amelia-shell-ctl"

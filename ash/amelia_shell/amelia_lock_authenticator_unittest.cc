@@ -86,5 +86,5 @@ TEST(AmeliaLockAuthenticatorTest, RejectsConcurrentAuthentication) {
   EXPECT_TRUE(first_success);
 }
 
-}  // namespace
-}  // namespace ash::amelia
+}
+}

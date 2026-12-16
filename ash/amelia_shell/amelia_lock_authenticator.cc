@@ -22,6 +22,36 @@ struct PamConversationData {
   const std::string* password;
 };
 
+void SecureZeroBytes(char* data, size_t len) {
+  if (!data || len == 0) {
+    return;
+  }
+  volatile char* ptr = data;
+  for (size_t i = 0; i < len; ++i) {
+    ptr[i] = 0;
+  }
+}
+
+void SecureZeroString(std::string* value) {
+  if (value && !value->empty()) {
+    SecureZeroBytes(value->data(), value->size());
+    value->clear();
+  }
+}
+
+void FreePamResponses(pam_response* responses, int count) {
+  if (!responses) {
+    return;
+  }
+  for (int i = 0; i < count; ++i) {
+    if (responses[i].resp) {
+      SecureZeroBytes(responses[i].resp, std::strlen(responses[i].resp));
+      std::free(responses[i].resp);
+    }
+  }
+  std::free(responses);
+}
+
 int PamConversation(int count, const pam_message** messages,
                     pam_response** responses, void* context) {
   if (count <= 0 || !messages || !responses || !context) {
@@ -41,19 +71,13 @@ int PamConversation(int count, const pam_message** messages,
       answer = data->username->c_str();
     } else if (messages[i]->msg_style != PAM_TEXT_INFO &&
                messages[i]->msg_style != PAM_ERROR_MSG) {
-      for (int j = 0; j < i; ++j) {
-        std::free(result[j].resp);
-      }
-      std::free(result);
+      FreePamResponses(result, i);
       return PAM_CONV_ERR;
     }
     if (answer) {
       result[i].resp = ::strdup(answer);
       if (!result[i].resp) {
-        for (int j = 0; j < i; ++j) {
-          std::free(result[j].resp);
-        }
-        std::free(result);
+        FreePamResponses(result, i);
         return PAM_BUF_ERR;
       }
     }
@@ -65,6 +89,7 @@ int PamConversation(int count, const pam_message** messages,
 
 bool AuthenticateWithPam(std::string username, std::string password) {
   if (username.empty() || password.empty()) {
+    SecureZeroString(&password);
     return false;
   }
   PamConversationData data{&username, &password};
@@ -75,14 +100,11 @@ bool AuthenticateWithPam(std::string username, std::string password) {
     result = pam_authenticate(handle, 0);
     pam_end(handle, result);
   }
-  volatile char* secret = password.data();
-  for (size_t i = 0; i < password.size(); ++i) {
-    secret[i] = 0;
-  }
+  SecureZeroString(&password);
   return result == PAM_SUCCESS;
 }
 
-}  // namespace
+}
 
 AmeliaLockAuthenticator::AmeliaLockAuthenticator(AuthBackendFn auth_backend)
     : auth_backend_(auth_backend ? std::move(auth_backend)
@@ -95,7 +117,8 @@ AmeliaLockAuthenticator::~AmeliaLockAuthenticator() = default;
 void AmeliaLockAuthenticator::AuthenticatePassword(std::string username,
                                                    std::string password,
                                                    AuthCallback callback) {
-  if (password.empty() || authentication_in_flight_) {
+  if (username.empty() || password.empty() || authentication_in_flight_) {
+    SecureZeroString(&password);
     std::move(callback).Run(false);
     return;
   }
@@ -104,7 +127,9 @@ void AmeliaLockAuthenticator::AuthenticatePassword(std::string username,
       FROM_HERE,
       base::BindOnce(
           [](AuthBackendFn backend, std::string user, std::string secret) {
-            return backend.Run(std::move(user), std::move(secret));
+            const bool ok = backend.Run(std::move(user), secret);
+            SecureZeroString(&secret);
+            return ok;
           },
           auth_backend_, std::move(username), std::move(password)),
       base::BindOnce(&AmeliaLockAuthenticator::OnAuthenticationComplete,
@@ -117,4 +142,4 @@ void AmeliaLockAuthenticator::OnAuthenticationComplete(AuthCallback callback,
   std::move(callback).Run(success);
 }
 
-}  // namespace ash::amelia
+}

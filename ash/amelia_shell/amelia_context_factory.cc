@@ -946,7 +946,7 @@ class AmeliaContextFactory::RootFrameSink final
       if (sk_sp<SkSurface> surface = SkSurfaces::WrapPixels(pm)) {
         owner_->RenderFrameToCanvas(frame, surface->getCanvas(),
                                     compositor_->frame_sink_id());
-        rendered = true;
+        rendered = !frame.render_pass_list.empty();
       }
     }
     if (!rendered) {
@@ -1456,6 +1456,10 @@ void AmeliaContextFactory::RenderFrameToCanvas(
     viz::CompositorFrame& frame, SkCanvas* canvas,
     const viz::FrameSinkId& frame_sink_id) {
   if (!canvas || frame.render_pass_list.empty()) {
+    for (auto& pass : frame.render_pass_list) {
+      FulfillPassCopyRequests(*pass, nullptr, gfx::Vector2d());
+    }
+    FailPendingCopyRequests(frame_sink_id);
     return;
   }
   std::unordered_map<uint64_t, viz::CompositorRenderPass*> passes_by_id;
@@ -1608,43 +1612,58 @@ void AmeliaContextFactory::RenderPassToCanvas(
             child_res[cr.id] = &cr;
           }
           const gfx::Rect child_rect = child_root_pass.output_rect;
-          sk_sp<SkSurface> child_surface;
-          if (!child_rect.IsEmpty()) {
-            child_surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(
-                child_rect.width(), child_rect.height()));
-          }
-          if (child_surface) {
-            SkCanvas* child_canvas = child_surface->getCanvas();
-            child_canvas->clear(SK_ColorTRANSPARENT);
-            child_canvas->translate(-child_rect.x(), -child_rect.y());
-            RenderPassToCanvas(child_frame, child_root_pass, child_passes,
-                               child_res, child_canvas, depth + 1);
-            FulfillPassCopyRequests(child_root_pass, child_canvas,
-                                    child_rect.origin().OffsetFromOrigin());
-            const bool use_alpha_layer = sqs && sqs->opacity < 1.0f;
+          const bool use_alpha_layer = sqs && sqs->opacity < 1.0f;
+          if (child_root_pass.copy_requests.empty()) {
             if (use_alpha_layer) {
               canvas->saveLayerAlphaf(&dst, std::clamp(sqs->opacity, 0.f, 1.f));
             }
             canvas->clipRect(dst);
             canvas->translate(quad->rect.x(), quad->rect.y());
             if (surf_quad->stretch_content_to_fill_bounds &&
-                !quad->rect.IsEmpty()) {
+                !quad->rect.IsEmpty() && !child_rect.IsEmpty()) {
               canvas->scale(static_cast<SkScalar>(quad->rect.width()) /
                                 child_rect.width(),
                             static_cast<SkScalar>(quad->rect.height()) /
                                 child_rect.height());
             }
             canvas->translate(-child_rect.x(), -child_rect.y());
-            canvas->drawImageRect(
-                child_surface->makeImageSnapshot(),
-                SkRect::MakeWH(child_rect.width(), child_rect.height()),
-                gfx::RectToSkRect(child_rect), SkSamplingOptions(), &paint,
-                SkCanvas::kFast_SrcRectConstraint);
+            RenderPassToCanvas(child_frame, child_root_pass, child_passes,
+                               child_res, canvas, depth + 1);
             if (use_alpha_layer) {
               canvas->restore();
             }
           } else {
-            FulfillPassCopyRequests(child_root_pass, nullptr, gfx::Vector2d());
+            sk_sp<SkSurface> child_surface;
+            if (!child_rect.IsEmpty()) {
+              child_surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(
+                  child_rect.width(), child_rect.height()));
+            }
+            if (child_surface) {
+              SkCanvas* child_canvas = child_surface->getCanvas();
+              child_canvas->clear(SK_ColorTRANSPARENT);
+              child_canvas->translate(-child_rect.x(), -child_rect.y());
+              RenderPassToCanvas(child_frame, child_root_pass, child_passes,
+                                 child_res, child_canvas, depth + 1);
+              FulfillPassCopyRequests(child_root_pass, child_canvas,
+                                      child_rect.origin().OffsetFromOrigin());
+              canvas->clipRect(dst);
+              canvas->translate(quad->rect.x(), quad->rect.y());
+              if (surf_quad->stretch_content_to_fill_bounds &&
+                  !quad->rect.IsEmpty() && !child_rect.IsEmpty()) {
+                canvas->scale(static_cast<SkScalar>(quad->rect.width()) /
+                                  child_rect.width(),
+                              static_cast<SkScalar>(quad->rect.height()) /
+                                  child_rect.height());
+              }
+              canvas->translate(-child_rect.x(), -child_rect.y());
+              canvas->drawImageRect(
+                  child_surface->makeImageSnapshot(),
+                  SkRect::MakeWH(child_rect.width(), child_rect.height()),
+                  gfx::RectToSkRect(child_rect), SkSamplingOptions(), &paint,
+                  SkCanvas::kFast_SrcRectConstraint);
+            } else {
+              FulfillPassCopyRequests(child_root_pass, nullptr, gfx::Vector2d());
+            }
           }
         } else {
           SkColor4f bg = surf_quad->default_background_color;
@@ -1733,7 +1752,16 @@ void AmeliaContextFactory::CreateVideoCapturer(
     uint32_t capture_version_source) {}
 
 void AmeliaContextFactory::EvictSurfaces(
-    const std::vector<viz::SurfaceId>& surface_ids) {}
+    const std::vector<viz::SurfaceId>& surface_ids) {
+  for (const viz::SurfaceId& surface_id : surface_ids) {
+    auto it = child_surfaces_.find(surface_id.frame_sink_id());
+    if (it != child_surfaces_.end() &&
+        it->second.latest_local_id == surface_id.local_surface_id()) {
+      child_surfaces_.erase(it);
+    }
+    FailPendingCopyRequests(surface_id.frame_sink_id());
+  }
+}
 
 void AmeliaContextFactory::Throttle(
     const std::vector<viz::FrameSinkId>& frame_sink_ids,
@@ -1775,8 +1803,19 @@ void AmeliaContextFactory::RequestCopyOfOutput(
     request->SendError(viz::CopyOutputResult::Error::kUnknown);
     return;
   }
+  const gfx::Size child_size =
+      child->second.frame.render_pass_list.back()->output_rect.size();
+  sk_sp<SkSurface> surface =
+      !child_size.IsEmpty()
+          ? SkSurfaces::Raster(SkImageInfo::MakeN32Premul(
+                child_size.width(), child_size.height()))
+          : nullptr;
+  if (!surface) {
+    request->SendError(viz::CopyOutputResult::Error::kUnknown);
+    return;
+  }
   pending_copy_requests_[frame_sink_id].push_back(std::move(request));
-  ScheduleRootRedraws();
+  RenderFrameToCanvas(child->second.frame, surface->getCanvas(), frame_sink_id);
 }
 
 void AmeliaContextFactory::UpdateDebugRendererSettings(

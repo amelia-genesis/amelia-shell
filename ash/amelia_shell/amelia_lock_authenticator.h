@@ -32,6 +32,6 @@ class AmeliaLockAuthenticator {
   base::WeakPtrFactory<AmeliaLockAuthenticator> weak_factory_{this};
 };
 
-}  // namespace ash::amelia
+}
 
 #endif

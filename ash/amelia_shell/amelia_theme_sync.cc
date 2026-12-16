@@ -411,7 +411,8 @@ void AmeliaThemeSync::SyncNow() {
       ToHexRgb(app_base_shaded).c_str(), ToHexRgb(on_surface_variant).c_str(),
       ToHexRgb(base_elevated).c_str(), ToHexRgb(on_surface).c_str(),
       ToHexRgb(base_elevated).c_str(), ToHexRgb(on_surface).c_str(),
-      ToHexRgb(app_base_shaded).c_str(), ToHexRgb(app_base_shaded).c_str(),
+      is_dark ? "rgba(0, 0, 0, 0.36)" : "rgba(0, 0, 0, 0.07)",
+      ToHexRgb(app_base_shaded).c_str(),
       ToHexRgb(base_elevated).c_str(), ToHexRgb(on_surface).c_str(),
       css_font.c_str(), ToHexRgb(app_base_shaded).c_str(),
       ToHexRgb(on_surface).c_str(), ToHexRgb(on_surface).c_str());
@@ -471,25 +472,44 @@ void AmeliaThemeSync::SyncNow() {
   }
 
   const base::FilePath shell_config = config_home.Append("amelia-shell");
-  const std::vector<SkColor> palette_colors = {
-      app_base,           on_surface,         base_elevated,
-      on_surface,         primary_container,  on_primary_container,
-      app_base_shaded,    on_surface_variant, primary,
-      on_primary,         primary_container,  on_primary_container,
-      app_base,           on_surface,         base_elevated,
-      on_surface_variant, error_color,        on_error};
-  std::string palette;
-  for (size_t i = 0; i < palette_colors.size(); ++i) {
-    if (i) {
-      palette += ", ";
+  auto join_palette = [](const std::vector<SkColor>& colors) {
+    std::string out;
+    for (size_t i = 0; i < colors.size(); ++i) {
+      if (i) {
+        out += ", ";
+      }
+      out += ToHexRgb(colors[i]);
     }
-    palette += ToHexRgb(palette_colors[i]);
-  }
-  const std::string qt_palette = "[ColorScheme]\nactive_colors=" + palette +
-                                 "\ndisabled_colors=" + palette +
-                                 "\ninactive_colors=" + palette + "\n";
+    return out;
+  };
+  const std::vector<SkColor> active_colors = {
+      on_surface,         app_base_shaded,      base_elevated,
+      base_elevated,      app_base_shaded,      app_base_shaded,
+      on_surface,         on_primary,           on_surface,
+      base_elevated,      app_base,             app_base_shaded,
+      primary,            on_primary,           primary,
+      primary,            app_base_shaded,      app_base,
+      base_elevated,      on_surface,           on_surface_variant,
+      primary};
+  const std::vector<SkColor> disabled_colors = {
+      on_surface_variant, app_base_shaded,      base_elevated,
+      base_elevated,      app_base_shaded,      app_base_shaded,
+      on_surface_variant, on_primary,           on_surface_variant,
+      app_base,           app_base,             app_base_shaded,
+      primary_container,  on_primary_container, on_surface_variant,
+      on_surface_variant, app_base_shaded,      app_base,
+      base_elevated,      on_surface_variant,   on_surface_variant,
+      primary_container};
+  const std::string active_palette = join_palette(active_colors);
+  const std::string disabled_palette = join_palette(disabled_colors);
+  const std::string qt_palette = "[ColorScheme]\nactive_colors=" +
+                                 active_palette + "\ndisabled_colors=" +
+                                 disabled_palette + "\ninactive_colors=" +
+                                 active_palette + "\n";
   const std::string qt_font =
       ui_font + "," + std::to_string(gtk_pt) + ",-1,5,400,0,0,0,0,0";
+  const std::string qt_fixed =
+      "monospace," + std::to_string(gtk_pt) + ",-1,5,400,0,0,0,0,0";
   for (const std::string version : {"qt6ct", "qt5ct"}) {
     const base::FilePath qt_dir = shell_config.Append(version);
     WriteAtomicFile(qt_dir.Append("colors").Append("amelia-md3.conf"),
@@ -498,7 +518,8 @@ void AmeliaThemeSync::SyncNow() {
         qt_dir.Append(version + ".conf"),
         "[Appearance]\nstyle=Fusion\ncustom_palette=true\ncolor_scheme_path=" +
             qt_dir.Append("colors").Append("amelia-md3.conf").value() +
-            "\nicon_theme=" + icon_theme + "\nfont=\"" + qt_font + "\"\n");
+            "\nicon_theme=" + icon_theme + "\n\n[Fonts]\ngeneral=\"" +
+            qt_font + "\"\nfixed=\"" + qt_fixed + "\"\n");
   }
   auto rgb = [](SkColor color) {
     return base::StringPrintf("%d,%d,%d", SkColorGetR(color),
@@ -535,4 +556,4 @@ void AmeliaThemeSync::SyncNow() {
       base::BindOnce(&RunGSettingsBatch, std::move(gsettings_cmds)));
 }
 
-}  // namespace ash::amelia
+}

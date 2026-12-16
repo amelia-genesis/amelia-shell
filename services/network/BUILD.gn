@@ -565,10 +565,6 @@ source_set("tests") {
       "p2p/socket_test_utils.h",
       "p2p/socket_udp_unittest.cc",
     ]
-    deps += [
-      "//components/webrtc:fake_ssl_socket",
-      "//components/webrtc:features",
-    ]
   }
 
   if (enable_disk_cache_sql_backend) {
@@ -663,6 +659,13 @@ source_set("tests") {
     "//testing/gtest",
     "//third_party/abseil-cpp:absl",
   ]
+
+  if (is_p2p_enabled) {
+    deps += [
+      "//components/webrtc:fake_ssl_socket",
+      "//components/webrtc:features",
+    ]
+  }
 
   if (is_ct_supported) {
     sources += [

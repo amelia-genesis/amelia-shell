@@ -11,7 +11,7 @@ server, sommelier Wayland/Xwayland bridge, and xdg-desktop-portal-ash).
 
 Common modes:
   Display manager (GDM3/SDDM/LightDM):
-    Install the amelia-shell .deb and select "Amelia Shell" at login.
+    Install amelia-shell and select "Amelia Shell" at login.
   Bare-metal TTY (DRM/KMS via libseat):
     amelia-session
   Nested window inside an existing desktop (fully isolated from host DE):
@@ -174,19 +174,21 @@ case ":${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:" in
 esac
 export GTK_THEME="${AMELIA_GTK_THEME:-Amelia-MD3}"
 AMELIA_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/amelia-shell"
+case ":${XDG_CONFIG_DIRS:-/etc/xdg}:" in
+  *":$AMELIA_CONFIG_DIR:"*) ;;
+  *) export XDG_CONFIG_DIRS="$AMELIA_CONFIG_DIR:${XDG_CONFIG_DIRS:-/etc/xdg}" ;;
+esac
 if [[ -z "${QT_QPA_PLATFORMTHEME:-}" ]]; then
-  for plugin in /usr/lib*/qt6/plugins/platformthemes/libqt6ct.so /usr/lib/qt6/plugins/platformthemes/libqt6ct.so; do
+  for plugin in /usr/lib/*/qt6/plugins/platformthemes/libqt6ct.so /usr/lib*/qt6/plugins/platformthemes/libqt6ct.so /usr/lib/qt6/plugins/platformthemes/libqt6ct.so; do
     if [[ -f "$plugin" ]]; then
       export QT_QPA_PLATFORMTHEME=qt6ct
-      export QT6CT_CONFIG_DIR="$AMELIA_CONFIG_DIR/qt6ct"
       break
     fi
   done
   if [[ -z "${QT_QPA_PLATFORMTHEME:-}" ]]; then
-    for plugin in /usr/lib*/qt5/plugins/platformthemes/libqt5ct.so /usr/lib/qt5/plugins/platformthemes/libqt5ct.so; do
+    for plugin in /usr/lib/*/qt5/plugins/platformthemes/libqt5ct.so /usr/lib*/qt5/plugins/platformthemes/libqt5ct.so /usr/lib/qt5/plugins/platformthemes/libqt5ct.so; do
       if [[ -f "$plugin" ]]; then
         export QT_QPA_PLATFORMTHEME=qt5ct
-        export QT5CT_CONFIG_DIR="$AMELIA_CONFIG_DIR/qt5ct"
         break
       fi
     done
@@ -394,20 +396,19 @@ if [[ "$HAS_SOMMELIER" == "1" ]]; then
 fi
 
 if command -v dbus-update-activation-environment >/dev/null 2>&1 && [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
+  ENV_VARS=(
+    DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP
+    XDG_DATA_DIRS XDG_CONFIG_DIRS GTK_THEME GTK_ICON_THEME GSETTINGS_BACKEND FONTCONFIG_FILE GSK_RENDERER
+    MOZ_ENABLE_WAYLAND QT_QPA_PLATFORM SDL_VIDEODRIVER CLUTTER_BACKEND
+  )
+  if [[ -n "${QT_QPA_PLATFORMTHEME:-}" ]]; then
+    ENV_VARS+=(QT_QPA_PLATFORMTHEME)
+  fi
   if [[ "$IS_NESTED" == "1" ]]; then
-    dbus-update-activation-environment \
-      DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP \
-      XDG_DATA_DIRS GTK_THEME GTK_ICON_THEME GSETTINGS_BACKEND FONTCONFIG_FILE GSK_RENDERER \
-      MOZ_ENABLE_WAYLAND QT_QPA_PLATFORM SDL_VIDEODRIVER CLUTTER_BACKEND 2>/dev/null || true
+    dbus-update-activation-environment "${ENV_VARS[@]}" 2>/dev/null || true
   else
-    dbus-update-activation-environment --systemd \
-      DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP \
-      XDG_DATA_DIRS GTK_THEME GTK_ICON_THEME GSETTINGS_BACKEND FONTCONFIG_FILE GSK_RENDERER \
-      MOZ_ENABLE_WAYLAND QT_QPA_PLATFORM SDL_VIDEODRIVER CLUTTER_BACKEND 2>/dev/null || \
-    dbus-update-activation-environment \
-      DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP \
-      XDG_DATA_DIRS GTK_THEME GTK_ICON_THEME GSETTINGS_BACKEND FONTCONFIG_FILE GSK_RENDERER \
-      MOZ_ENABLE_WAYLAND QT_QPA_PLATFORM SDL_VIDEODRIVER CLUTTER_BACKEND 2>/dev/null || true
+    dbus-update-activation-environment --systemd "${ENV_VARS[@]}" 2>/dev/null || \
+    dbus-update-activation-environment "${ENV_VARS[@]}" 2>/dev/null || true
   fi
 fi
 

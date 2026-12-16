@@ -18,6 +18,8 @@ TEST(FreedesktopNotificationsMarkupTest, StripsTagsAndDecodesEntities) {
 
 TEST(FreedesktopNotificationsMarkupTest, KeepsMalformedMarkupAsText) {
   EXPECT_EQ(u"2 < 3", SanitizeNotificationMarkup("2 < 3"));
+  EXPECT_EQ(u"1 < 2 && 4 > 3",
+            SanitizeNotificationMarkup("1 < 2 && 4 > 3"));
   EXPECT_EQ(u"plain", SanitizeNotificationMarkup("plain"));
 }
 

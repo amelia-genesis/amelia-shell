@@ -616,26 +616,30 @@ std::pair<bool, std::string> RunAppOpOnWorker(std::string method,
 }
 
 std::string GetDistroPackageRepoLabel() {
-  std::string contents;
-  if (!base::ReadFileToString(base::FilePath("/etc/os-release"), &contents)) {
-    return "System Packages";
-  }
-  for (const std::string& line :
-       base::SplitString(contents, "\n", base::TRIM_WHITESPACE,
-                         base::SPLIT_WANT_NONEMPTY)) {
-    constexpr std::string_view kPrefix = "NAME=";
-    if (!base::StartsWith(line, kPrefix)) {
-      continue;
+  static const std::string* cached_label = []() {
+    std::string contents;
+    if (base::ReadFileToString(base::FilePath("/etc/os-release"), &contents)) {
+      for (const std::string& line :
+           base::SplitString(contents, "\n", base::TRIM_WHITESPACE,
+                             base::SPLIT_WANT_NONEMPTY)) {
+        constexpr std::string_view kPrefix = "NAME=";
+        if (!base::StartsWith(line, kPrefix)) {
+          continue;
+        }
+        std::string name = line.substr(kPrefix.size());
+        if (name.size() >= 2 &&
+            ((name.front() == '"' && name.back() == '"') ||
+             (name.front() == '\'' && name.back() == '\''))) {
+          name = name.substr(1, name.size() - 2);
+        }
+        if (!name.empty()) {
+          return new std::string(std::move(name));
+        }
+      }
     }
-    std::string name = line.substr(kPrefix.size());
-    if (name.size() >= 2 && name.front() == '"' && name.back() == '"') {
-      name = name.substr(1, name.size() - 2);
-    }
-    if (!name.empty()) {
-      return name;
-    }
-  }
-  return "System Packages";
+    return new std::string("System Packages");
+  }();
+  return *cached_label;
 }
 
 StoreAppEntry::StoreAppEntry() = default;
