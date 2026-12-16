@@ -42,7 +42,9 @@ override_dh_auto_install:
 	install -m 0644 debian/amelia-store.desktop debian/amelia-shell/usr/share/applications/amelia-store.desktop
 	install -m 0644 debian/icons/Amelia-Icons/index.theme debian/amelia-shell/usr/share/icons/Amelia-Icons/index.theme
 	install -m 0644 debian/icons/Amelia-Icons-Dark/index.theme debian/amelia-shell/usr/share/icons/Amelia-Icons-Dark/index.theme
+	cp -a debian/icons/Amelia-Icons/192x192 debian/amelia-shell/usr/share/icons/Amelia-Icons/
 	cp -a debian/icons/Amelia-Icons/scalable debian/amelia-shell/usr/share/icons/Amelia-Icons/
+	cp -a debian/icons/Amelia-Icons/192x192 debian/amelia-shell/usr/share/icons/Amelia-Icons-Dark/
 	cp -a debian/icons/Amelia-Icons/scalable debian/amelia-shell/usr/share/icons/Amelia-Icons-Dark/
 	cp -a debian/icons/Amelia-Icons-Dark/scalable/. debian/amelia-shell/usr/share/icons/Amelia-Icons-Dark/scalable/
 	install -m 0644 debian/amelia-shell.desktop debian/amelia-shell/usr/share/wayland-sessions/amelia-shell.desktop

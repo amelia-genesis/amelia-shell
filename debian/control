@@ -105,7 +105,6 @@ Recommends:
  nautilus,
  network-manager-applet,
  packagekit,
- papirus-icon-theme,
  pavucontrol,
  pipewire-pulse,
  ptyxis,
