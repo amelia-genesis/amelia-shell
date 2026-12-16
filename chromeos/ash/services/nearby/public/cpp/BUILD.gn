@@ -2,21 +2,32 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+import("//services/network/public/cpp/features.gni")
+
 assert(is_chromeos)
 
 static_library("cpp") {
   sources = [
     "nearby_client_uuids.cc",
     "nearby_client_uuids.h",
-    "nearby_process_manager.cc",
-    "nearby_process_manager.h",
   ]
 
   deps = [
     "//base",
-    "//chromeos/ash/services/nearby/public/mojom",
-    "//components/keyed_service/core",
+    "//device/bluetooth/public/cpp",
   ]
+
+  if (is_p2p_enabled) {
+    sources += [
+      "nearby_process_manager.cc",
+      "nearby_process_manager.h",
+    ]
+
+    deps += [
+      "//chromeos/ash/services/nearby/public/mojom",
+      "//components/keyed_service/core",
+    ]
+  }
 }
 
 # Create separate build target to avoid circular dependencies with
