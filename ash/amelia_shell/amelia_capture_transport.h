@@ -23,10 +23,18 @@ namespace ash::amelia {
 
 class AmeliaCaptureTransport {
  public:
-  using ImageCallback =
-      base::OnceCallback<void(std::vector<uint8_t> image,
-                              const gfx::Size& size)>;
-  using CaptureSource = base::RepeatingCallback<void(ImageCallback)>;
+  enum class CaptureResult {
+    kSuccess,
+    kCancelled,
+    kFailed,
+  };
+  using ImageCallback = base::OnceCallback<void(
+      CaptureResult result,
+      std::vector<uint8_t> image,
+      const gfx::Size& size)>;
+  using CancelCallback = base::OnceClosure;
+  using CaptureSource =
+      base::RepeatingCallback<CancelCallback(ImageCallback)>;
   using PeerLookup = base::RepeatingCallback<std::optional<uid_t>(int)>;
 
   AmeliaCaptureTransport();
@@ -51,6 +59,7 @@ class AmeliaCaptureTransport {
     std::string request;
     bool awaiting_capture = false;
     uint64_t capture_generation = 0;
+    CancelCallback cancel_callback;
   };
 
   void OnReadable();
@@ -59,6 +68,7 @@ class AmeliaCaptureTransport {
   void HandleCaptureRequest(int fd);
   void OnCaptureResult(int fd,
                        uint64_t generation,
+                       CaptureResult result,
                        std::vector<uint8_t> image,
                        const gfx::Size& size);
   void RespondError(int fd, const char* text);

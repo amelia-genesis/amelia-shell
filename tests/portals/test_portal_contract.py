@@ -2,11 +2,13 @@ import os
 import pathlib
 import shutil
 import socket
+import struct
 import subprocess
 import tempfile
 import threading
 import time
 import unittest
+import urllib.parse
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 PORTAL_DIR = ROOT / "third_party" / "xdg-desktop-portal-ash"
@@ -80,8 +82,9 @@ def build_portal_daemon():
 
 
 class CapturePeer:
-    def __init__(self, socket_path):
+    def __init__(self, socket_path, responder=None):
         self.path = pathlib.Path(socket_path)
+        self.responder = responder
         self.capture_received = threading.Event()
         self.closed_by_remote = threading.Event()
         self._stop = threading.Event()
@@ -110,6 +113,7 @@ class CapturePeer:
                 connection.settimeout(0.05)
                 try:
                     received = b""
+                    responded = False
                     while not self._stop.is_set():
                         try:
                             chunk = connection.recv(64)
@@ -123,6 +127,9 @@ class CapturePeer:
                         received += chunk
                         if b"capture\n" in received:
                             self.capture_received.set()
+                            if self.responder is not None and not responded:
+                                responded = True
+                                self.responder(connection)
                 finally:
                     connection.close()
         except Exception as error:
@@ -145,6 +152,22 @@ class CapturePeer:
                 self.path.unlink()
         except OSError:
             pass
+
+
+def send_image_reply(connection, payload, width=1, height=1):
+    fd = os.memfd_create(
+        "amelia-test-capture", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING
+    )
+    try:
+        os.write(fd, payload)
+        os.lseek(fd, 0, os.SEEK_SET)
+        header = f"OK {width} {height} {len(payload)}\n".encode()
+        connection.sendmsg(
+            [header],
+            [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("i", fd))],
+        )
+    finally:
+        os.close(fd)
 
 
 class PortalContractTest(unittest.TestCase):
@@ -283,8 +306,10 @@ class PortalContractTest(unittest.TestCase):
             "portal daemon did not acquire its bus name",
         )
 
-    def start_peer(self):
-        self.peer = CapturePeer(self.session_dir / "capture.sock")
+    def start_peer(self, responder=None):
+        self.peer = CapturePeer(
+            self.session_dir / "capture.sock", responder=responder
+        )
         self.addCleanup(self.peer.stop)
         if self.peer.failure:
             self.fail(f"capture peer failed: {self.peer.failure}")
@@ -518,6 +543,71 @@ class PortalContractTest(unittest.TestCase):
         lines = self.completion_lines(handle)
         self.assertEqual(len(lines), 1, lines)
         self.assertIn("response=2", lines[0])
+        self.assertIsNone(self.portal.poll(), self.portal_log())
+
+    def test_cancelled_result_reports_cancelled(self):
+        self.start_harness(5000)
+        self.start_peer(
+            responder=lambda connection: connection.sendall(b"ERR cancelled\n")
+        )
+        handle = "/org/freedesktop/portal/desktop/request/test/cancel_reply_1"
+        state = self.start_screenshot(self.bus, handle)
+        self.wait_until(
+            lambda: state["done"], 3, "cancelled capture did not complete"
+        )
+        self.assert_response(state, 1, 0)
+        self.wait_until(
+            lambda: self.peer.closed_by_remote.is_set(),
+            3,
+            "portal did not close the capture peer connection",
+        )
+        self.wait_until(
+            lambda: len(self.completion_lines(handle)) == 1,
+            3,
+            "portal did not log exactly one completion",
+        )
+        self.settle()
+        lines = self.completion_lines(handle)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("response=1", lines[0])
+        self.assertIsNone(self.portal.poll(), self.portal_log())
+
+    def test_slow_consent_succeeds_with_configured_timeout(self):
+        self.start_harness(20000)
+        payload = b"\x89PNG\r\n\x1a\nslow"
+
+        def responder(connection):
+            time.sleep(5.5)
+            send_image_reply(connection, payload)
+
+        self.start_peer(responder)
+        handle = "/org/freedesktop/portal/desktop/request/test/slow_1"
+        started = time.monotonic()
+        state = self.start_screenshot(self.bus, handle)
+        self.wait_until(
+            lambda: self.peer.capture_received.is_set(),
+            3,
+            "portal did not send the capture request to the session socket",
+        )
+        self.wait_until(lambda: state["done"], 8, "slow capture did not complete")
+        elapsed = time.monotonic() - started
+        self.assertGreaterEqual(elapsed, 5.0)
+        results = self.assert_response(state, 0, 1)
+        uri = str(results["uri"])
+        self.assertTrue(uri.startswith("file://"), uri)
+        path = pathlib.Path(urllib.parse.unquote(uri[len("file://") :]))
+        self.assertTrue(path.is_file(), path)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(path.read_bytes(), payload)
+        self.wait_until(
+            lambda: len(self.completion_lines(handle)) == 1,
+            3,
+            "portal did not log exactly one completion",
+        )
+        self.settle()
+        lines = self.completion_lines(handle)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("response=0", lines[0])
         self.assertIsNone(self.portal.poll(), self.portal_log())
 
     def test_sender_disconnect_completes_once(self):

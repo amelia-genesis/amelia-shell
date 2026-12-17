@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <cstdlib>
 #include <cstring>
 #include <utility>
 
@@ -23,6 +24,25 @@ namespace {
 constexpr size_t kMaxRequestBytes = 64;
 constexpr size_t kMaxImageBytes = 64 * 1024 * 1024;
 constexpr size_t kMaxClients = 8;
+
+int CaptureTimeoutMs() {
+  const char* value = std::getenv("AMELIA_PORTAL_REQUEST_TIMEOUT_MS");
+  if (value == nullptr || value[0] == '\0') {
+    return 5000;
+  }
+  char* end = nullptr;
+  long parsed = std::strtol(value, &end, 10);
+  if (end == value || *end != '\0') {
+    return 5000;
+  }
+  if (parsed < 50) {
+    parsed = 50;
+  }
+  if (parsed > 60000) {
+    parsed = 60000;
+  }
+  return static_cast<int>(parsed);
+}
 
 std::optional<uid_t> LookupPeerUid(int fd) {
   struct ucred credentials {};
@@ -52,7 +72,7 @@ bool WriteAll(int fd, const uint8_t* data, size_t size) {
 }
 
 AmeliaCaptureTransport::AmeliaCaptureTransport()
-    : AmeliaCaptureTransport(base::RepeatingCallback<void(ImageCallback)>()) {}
+    : AmeliaCaptureTransport(CaptureSource()) {}
 
 AmeliaCaptureTransport::AmeliaCaptureTransport(CaptureSource source)
     : AmeliaCaptureTransport(std::move(source),
@@ -153,7 +173,18 @@ void AmeliaCaptureTransport::SetLocked(bool locked) {
 }
 
 void AmeliaCaptureTransport::CloseAllClients() {
+  std::vector<CancelCallback> cancellations;
+  for (auto& entry : clients_) {
+    if (entry.second->awaiting_capture && entry.second->cancel_callback) {
+      cancellations.push_back(std::move(entry.second->cancel_callback));
+    }
+  }
   clients_.clear();
+  for (auto& cancel : cancellations) {
+    if (cancel) {
+      std::move(cancel).Run();
+    }
+  }
 }
 
 void AmeliaCaptureTransport::CloseClient(int fd) {
@@ -161,10 +192,15 @@ void AmeliaCaptureTransport::CloseClient(int fd) {
   if (found == clients_.end()) {
     return;
   }
+  CancelCallback cancel;
   if (found->second->awaiting_capture) {
     ++capture_generation_;
+    cancel = std::move(found->second->cancel_callback);
   }
   clients_.erase(found);
+  if (cancel) {
+    std::move(cancel).Run();
+  }
 }
 
 void AmeliaCaptureTransport::OnReadable() {
@@ -184,7 +220,7 @@ void AmeliaCaptureTransport::OnReadable() {
         key, base::BindRepeating(&AmeliaCaptureTransport::OnClientReadable,
                                  weak_factory_.GetWeakPtr(), key));
     client->timeout.Start(
-        FROM_HERE, base::Seconds(5),
+        FROM_HERE, base::Milliseconds(CaptureTimeoutMs()),
         base::BindOnce(&AmeliaCaptureTransport::OnClientTimeout,
                        weak_factory_.GetWeakPtr(), key));
     clients_.emplace(key, std::move(client));
@@ -196,8 +232,13 @@ void AmeliaCaptureTransport::OnClientTimeout(int fd) {
   if (found == clients_.end()) {
     return;
   }
+  CancelCallback cancel;
   if (found->second->awaiting_capture) {
     ++capture_generation_;
+    cancel = std::move(found->second->cancel_callback);
+  }
+  if (cancel) {
+    std::move(cancel).Run();
   }
   RespondError(fd, "ERR timeout\n");
 }
@@ -262,12 +303,20 @@ void AmeliaCaptureTransport::HandleCaptureRequest(int fd) {
   client.awaiting_capture = true;
   uint64_t generation = ++capture_generation_;
   client.capture_generation = generation;
-  source_.Run(base::BindOnce(&AmeliaCaptureTransport::OnCaptureResult,
-                             weak_factory_.GetWeakPtr(), fd, generation));
+  Client* client_ptr = &client;
+  CancelCallback cancel =
+      source_.Run(base::BindOnce(&AmeliaCaptureTransport::OnCaptureResult,
+                                 weak_factory_.GetWeakPtr(), fd, generation));
+  auto still = clients_.find(fd);
+  if (still != clients_.end() && still->second.get() == client_ptr &&
+      cancel) {
+    still->second->cancel_callback = std::move(cancel);
+  }
 }
 
 void AmeliaCaptureTransport::OnCaptureResult(int fd,
                                              uint64_t generation,
+                                             CaptureResult result,
                                              std::vector<uint8_t> image,
                                              const gfx::Size& size) {
   auto found = clients_.find(fd);
@@ -283,7 +332,12 @@ void AmeliaCaptureTransport::OnCaptureResult(int fd,
     RespondError(fd, "ERR locked\n");
     return;
   }
-  if (image.empty() || size.IsEmpty() || image.size() > kMaxImageBytes) {
+  if (result == CaptureResult::kCancelled) {
+    RespondError(fd, "ERR cancelled\n");
+    return;
+  }
+  if (result != CaptureResult::kSuccess || image.empty() || size.IsEmpty() ||
+      image.size() > kMaxImageBytes) {
     RespondError(fd, "ERR failed\n");
     return;
   }

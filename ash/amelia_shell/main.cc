@@ -204,6 +204,7 @@
 #include "ui/views/widget/widget_delegate.h"
 #include "ui/views/views_delegate.h"
 #include "ui/views/widget/widget.h"
+#include "ui/views/widget/widget_observer.h"
 #include "ui/views/window/frame_view.h"
 #include "ui/wm/core/wm_state.h"
 #include "url/gurl.h"
@@ -1310,6 +1311,18 @@ class AmeliaLoginScreenClient final : public ash::LoginScreenClient {
 namespace {
 
 views::Widget* g_capture_consent_widget = nullptr;
+uint64_t g_capture_consent_serial = 0;
+
+class CaptureConsentWidgetObserver final : public views::WidgetObserver {
+ public:
+  void OnWidgetDestroyed(views::Widget* widget) override {
+    if (g_capture_consent_widget == widget) {
+      g_capture_consent_widget = nullptr;
+    }
+  }
+};
+
+CaptureConsentWidgetObserver g_capture_consent_widget_observer;
 
 class AmeliaCaptureConsentView final : public views::WidgetDelegate,
                                       public views::View {
@@ -1390,16 +1403,22 @@ BEGIN_METADATA(AmeliaCaptureConsentView)
 END_METADATA
 
 void CancelAmeliaCaptureConsentDialog() {
-  if (g_capture_consent_widget && !g_capture_consent_widget->IsClosed()) {
-    g_capture_consent_widget->CloseNow();
-  }
+  views::Widget* widget = g_capture_consent_widget;
   g_capture_consent_widget = nullptr;
+  ++g_capture_consent_serial;
+  if (widget) {
+    widget->RemoveObserver(&g_capture_consent_widget_observer);
+    if (!widget->IsClosed()) {
+      widget->CloseNow();
+    }
+  }
 }
 
-void ShowAmeliaCaptureConsentDialog(base::OnceCallback<void(bool)> on_done) {
+uint64_t ShowAmeliaCaptureConsentDialog(
+    base::OnceCallback<void(bool)> on_done) {
   if (!ash::Shell::HasInstance()) {
     std::move(on_done).Run(false);
-    return;
+    return 0;
   }
   CancelAmeliaCaptureConsentDialog();
   LOG(INFO) << "Amelia capture consent requested.";
@@ -1413,13 +1432,17 @@ void ShowAmeliaCaptureConsentDialog(base::OnceCallback<void(bool)> on_done) {
                    work_area.y() + (work_area.height() - height) / 2, width,
                    height);
   auto* view = new AmeliaCaptureConsentView(std::move(on_done));
-  g_capture_consent_widget = views::Widget::CreateWindowWithContext(
+  views::Widget* widget = views::Widget::CreateWindowWithContext(
       view, ash::Shell::GetRootWindowForNewWindows(), bounds);
-  if (aura::Window* win = g_capture_consent_widget->GetNativeWindow()) {
+  g_capture_consent_widget = widget;
+  const uint64_t serial = ++g_capture_consent_serial;
+  widget->AddObserver(&g_capture_consent_widget_observer);
+  if (aura::Window* win = widget->GetNativeWindow()) {
     win->SetProperty(ash::kHideInShelfKey, true);
   }
-  g_capture_consent_widget->Show();
-  g_capture_consent_widget->Activate();
+  widget->Show();
+  widget->Activate();
+  return serial;
 }
 
 }
@@ -2010,23 +2033,33 @@ int main(int argc, char** argv) {
       (!nested_x11 || cmd->HasSwitch("amelia-allow-nested-lock"));
   auto capture_source = base::BindRepeating(
       [](viz::mojom::FrameSinkManager* manager,
-         ash::amelia::AmeliaCaptureTransport::ImageCallback callback) {
+         ash::amelia::AmeliaCaptureTransport::ImageCallback callback)
+          -> ash::amelia::AmeliaCaptureTransport::CancelCallback {
         auto shared = std::make_shared<
             ash::amelia::AmeliaCaptureTransport::ImageCallback>(
             std::move(callback));
-        ShowAmeliaCaptureConsentDialog(base::BindOnce(
+        uint64_t serial = ShowAmeliaCaptureConsentDialog(base::BindOnce(
             [](viz::mojom::FrameSinkManager* manager,
                std::shared_ptr<
                    ash::amelia::AmeliaCaptureTransport::ImageCallback>
                    shared,
                bool allowed) {
-              if (!allowed || !manager) {
-                std::move(*shared).Run({}, gfx::Size());
+              using CaptureResult =
+                  ash::amelia::AmeliaCaptureTransport::CaptureResult;
+              if (!allowed) {
+                std::move(*shared).Run(CaptureResult::kCancelled, {},
+                                       gfx::Size());
+                return;
+              }
+              if (!manager) {
+                std::move(*shared).Run(CaptureResult::kFailed, {},
+                                       gfx::Size());
                 return;
               }
               aura::Window* root = ash::Shell::GetPrimaryRootWindow();
               if (!root) {
-                std::move(*shared).Run({}, gfx::Size());
+                std::move(*shared).Run(CaptureResult::kFailed, {},
+                                       gfx::Size());
                 return;
               }
               auto request = std::make_unique<viz::CopyOutputRequest>(
@@ -2037,20 +2070,25 @@ int main(int argc, char** argv) {
                              ash::amelia::AmeliaCaptureTransport::ImageCallback>
                              shared,
                          std::unique_ptr<viz::CopyOutputResult> result) {
+                        using CaptureResult =
+                            ash::amelia::AmeliaCaptureTransport::CaptureResult;
                         if (!result || result->IsEmpty()) {
-                          std::move(*shared).Run({}, gfx::Size());
+                          std::move(*shared).Run(CaptureResult::kFailed, {},
+                                                 gfx::Size());
                           return;
                         }
                         SkBitmap bitmap =
                             result->ScopedAccessSkBitmap().GetOutScopedBitmap();
                         if (bitmap.empty()) {
-                          std::move(*shared).Run({}, gfx::Size());
+                          std::move(*shared).Run(CaptureResult::kFailed, {},
+                                                 gfx::Size());
                           return;
                         }
                         sk_sp<SkData> data = SkPngEncoder::Encode(
                             bitmap.pixmap(), SkPngEncoder::Options());
                         if (!data || data->isEmpty()) {
-                          std::move(*shared).Run({}, gfx::Size());
+                          std::move(*shared).Run(CaptureResult::kFailed, {},
+                                                 gfx::Size());
                           return;
                         }
                         const uint8_t* begin =
@@ -2058,7 +2096,7 @@ int main(int argc, char** argv) {
                         std::vector<uint8_t> image(begin,
                                                    begin + data->size());
                         std::move(*shared).Run(
-                            std::move(image),
+                            CaptureResult::kSuccess, std::move(image),
                             gfx::Size(bitmap.width(), bitmap.height()));
                       },
                       shared));
@@ -2069,6 +2107,13 @@ int main(int argc, char** argv) {
                                            base::Seconds(5));
             },
             manager, shared));
+        return base::BindOnce(
+            [](uint64_t serial) {
+              if (serial != 0 && serial == g_capture_consent_serial) {
+                CancelAmeliaCaptureConsentDialog();
+              }
+            },
+            serial);
       },
       static_cast<viz::mojom::FrameSinkManager*>(context_factory.get()));
   ash::amelia::AmeliaCaptureTransport capture_transport(capture_source);

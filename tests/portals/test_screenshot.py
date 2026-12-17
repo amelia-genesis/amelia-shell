@@ -470,6 +470,7 @@ class ScreenshotTest(unittest.TestCase):
         env["XDG_RUNTIME_DIR"] = str(self.runtime_dir)
         env["HOME"] = str(self.home_dir)
         env["XDG_CONFIG_HOME"] = str(self.home_dir / ".config")
+        env["AMELIA_PORTAL_REQUEST_TIMEOUT_MS"] = "20000"
         handle = open(self.shell_log_path, "wb")
         try:
             self.shell = subprocess.Popen(

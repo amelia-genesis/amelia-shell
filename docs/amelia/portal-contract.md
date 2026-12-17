@@ -35,8 +35,12 @@ argument types are also rejected with `InvalidArgs`.
 `AMELIA_PORTAL_CAPTURE_SOCKET` (absolute socket path) or `AMELIA_SESSION_DIR`
 (`<dir>/capture.sock`). Without either variable the daemon returns
 `org.freedesktop.DBus.Error.UnknownMethod`, preserving the existing contract
-when no capture session is running. The portal only advertises Screenshot once
-the private-bus integration checks pass; see the evidence section below.
+when no capture session is running. `third_party/xdg-desktop-portal-ash/ash.portal`
+leaves `Interfaces=` empty, so Screenshot and the other backend interfaces are
+left unadvertised; `docs/amelia/capabilities.json` marks `portal.screenshot`
+unavailable, and no advertisement change is made here. Advertisement should
+only be enabled after the private-bus and real screenshot integration checks
+have passed; see the evidence section below.
 
 No backend interface XML from the pinned xdg-desktop-portal package is
 installed on this host (`/usr/share/dbus-1/interfaces` contains no
@@ -76,9 +80,16 @@ xdg-desktop-portal-ash: request <handle> completed response=<0|1|2>
   `handle` object path, and queues the request. Connection failures resolve
   immediately with code `2`.
 - The portal sends `capture\n` to the shell once the socket is writable.
-- While pending, the request is bounded by a timeout
-  (`AMELIA_PORTAL_REQUEST_TIMEOUT_MS`, default 5000 ms, clamped to 50..60000
-  ms). Expiry resolves with code `2`.
+- While pending, the request is bounded by a deadline that starts when the
+  `Screenshot` call is handled, configured by `AMELIA_PORTAL_REQUEST_TIMEOUT_MS`
+  (default 5000 ms, clamped to 50..60000 ms). Expiry resolves with code `2`.
+- The shell capture transport applies the same `AMELIA_PORTAL_REQUEST_TIMEOUT_MS`
+  value (same default and clamp) to each accepted connection and sends
+  `ERR timeout\n` when it expires. Set the variable identically for both the
+  portal and shell processes so their deadlines agree; consent time counts
+  toward the shared deadline. A slow consent answer within the configured
+  deadline succeeds, and when the portal deadline expires first the portal
+  closes the capture connection, which closes the pending consent dialog.
 - `Request.Close` is accepted only from the same unique bus name that called
   `Screenshot`. A call from any other sender receives
   `org.freedesktop.DBus.Error.AccessDenied` and leaves the request and its
@@ -136,6 +147,10 @@ The portal maps `ERR locked` and `ERR cancelled` to response code `1` and every
 other error line, unknown line, malformed header, missing descriptor, size
 mismatch, empty image, or closed peer to response code `2`.
 
+The shell sends `ERR cancelled\n` when consent is denied or the dialog is
+closed, `ERR locked\n` when the session is locked, and `ERR timeout\n` when the
+aligned transport deadline expires.
+
 ## Lock and consent semantics
 
 `SetLocked(true)` immediately cancels every pending capture: awaiting clients
@@ -149,8 +164,12 @@ the shell UI. It is a centered, non-shelved dialog titled "Allow screen
 capture?" with `Cancel` and `Allow` buttons. `Allow` resolves consent once and
 starts the screen capture; `Cancel` or closing the window resolves consent as
 denied and the portal returns response code `1`. Locking the session while the
-dialog is open closes it as denied. The portal request timeout still applies
-while consent is pending.
+dialog is open closes it as denied. Denial or closing the dialog sends
+`ERR cancelled\n` on the capture socket, which the portal maps to response code
+`1`. Consent time counts toward the shared `AMELIA_PORTAL_REQUEST_TIMEOUT_MS`
+deadline described above; when the portal deadline expires first the portal
+resolves with code `2` and the shell transport closes the pending consent
+dialog after the capture connection closes or its own aligned timeout expires.
 
 After approval the shell requests a copy of the primary root window output,
 encodes the non-empty RGBA result as PNG, and transfers the sealed image via
@@ -168,6 +187,9 @@ Recorded for commit `portal lifecycle and real screenshot` (parent
   `test_timeout_reports_failure`, `test_sender_disconnect_completes_once`).
   The daemon was built locally using extracted libdbus development headers
   because the host lacks system `libdbus-1-dev`.
+- Fix round 1 added `test_cancelled_result_reports_cancelled` and
+  `test_slow_consent_succeeds_with_configured_timeout`; the full contract suite
+  (6 tests) passed against the compiled daemon on the private bus.
 - `tests/portals/test_screenshot.py` (`test_pixels_match_fixture`) was
   discovered and failed loudly as a missing prerequisite: no built
   `amelia-shell` binary and no `Xvfb` exist on this host. It has not executed

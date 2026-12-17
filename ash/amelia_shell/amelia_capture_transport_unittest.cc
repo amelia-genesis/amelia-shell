@@ -70,8 +70,10 @@ TEST_F(AmeliaCaptureTransportTest, LockCancelsPendingCapture) {
   AmeliaCaptureTransport transport(base::BindRepeating(
       [](std::shared_ptr<std::optional<AmeliaCaptureTransport::ImageCallback>>
              pending,
-         AmeliaCaptureTransport::ImageCallback callback) {
+         AmeliaCaptureTransport::ImageCallback callback)
+          -> AmeliaCaptureTransport::CancelCallback {
         *pending = std::move(callback);
+        return AmeliaCaptureTransport::CancelCallback();
       },
       pending));
   ASSERT_TRUE(transport.Start(directory_.GetPath()));
@@ -102,7 +104,9 @@ TEST_F(AmeliaCaptureTransportTest, LockCancelsPendingCapture) {
   EXPECT_EQ(message.msg_controllen, 0u);
   EXPECT_EQ(CMSG_FIRSTHDR(&message), nullptr);
 
-  std::move(**pending).Run({1, 2, 3}, gfx::Size(1, 1));
+  std::move(**pending)
+      .Run(AmeliaCaptureTransport::CaptureResult::kSuccess, {1, 2, 3},
+           gfx::Size(1, 1));
   Pump();
   char extra[16] = {};
   EXPECT_EQ(recv(client.get(), extra, sizeof(extra), 0), 0);
