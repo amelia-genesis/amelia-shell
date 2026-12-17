@@ -71,6 +71,55 @@ presentation timestamps, yields `status: unverified` with null percentiles rathe
 than synthesized numbers. Without a compositor that emits `AmeliaPresentedFrame`
 events, no honest number exists.
 
+## Dependency closure
+
+The retain-versus-restore decision and the R8 threshold both depend on the
+following chain. Each link is listed with its state on this host.
+
+- Compositor runtime: an Ash/Amelia session that presents real frames. ABSENT
+  here; no compositor runtime exists on this machine.
+- Built instrumentation: `ash/amelia_shell/amelia_context_factory.cc`
+  `PresentationRecorder` emits `AmeliaPresentedFrame` instant events. WRITTEN but
+  UNBUILT and unverified here; the extraction cannot compile the translation
+  unit.
+- Trace capture: a Chrome-trace recording of those events. ABSENT here; no
+  compositor produced one.
+- Scenario labeling: the `label` subcommand of
+  `scripts/collect-rendering-report.py` assigns `args.scenario` from a window
+  manifest, because the compositor instrumentation cannot know which scenario is
+  running. PRESENT and exercised by tests in this task.
+- Baseline provenance: `docs/amelia/upstream-baseline.json` pins
+  `extraction_commit` and declares `provenance_status: unresolved`. PRESENT and
+  consumed by the collector's `check_provenance` gate.
+- Collector and validator: `scripts/collect-rendering-report.py` computes and
+  re-checks the budget, the 60-second window, the missed-frame ratio, timestamp
+  uniqueness and refresh-rate plausibility. PRESENT and exercised by real
+  subprocess tests.
+
+Every link except the labeling step, the provenance record and the tool logic is
+missing on this host, so the chain does not close and no decision is derivable.
+
+## Behavior failures observed
+
+- Translation-unit compile failure. `clang++ -std=c++20 -fsyntax-only -I.
+  ash/amelia_shell/amelia_context_factory.cc` fails at the first include:
+  `partition_alloc/pointers/raw_ptr.h` is absent from the extraction, so the
+  instrumentation cannot be compiled, linked or exercised here.
+- No presentation run. There is no Ash compositor runtime, so
+  `RootFrameSink::CompleteFrame` is never reached and the instrumentation emits
+  nothing. Whether `CompleteFrame` fires once per genuinely presented frame or
+  also through the delayed fallback path cannot be observed on this host.
+- Defeatable-gate failure found in review and now fixed. An earlier revision of
+  the collector divided over-budget intervals by the raw sample count and
+  accepted duplicate timestamps and an implausible `refresh_hz`, so a trace with
+  two real frames 30 seconds apart, or with `refresh_hz` 0.0166, reached
+  `status: verified`. The collector now requires unique strictly increasing
+  timestamps, a minimum distinct-sample and interval count per scenario, counts
+  misses over intervals, bounds `refresh_hz` to [10, 1000], and re-checks all of
+  this in `validate`. The two reproductions are pinned as regression tests.
+- No behavior outside the collector could be exercised; nothing is marked green
+  that was not run.
+
 ## Trace contract consumed by the collector
 
 Input is a compositor trace with the shape:
@@ -78,9 +127,10 @@ Input is a compositor trace with the shape:
 - root fields: `schema_version`, `extraction_commit`, `backend`, `driver`,
   `scale`, `refresh_hz`, `scenarios`, `runtime_cases`, `traceEvents`;
 - `traceEvents`: Chrome-trace style instant events named `AmeliaPresentedFrame`
-  with `cat` `amelia,rendering`, a microsecond `ts`, and `args.scenario` plus
-  `args.frame_token`. A scenario labeler outside the compositor assigns the
-  `scenario` value (`drag`, `scroll`, and the runtime cases);
+  with `cat` `amelia,rendering`, a microsecond `ts`, and `args.frame_token`. The
+  compositor instrumentation cannot know which scenario is running, so it does
+  not write `args.scenario`; that value is added by the labeling step shipped in
+  this task (see below), not by an external or unbuilt component;
 - `scenarios`: per scenario `refresh_hz`, `scale`, `cpu_percent`, `rss_bytes`,
   `duration_us`;
 - `runtime_cases`: optional coverage for `resize`, `video`, `popup`, `alpha`,
@@ -91,15 +141,38 @@ The collector validates `extraction_commit` against
 upstream commit while provenance is unresolved, and computes per-scenario frame
 times only from consecutive presentation timestamps.
 
+### Labeling step shipped in this task
+
+The compositor emits unlabeled `AmeliaPresentedFrame` events. The `label`
+subcommand assigns `args.scenario` from an explicit window manifest and writes a
+trace the collector accepts:
+
+```
+python3 scripts/collect-rendering-report.py label \
+  --trace <raw.json> --windows <windows.json> --output <labeled.json>
+```
+
+`windows.json` names each scenario window (`scenario`, `start_us`, `end_us`,
+optional `refresh_hz`, `scale`, `cpu_percent`, `rss_bytes`, `runtime`) and the
+trace-level `extraction_commit`, `backend`, `driver`, `scale` and `refresh_hz`.
+Events whose `ts` falls in a window receive that window's scenario; events
+outside every window stay unlabeled and the collector ignores them. This closes
+the producer/consumer contract inside the task instead of leaving an unbuilt
+labeler in the evidence chain; the round trip is covered by
+`test_labeler_bridges_unlabeled_compositor_events`.
+
 ## Gates before renderer-dependent work proceeds
 
 1. Capture a genuine compositor trace on a machine with a working Ash session and
    the built instrumentation.
-2. Produce the report with:
+2. Label the raw trace with the shipped `label` subcommand, then produce the
+   report with:
 
    ```
+   python3 scripts/collect-rendering-report.py label \
+     --trace <raw.json> --windows <windows.json> --output <labeled.json>
    python3 scripts/collect-rendering-report.py collect \
-     --trace <trace.json> --commit <commit> --output <report.json>
+     --trace <labeled.json> --commit <commit> --output <report.json>
    python3 scripts/collect-rendering-report.py validate \
      --report <report.json> --commit <commit>
    ```

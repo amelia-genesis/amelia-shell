@@ -9,6 +9,10 @@ SCHEMA_VERSION = 1
 REQUIRED_SCENARIOS = ("drag", "scroll")
 REQUIRED_SCENARIO_SECONDS = 60.0
 MISSED_FRAME_RATIO_LIMIT = 0.05
+MIN_SCENARIO_SAMPLES = 31
+MIN_SCENARIO_INTERVALS = 30
+REFRESH_HZ_MIN = 10.0
+REFRESH_HZ_MAX = 1000.0
 PRESENTED_FRAME_EVENT = "AmeliaPresentedFrame"
 RUNTIME_CASES = (
     "resize",
@@ -116,22 +120,39 @@ def presented_frames(events):
         if not isinstance(scenario, str) or not is_number(stamp):
             continue
         grouped.setdefault(scenario, []).append(float(stamp))
-    for stamps in grouped.values():
-        stamps.sort()
-    return grouped
+    samples = {}
+    for scenario, stamps in grouped.items():
+        ordered = sorted(stamps)
+        unique = []
+        for stamp in ordered:
+            if not unique or stamp > unique[-1]:
+                unique.append(stamp)
+        samples[scenario] = {
+            "stamps": unique,
+            "sample_count": len(stamps),
+            "unique_sample_count": len(unique),
+        }
+    return samples
 
 
-def summarize_scenario(stamps, summary):
+def summarize_scenario(sample, summary):
     summary = summary if isinstance(summary, dict) else {}
+    sample = sample if isinstance(sample, dict) else {}
+    stamps = sample.get("stamps") or []
+    sample_count = sample.get("sample_count", len(stamps))
+    unique_count = sample.get("unique_sample_count", len(stamps))
     refresh_hz = summary.get("refresh_hz")
-    budget_ms = (
-        round(1000.0 / refresh_hz, 1) if is_number(refresh_hz) and refresh_hz > 0 else None
+    plausible_rate = (
+        is_number(refresh_hz) and REFRESH_HZ_MIN <= refresh_hz <= REFRESH_HZ_MAX
     )
+    budget_ms = round(1000.0 / refresh_hz, 1) if plausible_rate else None
     intervals = [
         (stamps[index] - stamps[index - 1]) / 1000.0
         for index in range(1, len(stamps))
     ]
-    scenario_seconds = (stamps[-1] - stamps[0]) / 1_000_000.0 if len(stamps) >= 2 else 0.0
+    scenario_seconds = (
+        (stamps[-1] - stamps[0]) / 1_000_000.0 if len(stamps) >= 2 else 0.0
+    )
     result = {
         "refresh_hz": refresh_hz,
         "budget_ms": budget_ms,
@@ -142,18 +163,27 @@ def summarize_scenario(stamps, summary):
         "frame_time_ms_p50": percentile(intervals, 50) if intervals else None,
         "frame_time_ms_p95": percentile(intervals, 95) if intervals else None,
         "frame_time_ms_p99": percentile(intervals, 99) if intervals else None,
-        "total_frames": len(stamps),
+        "sample_count": sample_count,
+        "unique_sample_count": unique_count,
+        "interval_count": len(intervals),
+        "total_frames": unique_count,
         "missed_frames": None,
         "missed_frame_ratio": None,
         "status": "unverified",
         "reason": "",
     }
-    if len(stamps) < 2 or budget_ms is None:
-        result["reason"] = "no per-frame presentation samples"
+    if sample_count != unique_count:
+        result["reason"] = "duplicate presentation timestamps"
+        return result
+    if not plausible_rate:
+        result["reason"] = f"implausible refresh_hz {refresh_hz!r}"
+        return result
+    if unique_count < MIN_SCENARIO_SAMPLES or len(intervals) < MIN_SCENARIO_INTERVALS:
+        result["reason"] = "insufficient distinct presentation samples"
         return result
     missed = sum(1 for interval in intervals if interval > budget_ms)
     result["missed_frames"] = missed
-    result["missed_frame_ratio"] = missed / len(stamps)
+    result["missed_frame_ratio"] = missed / len(intervals)
     if scenario_seconds < REQUIRED_SCENARIO_SECONDS:
         result["reason"] = (
             f"scenario {scenario_seconds:.3f}s below required "
@@ -203,7 +233,7 @@ def build_report(trace, commit, required_scenarios):
     summaries = {}
     for name in set(list(scenario_meta.keys()) + list(grouped.keys())):
         summaries[name] = summarize_scenario(
-            grouped.get(name, []), scenario_meta.get(name)
+            grouped.get(name, {}), scenario_meta.get(name)
         )
 
     reasons = []
@@ -233,7 +263,7 @@ def build_report(trace, commit, required_scenarios):
     elif required_summaries:
         primary = required_summaries[0]
     else:
-        primary = summarize_scenario([], None)
+        primary = summarize_scenario({}, None)
 
     frame_p50 = primary.get("frame_time_ms_p50")
     frame_p95 = primary.get("frame_time_ms_p95")
@@ -246,8 +276,10 @@ def build_report(trace, commit, required_scenarios):
 
     runtime_cases = {}
     for case in RUNTIME_CASES:
+        case_sample = grouped.get(case) or {}
         runtime_cases[case] = summarize_runtime_case(
-            grouped.get(case, []), (trace.get("runtime_cases") or {}).get(case)
+            case_sample.get("stamps") or [],
+            (trace.get("runtime_cases") or {}).get(case),
         )
 
     report = {
@@ -326,8 +358,119 @@ def validate_report(report, commit):
         return fail("investigate status requires missing frame ratio above 5 percent")
     if status == "verified" and ratio > MISSED_FRAME_RATIO_LIMIT:
         return fail("verified status contradicts missed frame ratio above 5 percent")
+    scenarios = report.get("scenarios")
+    if not isinstance(scenarios, dict):
+        return fail("report scenarios must be an object")
+    required = report.get("required_scenarios")
+    if not isinstance(required, list) or not required:
+        return fail("report required_scenarios must be a non-empty list")
+    for name in required:
+        summary = scenarios.get(name)
+        if not isinstance(summary, dict):
+            return fail(f"required scenario missing from report: {name}")
+        scenario_status = summary.get("status")
+        if scenario_status not in {"verified", "investigate"}:
+            return fail(f"required scenario {name} is not evaluated")
+        scenario_rate = summary.get("refresh_hz")
+        if (
+            not is_number(scenario_rate)
+            or not REFRESH_HZ_MIN <= scenario_rate <= REFRESH_HZ_MAX
+        ):
+            return fail(f"required scenario {name} has implausible refresh_hz")
+        counts = (
+            summary.get("sample_count"),
+            summary.get("unique_sample_count"),
+            summary.get("interval_count"),
+        )
+        if not all(is_number(value) for value in counts):
+            return fail(f"required scenario {name} lacks sample accounting")
+        sample_count, unique_count, interval_count = counts
+        if sample_count != unique_count:
+            return fail(
+                f"required scenario {name} has duplicate presentation timestamps"
+            )
+        if unique_count < MIN_SCENARIO_SAMPLES or interval_count < MIN_SCENARIO_INTERVALS:
+            return fail(f"required scenario {name} has too few distinct samples")
+        scenario_ratio = summary.get("missed_frame_ratio")
+        if not is_number(scenario_ratio) or not 0.0 <= scenario_ratio <= 1.0:
+            return fail(f"required scenario {name} missed_frame_ratio out of range")
+        if scenario_status == "investigate" and scenario_ratio <= MISSED_FRAME_RATIO_LIMIT:
+            return fail(
+                f"required scenario {name} investigate contradicts missed frame ratio"
+            )
+        if scenario_status == "verified" and scenario_ratio > MISSED_FRAME_RATIO_LIMIT:
+            return fail(
+                f"required scenario {name} verified contradicts missed frame ratio"
+            )
     print(f"rendering report accepted for commit {commit} with status {status}")
     return EXIT_INVESTIGATE if status == "investigate" else EXIT_VERIFIED
+
+
+def label_trace(trace, manifest):
+    if not isinstance(trace, dict):
+        raise SystemExit(fail("raw trace root must be an object"))
+    events = trace.get("traceEvents")
+    if not isinstance(events, list):
+        raise SystemExit(fail("raw trace traceEvents must be a list"))
+    windows = manifest.get("windows")
+    if not isinstance(windows, list) or not windows:
+        raise SystemExit(fail("label manifest must list at least one window"))
+    normalized = []
+    for window in windows:
+        if not isinstance(window, dict):
+            raise SystemExit(fail("each label window must be an object"))
+        scenario = window.get("scenario")
+        start = window.get("start_us")
+        end = window.get("end_us")
+        if not isinstance(scenario, str) or not scenario:
+            raise SystemExit(fail("each label window needs a scenario name"))
+        if not is_number(start) or not is_number(end) or end <= start:
+            raise SystemExit(fail(f"window {scenario} needs start_us below end_us"))
+        normalized.append(window)
+    labeled = []
+    for event in events:
+        if (
+            isinstance(event, dict)
+            and event.get("name") == PRESENTED_FRAME_EVENT
+            and event.get("ph") == "i"
+        ):
+            stamp = event.get("ts")
+            match = None
+            if is_number(stamp):
+                for window in normalized:
+                    if window["start_us"] <= stamp < window["end_us"]:
+                        match = window
+                        break
+            if match is not None:
+                event = dict(event)
+                args = dict(event.get("args") or {})
+                args["scenario"] = match["scenario"]
+                event["args"] = args
+        labeled.append(event)
+    scenarios = {}
+    runtime_cases = {}
+    for window in normalized:
+        meta = {
+            "refresh_hz": window.get("refresh_hz", manifest.get("refresh_hz")),
+            "scale": window.get("scale", manifest.get("scale")),
+            "cpu_percent": window.get("cpu_percent"),
+            "rss_bytes": window.get("rss_bytes"),
+            "duration_us": window["end_us"] - window["start_us"],
+        }
+        target = runtime_cases if window.get("runtime") else scenarios
+        target[window["scenario"]] = meta
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "extraction_commit": manifest.get("extraction_commit", trace.get("extraction_commit")),
+        "imported_upstream_commit": manifest.get("imported_upstream_commit"),
+        "backend": manifest.get("backend", trace.get("backend")),
+        "driver": manifest.get("driver", trace.get("driver")),
+        "scale": manifest.get("scale", trace.get("scale")),
+        "refresh_hz": manifest.get("refresh_hz", trace.get("refresh_hz")),
+        "scenarios": scenarios,
+        "runtime_cases": runtime_cases,
+        "traceEvents": labeled,
+    }
 
 
 def load_json(path, label):
@@ -358,7 +501,25 @@ def main(argv):
     validate.add_argument("--report", required=True)
     validate.add_argument("--commit", required=True)
 
+    label = subparsers.add_parser("label")
+    label.add_argument("--trace", required=True)
+    label.add_argument("--windows", required=True)
+    label.add_argument("--output", required=True)
+
     args = parser.parse_args(argv)
+
+    if args.command == "label":
+        trace = load_json(args.trace, "trace")
+        manifest = load_json(args.windows, "label manifest")
+        if not isinstance(manifest, dict):
+            return fail("label manifest root must be an object")
+        labeled = label_trace(trace, manifest)
+        pathlib.Path(args.output).write_text(
+            json.dumps(labeled, indent=2, sort_keys=True) + "\n"
+        )
+        print(f"labeled trace written to {args.output}")
+        return EXIT_VERIFIED
+
     if not is_commit(args.commit):
         return fail("commit argument is not a 40-character hexadecimal sha")
     commit = args.commit.lower()

@@ -123,6 +123,73 @@ def missed_trace():
     )
 
 
+def duplicate_diluted_trace():
+    events = []
+    for scenario in REQUIRED_SCENARIOS:
+        stamps = [0.0, 30_000_000.0] + [30_000_000.0] * 100 + [60_000_000.0]
+        for token, stamp in enumerate(stamps, start=1):
+            events.append(
+                {
+                    "ph": "i",
+                    "cat": "amelia,rendering",
+                    "name": "AmeliaPresentedFrame",
+                    "ts": stamp,
+                    "args": {"scenario": scenario, "frame_token": token, "scale": 1.0},
+                }
+            )
+    scenarios = {
+        scenario: scenario_summary(REFRESH_HZ, 1.0, 12.5, 268435456, 60_000_000)
+        for scenario in REQUIRED_SCENARIOS
+    }
+    return {
+        "schema_version": 1,
+        "extraction_commit": EXTRACTION_COMMIT,
+        "backend": "ash-software-viz",
+        "driver": "amdgpu 6.12",
+        "scale": 1.0,
+        "refresh_hz": REFRESH_HZ,
+        "scenarios": scenarios,
+        "runtime_cases": {},
+        "traceEvents": events,
+    }
+
+
+def raw_unlabeled_trace():
+    events = []
+    for scenario, offset in (("drag", 0), ("scroll", 70_000_000)):
+        for token, stamp in enumerate(frame_times(deltas_for(60, REFRESH_HZ)), start=1):
+            events.append(
+                {
+                    "ph": "i",
+                    "cat": "amelia,rendering",
+                    "name": "AmeliaPresentedFrame",
+                    "ts": stamp + offset,
+                    "args": {"frame_token": token, "frame_time_ms": 16.667},
+                }
+            )
+    return {
+        "schema_version": 1,
+        "extraction_commit": EXTRACTION_COMMIT,
+        "backend": "ash-software-viz",
+        "driver": "amdgpu 6.12",
+        "traceEvents": events,
+    }
+
+
+def label_manifest():
+    return {
+        "extraction_commit": EXTRACTION_COMMIT,
+        "backend": "ash-software-viz",
+        "driver": "amdgpu 6.12",
+        "scale": 1.0,
+        "refresh_hz": REFRESH_HZ,
+        "windows": [
+            {"scenario": "drag", "start_us": 0, "end_us": 65_000_000},
+            {"scenario": "scroll", "start_us": 65_000_000, "end_us": 200_000_000},
+        ],
+    }
+
+
 class RenderingReportTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="amelia-rendering-", dir="/tmp")
@@ -133,6 +200,15 @@ class RenderingReportTest(unittest.TestCase):
         path = self.root / "trace.json"
         path.write_text(json.dumps(trace))
         return path
+
+    def run_collector(self, *args):
+        return subprocess.run(
+            ["python3", str(COLLECTOR), *args],
+            cwd=ROOT,
+            text=True,
+            capture_output=True,
+            timeout=120,
+        )
 
     def collect(self, trace, commit=CURRENT_COMMIT):
         trace_path = self.write_trace(trace)
@@ -284,6 +360,67 @@ class RenderingReportTest(unittest.TestCase):
         result, _ = self.collect(trace)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("provenance", (result.stdout + result.stderr).lower())
+
+    def test_duplicate_diluted_samples_cannot_reach_verified(self):
+        result, output = self.collect(duplicate_diluted_trace())
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = self.load_report(output)
+        self.assertNotEqual(report["status"], "verified")
+        self.assertEqual(report["status"], "unverified")
+
+    def test_implausible_refresh_hz_cannot_reach_verified(self):
+        trace = complete_trace()
+        for name in REQUIRED_SCENARIOS:
+            trace["scenarios"][name]["refresh_hz"] = 0.0166
+        result, output = self.collect(trace)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = self.load_report(output)
+        self.assertEqual(report["status"], "unverified")
+
+    def test_validate_rejects_duplicate_diluted_report(self):
+        result, output = self.collect(complete_trace())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = self.load_report(output)
+        for name in REQUIRED_SCENARIOS:
+            summary = report["scenarios"][name]
+            summary["sample_count"] = summary["unique_sample_count"] + 100
+        check = self.validate(report)
+        self.assertNotEqual(check.returncode, 0, check.stdout + check.stderr)
+
+    def test_validate_rejects_implausible_refresh_hz_report(self):
+        result, output = self.collect(complete_trace())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = self.load_report(output)
+        for name in REQUIRED_SCENARIOS:
+            report["scenarios"][name]["refresh_hz"] = 0.0166
+        check = self.validate(report)
+        self.assertNotEqual(check.returncode, 0, check.stdout + check.stderr)
+
+    def test_labeler_bridges_unlabeled_compositor_events(self):
+        raw_path = self.root / "raw.json"
+        raw_path.write_text(json.dumps(raw_unlabeled_trace()))
+        manifest_path = self.root / "windows.json"
+        manifest_path.write_text(json.dumps(label_manifest()))
+        labeled_path = self.root / "labeled.json"
+        label = self.run_collector(
+            "label",
+            "--trace",
+            str(raw_path),
+            "--windows",
+            str(manifest_path),
+            "--output",
+            str(labeled_path),
+        )
+        self.assertEqual(label.returncode, 0, label.stdout + label.stderr)
+        labeled = json.loads(labeled_path.read_text())
+        scenarios = {
+            event["args"].get("scenario") for event in labeled["traceEvents"]
+        }
+        self.assertEqual(scenarios, set(REQUIRED_SCENARIOS))
+        result, output = self.collect(labeled)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = self.load_report(output)
+        self.assertEqual(report["status"], "verified")
 
     def test_collector_never_runs_gpu_benchmark(self):
         self.assertTrue(COLLECTOR.exists(), "collector script is missing")
