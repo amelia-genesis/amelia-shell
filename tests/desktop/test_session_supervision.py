@@ -10,6 +10,19 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 LAUNCHER = ROOT / "debian/bin/amelia-session"
 
 
+CAPABILITY_KEYS = ("AMELIA_HELPERS_READY", "AMELIA_X11_READY", "AMELIA_PORTAL_READY")
+
+PUSH_RECORDER = '''#!/bin/sh
+{
+  printf 'helpers=%s\\n' "${AMELIA_HELPERS_READY-unset}"
+  printf 'x11=%s\\n' "${AMELIA_X11_READY-unset}"
+  printf 'portal=%s\\n' "${AMELIA_PORTAL_READY-unset}"
+  printf 'args=%s\\n' "$*"
+  printf 'end\\n'
+} >> "$HOME/dbus-push.log"
+'''
+
+
 def stop_process(process):
     if process.poll() is None:
         process.terminate()
@@ -42,6 +55,10 @@ def shell_fixture(exo=True, control=True, children=0, ignore_term=False, lifetim
         lines.append('assert child.stdout.readline().strip() == "ready"')
         lines.append("children.append(child.pid)")
     lines.append('pathlib.Path(home, "shell.json").write_text(json.dumps([os.getpid()] + children))')
+    lines.append(
+        'pathlib.Path(home, "shell-env.json").write_text(json.dumps('
+        '{key: os.environ.get(key) for key in %r}))' % (CAPABILITY_KEYS,)
+    )
     if ignore_term:
         lines.append("signal.signal(signal.SIGTERM, signal.SIG_IGN)")
     if lifetime is None:
@@ -101,6 +118,38 @@ class SessionSupervisionTest(unittest.TestCase):
         )
         for key in ("AMELIA_SESSION_DIR", "AMELIA_SESSION_TOKEN", "DISPLAY", "WAYLAND_DISPLAY"):
             self.env.pop(key, None)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        recorder = self.bin / "dbus-update-activation-environment"
+        recorder.write_text(PUSH_RECORDER)
+        recorder.chmod(0o755)
+        self.env["PATH"] = f"{self.bin}:{self.env['PATH']}"
+        self.push_log = self.root / "dbus-push.log"
+
+    def push_records(self):
+        if not self.push_log.exists():
+            return []
+        records = []
+        current = {}
+        for line in self.push_log.read_text().splitlines():
+            if line == "end":
+                records.append(current)
+                current = {}
+            elif "=" in line:
+                key, value = line.split("=", 1)
+                current[key] = value
+        return records
+
+    def wait_for_any(self, predicate, process=None, deadline=10.0):
+        end = time.monotonic() + deadline
+        while time.monotonic() < end:
+            found = predicate()
+            if found is not None:
+                return found
+            if process is not None and process.poll() is not None:
+                break
+            time.sleep(0.05)
+        return None
 
     def fixture(self, name, body):
         path = self.root / name
@@ -179,6 +228,59 @@ class SessionSupervisionTest(unittest.TestCase):
         self.assertIsNone(sentinel.poll(), "unrelated sentinel was killed")
         self.assertEqual(list(self.root.glob("amelia-session.*")), [])
 
+    def test_shell_env_has_no_stale_capability_values(self):
+        self.env["AMELIA_SHELL_BIN"] = self.fixture("shell", shell_fixture(lifetime=1.5))
+        result = self.run_launcher()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        seen = json.loads((self.root / "shell-env.json").read_text())
+        self.assertEqual(sorted(seen), sorted(CAPABILITY_KEYS))
+        for key, value in seen.items():
+            self.assertIsNone(
+                value, f"{key}={value} reached the shell before its value was known"
+            )
+
+    def test_bus_capability_push_reports_final_portal_state(self):
+        self.env["AMELIA_SHELL_BIN"] = self.fixture("shell", shell_fixture(lifetime=4))
+        self.env["AMELIA_PORTAL_BIN"] = self.fixture(
+            "portal", "import time\nwhile True:\n    time.sleep(0.05)\n"
+        )
+        self.env["AMELIA_START_PORTALS"] = "1"
+        launcher = subprocess.Popen(
+            [str(LAUNCHER), "--amelia-dbus-started"],
+            env=self.env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        self.addCleanup(stop_process, launcher)
+        record = self.wait_for_any(
+            lambda: next(reversed(self.push_records()), None), launcher
+        )
+        self.assertIsNotNone(record, "the session bus capability push never happened")
+        self.assertEqual(record.get("helpers"), "1")
+        self.assertEqual(
+            record.get("portal"),
+            "1",
+            "the published portal capability does not reflect the running portal",
+        )
+        self.assertIn("AMELIA_PORTAL_READY", record.get("args", ""))
+
+        def read_capabilities():
+            for session_dir in self.root.glob("amelia-session.*"):
+                published = session_dir / "capabilities.env"
+                if published.exists():
+                    return published.read_text()
+            return None
+
+        published = self.wait_for_any(read_capabilities, launcher)
+        self.assertIsNotNone(published, "capabilities.env was never published")
+        values = dict(
+            line.split("=", 1) for line in published.splitlines() if "=" in line
+        )
+        self.assertEqual(values.get("AMELIA_HELPERS_READY"), "1")
+        self.assertEqual(values.get("AMELIA_X11_READY"), "0")
+        self.assertEqual(values.get("AMELIA_PORTAL_READY"), "1")
+        stop_process(launcher)
+
     def test_optional_portal_failure_is_reported(self):
         self.env["AMELIA_SHELL_BIN"] = self.fixture("shell", shell_fixture(lifetime=1.5))
         self.env["AMELIA_PORTAL_BIN"] = self.fixture("portal", exiting_fixture())
@@ -190,6 +292,14 @@ class SessionSupervisionTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("degraded: portal", result.stderr, result.stderr)
         self.assertNotIn("mandatory helper failed", result.stderr, result.stderr)
+        records = self.push_records()
+        self.assertTrue(records, "the session bus capability push never happened")
+        self.assertEqual(records[-1].get("helpers"), "1")
+        self.assertEqual(
+            records[-1].get("portal"),
+            "0",
+            "a failed portal must be published as unavailable",
+        )
 
 
 if __name__ == "__main__":

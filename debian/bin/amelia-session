@@ -512,6 +512,24 @@ PY
   return 0
 }
 
+publish_capabilities() {
+  local env_vars=(
+    AMELIA_SESSION_DIR XDG_RUNTIME_DIR DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP
+    XDG_DATA_DIRS XDG_CONFIG_DIRS GTK_THEME GTK_ICON_THEME GSETTINGS_BACKEND FONTCONFIG_FILE GSK_RENDERER
+    MOZ_ENABLE_WAYLAND QT_QPA_PLATFORM SDL_VIDEODRIVER CLUTTER_BACKEND
+    AMELIA_HELPERS_READY AMELIA_X11_READY AMELIA_PORTAL_READY
+  )
+  if [[ -n "${QT_QPA_PLATFORMTHEME:-}" ]]; then
+    env_vars+=(QT_QPA_PLATFORMTHEME)
+  fi
+  if command -v dbus-update-activation-environment >/dev/null 2>&1 && [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
+    dbus-update-activation-environment "${env_vars[@]}" 2>/dev/null || true
+  fi
+  printf 'AMELIA_HELPERS_READY=%s\nAMELIA_X11_READY=%s\nAMELIA_PORTAL_READY=%s\n' \
+    "$AMELIA_HELPERS_READY" "$AMELIA_X11_READY" "$AMELIA_PORTAL_READY" \
+    > "$AMELIA_SESSION_DIR/capabilities.env" 2>/dev/null || true
+}
+
 cleanup() {
   local rc=$?
   set +e
@@ -531,11 +549,13 @@ export AMELIA_SESSION_TOKEN
 AMELIA_SESSION_TOKEN="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
 
 STARTUP_DEADLINE=$((SECONDS + 16))
-export AMELIA_HELPERS_READY=0
-export AMELIA_X11_READY=0
-export AMELIA_PORTAL_READY=0
 
 start_shell "$@"
+
+AMELIA_HELPERS_READY=0
+AMELIA_X11_READY=0
+AMELIA_PORTAL_READY=0
+export AMELIA_HELPERS_READY AMELIA_X11_READY AMELIA_PORTAL_READY
 
 if ! wait_path socket "$RUNTIME_DIR/$EXO_SOCKET" "Exo Wayland socket $RUNTIME_DIR/$EXO_SOCKET"; then
   log_session "check session log at $SESSION_LOG"
@@ -577,19 +597,6 @@ fi
 notify_helpers_ready true
 export AMELIA_HELPERS_READY=1
 
-if command -v dbus-update-activation-environment >/dev/null 2>&1 && [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
-  ENV_VARS=(
-    AMELIA_SESSION_DIR XDG_RUNTIME_DIR DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP
-    XDG_DATA_DIRS XDG_CONFIG_DIRS GTK_THEME GTK_ICON_THEME GSETTINGS_BACKEND FONTCONFIG_FILE GSK_RENDERER
-    MOZ_ENABLE_WAYLAND QT_QPA_PLATFORM SDL_VIDEODRIVER CLUTTER_BACKEND
-    AMELIA_HELPERS_READY AMELIA_X11_READY AMELIA_PORTAL_READY
-  )
-  if [[ -n "${QT_QPA_PLATFORMTHEME:-}" ]]; then
-    ENV_VARS+=(QT_QPA_PLATFORMTHEME)
-  fi
-  dbus-update-activation-environment "${ENV_VARS[@]}" 2>/dev/null || true
-fi
-
 if [[ "${AMELIA_START_PORTALS:-1}" != "0" ]] && [[ -x "$PORTAL_ASH_BIN" ]] && [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
   start_helper portal 0 "$PORTAL_ASH_BIN"
   PORTAL_PID="$LAST_HELPER_PID"
@@ -601,6 +608,8 @@ if [[ "${AMELIA_START_PORTALS:-1}" != "0" ]] && [[ -x "$PORTAL_ASH_BIN" ]] && [[
     log_session "degraded: portal"
   fi
 fi
+
+publish_capabilities
 
 if [[ -n "${AMELIA_SESSION_EXEC:-}" ]]; then
   bash -lc "$AMELIA_SESSION_EXEC"
