@@ -25,7 +25,10 @@ upstream commit is manufactured to justify a restore.
   closed: missing presentation samples produce `status: unverified` and a
   non-zero exit; a missed-frame ratio above 5 percent produces
   `status: investigate` and a non-zero exit; a complete 60-second 60 Hz run
-  within budget produces `status: verified` and exit 0.
+  within budget produces `status: verified` and exit 0. The missed-frame ratio is
+  the expected-frame deficit, `refresh_hz * scenario_seconds` minus the distinct
+  presented frames, over that expectation, so a single arbitrarily long stall
+  cannot be diluted below the threshold by a large denominator.
 - Behavioral proof of the collector and validator only, through synthetic input
   traces under `tests/desktop/test_rendering_report.py`. These tests exercise
   the tool logic; they are not presentation measurements and are not rendering
@@ -92,9 +95,9 @@ following chain. Each link is listed with its state on this host.
   `extraction_commit` and declares `provenance_status: unresolved`. PRESENT and
   consumed by the collector's `check_provenance` gate.
 - Collector and validator: `scripts/collect-rendering-report.py` computes and
-  re-checks the budget, the 60-second window, the missed-frame ratio, timestamp
-  uniqueness and refresh-rate plausibility. PRESENT and exercised by real
-  subprocess tests.
+  re-checks the budget, the 60-second window, the missed-frame ratio from the
+  expected-frame deficit, the expected-frame count itself, timestamp uniqueness
+  and refresh-rate plausibility. PRESENT and exercised by real subprocess tests.
 
 Every link except the labeling step, the provenance record and the tool logic is
 missing on this host, so the chain does not close and no decision is derivable.
@@ -114,9 +117,21 @@ missing on this host, so the chain does not close and no decision is derivable.
   accepted duplicate timestamps and an implausible `refresh_hz`, so a trace with
   two real frames 30 seconds apart, or with `refresh_hz` 0.0166, reached
   `status: verified`. The collector now requires unique strictly increasing
-  timestamps, a minimum distinct-sample and interval count per scenario, counts
-  misses over intervals, bounds `refresh_hz` to [10, 1000], and re-checks all of
-  this in `validate`. The two reproductions are pinned as regression tests.
+  timestamps, a minimum distinct-sample and interval count per scenario, bounds
+  `refresh_hz` to [10, 1000], and re-checks all of this in `validate`. The two
+  reproductions are pinned as regression tests.
+- Residual diluted-evidence failure found in the next review and now fixed. The
+  interval-count denominator still let one stall contribute only `1/N`, so a
+  31-sample 60 Hz trace with one 59.5-second gap, a 3601-sample trace with one
+  60-second freeze, and the same traces declared at the new bounds of 10 Hz and
+  1000 Hz all reached `status: verified` and `validate` exit 0. The miss metric
+  is now the expected-frame deficit (`refresh_hz * scenario_seconds` minus
+  distinct presented frames), so those traces now reach `status: investigate`
+  with a non-zero exit at every in-bound declared rate, and `validate` recomputes
+  the deficit from `refresh_hz`, `scenario_seconds` and `total_frames` and
+  rejects a hand-edited report that walks a stall back to `verified`. These
+  attacks are pinned as regression tests. The minimum sample count was left
+  unchanged: raising it would not close an arbitrarily long stall.
 - No behavior outside the collector could be exercised; nothing is marked green
   that was not run.
 
@@ -140,6 +155,14 @@ The collector validates `extraction_commit` against
 `docs/amelia/upstream-baseline.json`, refuses a trace that declares an imported
 upstream commit while provenance is unresolved, and computes per-scenario frame
 times only from consecutive presentation timestamps.
+
+Per-scenario `missed_frames` is the expected-frame deficit of the 60-second
+window: `round(refresh_hz * scenario_seconds) - total_frames`, clamped at zero,
+where `total_frames` counts the distinct presented samples and
+`scenario_seconds` spans the first to the last sample. `missed_frame_ratio` is
+that deficit over `refresh_hz * scenario_seconds`. `expected_frames` is reported
+so the validator can re-derive both from `refresh_hz` and `scenario_seconds`
+without trusting the reported miss count.
 
 ### Labeling step shipped in this task
 

@@ -167,6 +167,7 @@ def summarize_scenario(sample, summary):
         "unique_sample_count": unique_count,
         "interval_count": len(intervals),
         "total_frames": unique_count,
+        "expected_frames": None,
         "missed_frames": None,
         "missed_frame_ratio": None,
         "status": "unverified",
@@ -181,9 +182,13 @@ def summarize_scenario(sample, summary):
     if unique_count < MIN_SCENARIO_SAMPLES or len(intervals) < MIN_SCENARIO_INTERVALS:
         result["reason"] = "insufficient distinct presentation samples"
         return result
-    missed = sum(1 for interval in intervals if interval > budget_ms)
+    expected_frames = refresh_hz * scenario_seconds
+    missed = max(0, int(round(expected_frames - unique_count)))
+    result["expected_frames"] = expected_frames
     result["missed_frames"] = missed
-    result["missed_frame_ratio"] = missed / len(intervals)
+    result["missed_frame_ratio"] = (
+        missed / expected_frames if expected_frames > 0 else 0.0
+    )
     if scenario_seconds < REQUIRED_SCENARIO_SECONDS:
         result["reason"] = (
             f"scenario {scenario_seconds:.3f}s below required "
@@ -296,6 +301,7 @@ def build_report(trace, commit, required_scenarios):
         "frame_time_ms_p99": frame_p99,
         "missed_frames": missed_frames,
         "total_frames": primary.get("total_frames"),
+        "expected_frames": primary.get("expected_frames"),
         "missed_frame_ratio": missed_ratio,
         "cpu_percent": primary.get("cpu_percent"),
         "rss_bytes": primary.get("rss_bytes"),
@@ -358,6 +364,15 @@ def validate_report(report, commit):
         return fail("investigate status requires missing frame ratio above 5 percent")
     if status == "verified" and ratio > MISSED_FRAME_RATIO_LIMIT:
         return fail("verified status contradicts missed frame ratio above 5 percent")
+    if not is_number(report["total_frames"]):
+        return fail("report total_frames must be a number")
+    top_expected = refresh_hz * report["scenario_seconds"]
+    top_missed = max(0, int(round(top_expected - report["total_frames"])))
+    if report["missed_frames"] != top_missed:
+        return fail("report missed_frames inconsistent with expected frame count")
+    top_ratio = top_missed / top_expected if top_expected > 0 else 0.0
+    if abs(ratio - top_ratio) > 1e-9:
+        return fail("report missed_frame_ratio inconsistent with expected frame count")
     scenarios = report.get("scenarios")
     if not isinstance(scenarios, dict):
         return fail("report scenarios must be an object")
@@ -401,6 +416,41 @@ def validate_report(report, commit):
         if scenario_status == "verified" and scenario_ratio > MISSED_FRAME_RATIO_LIMIT:
             return fail(
                 f"required scenario {name} verified contradicts missed frame ratio"
+            )
+        scenario_seconds = summary.get("scenario_seconds")
+        if (
+            not is_number(scenario_seconds)
+            or scenario_seconds < REQUIRED_SCENARIO_SECONDS
+        ):
+            return fail(
+                f"required scenario {name} scenario_seconds below required window"
+            )
+        recomputed_expected = scenario_rate * scenario_seconds
+        expected_frames = summary.get("expected_frames")
+        if (
+            not is_number(expected_frames)
+            or abs(expected_frames - recomputed_expected) > 0.5
+        ):
+            return fail(
+                f"required scenario {name} expected_frames inconsistent with "
+                f"refresh_hz and scenario_seconds"
+            )
+        derived_missed = max(0, int(round(recomputed_expected - unique_count)))
+        if (
+            not is_number(summary.get("missed_frames"))
+            or summary["missed_frames"] != derived_missed
+        ):
+            return fail(
+                f"required scenario {name} missed_frames inconsistent with "
+                f"expected frame count"
+            )
+        derived_ratio = (
+            derived_missed / recomputed_expected if recomputed_expected > 0 else 0.0
+        )
+        if abs(scenario_ratio - derived_ratio) > 1e-9:
+            return fail(
+                f"required scenario {name} missed_frame_ratio inconsistent with "
+                f"expected frame count"
             )
     print(f"rendering report accepted for commit {commit} with status {status}")
     return EXIT_INVESTIGATE if status == "investigate" else EXIT_VERIFIED

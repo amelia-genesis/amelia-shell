@@ -176,6 +176,49 @@ def raw_unlabeled_trace():
     }
 
 
+def single_stall_trace(refresh_hz, small_delta, stall_delta):
+    events = []
+    for scenario in REQUIRED_SCENARIOS:
+        stamps = [0.0]
+        value = 0.0
+        for _ in range(29):
+            value += small_delta
+            stamps.append(value)
+        stamps.append(value + stall_delta)
+        for token, stamp in enumerate(stamps, start=1):
+            events.append(
+                {
+                    "ph": "i",
+                    "cat": "amelia,rendering",
+                    "name": "AmeliaPresentedFrame",
+                    "ts": stamp,
+                    "args": {"scenario": scenario, "frame_token": token, "scale": 1.0},
+                }
+            )
+    span = 29 * small_delta + stall_delta
+    scenarios = {
+        scenario: scenario_summary(refresh_hz, 1.0, 12.5, 268435456, span)
+        for scenario in REQUIRED_SCENARIOS
+    }
+    return {
+        "schema_version": 1,
+        "extraction_commit": EXTRACTION_COMMIT,
+        "backend": "ash-software-viz",
+        "driver": "amdgpu 6.12",
+        "scale": 1.0,
+        "refresh_hz": refresh_hz,
+        "scenarios": scenarios,
+        "runtime_cases": {},
+        "traceEvents": events,
+    }
+
+
+def dense_stall_trace():
+    deltas = [16667] * 3600
+    deltas[1800] = 60_000_000
+    return build_trace(deltas, list(deltas))
+
+
 def label_manifest():
     return {
         "extraction_commit": EXTRACTION_COMMIT,
@@ -421,6 +464,60 @@ class RenderingReportTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         report = self.load_report(output)
         self.assertEqual(report["status"], "verified")
+
+    def test_sparse_single_stall_cannot_reach_verified_at_60hz(self):
+        result, output = self.collect(single_stall_trace(60, 3450, 59_999_950))
+        report = self.load_report(output)
+        self.assertNotEqual(report["status"], "verified")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertGreater(report["missed_frame_ratio"], 0.05)
+
+    def test_sparse_single_stall_cannot_reach_verified_at_10hz(self):
+        result, output = self.collect(single_stall_trace(10, 100000, 59_000_000))
+        report = self.load_report(output)
+        self.assertNotEqual(report["status"], "verified")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertGreater(report["missed_frame_ratio"], 0.05)
+
+    def test_sparse_single_stall_cannot_reach_verified_at_1000hz(self):
+        result, output = self.collect(single_stall_trace(1000, 1000, 59_971_000))
+        report = self.load_report(output)
+        self.assertNotEqual(report["status"], "verified")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertGreater(report["missed_frame_ratio"], 0.05)
+
+    def test_dense_single_stall_cannot_reach_verified(self):
+        result, output = self.collect(dense_stall_trace())
+        report = self.load_report(output)
+        self.assertNotEqual(report["status"], "verified")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertGreater(report["missed_frame_ratio"], 0.05)
+
+    def test_validate_rejects_hand_edited_sparse_stall_report(self):
+        result, output = self.collect(single_stall_trace(60, 3450, 59_999_950))
+        report = self.load_report(output)
+        report["status"] = "verified"
+        report["missed_frames"] = 0
+        report["missed_frame_ratio"] = 0.0
+        for name in REQUIRED_SCENARIOS:
+            report["scenarios"][name]["status"] = "verified"
+            report["scenarios"][name]["missed_frames"] = 0
+            report["scenarios"][name]["missed_frame_ratio"] = 0.0
+        check = self.validate(report)
+        self.assertNotEqual(check.returncode, 0, check.stdout + check.stderr)
+
+    def test_validate_rejects_hand_edited_dense_stall_report(self):
+        result, output = self.collect(dense_stall_trace())
+        report = self.load_report(output)
+        report["status"] = "verified"
+        report["missed_frames"] = 0
+        report["missed_frame_ratio"] = 0.0
+        for name in REQUIRED_SCENARIOS:
+            report["scenarios"][name]["status"] = "verified"
+            report["scenarios"][name]["missed_frames"] = 0
+            report["scenarios"][name]["missed_frame_ratio"] = 0.0
+        check = self.validate(report)
+        self.assertNotEqual(check.returncode, 0, check.stdout + check.stderr)
 
     def test_collector_never_runs_gpu_benchmark(self):
         self.assertTrue(COLLECTOR.exists(), "collector script is missing")
