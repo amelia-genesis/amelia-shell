@@ -356,7 +356,7 @@ void AmeliaPowerManagerClient::RequestSuspend(
   ash::amelia::AmeliaSessionLock* session_lock =
       ash::amelia::AmeliaSessionLock::GetActiveInstance();
   if (session_lock && session_lock->host_session()) {
-    session_lock->OnPrepareForSleep(true);
+    session_lock->RequestSuspend();
     return;
   }
   CallLogindManagerMethod("Suspend", false);

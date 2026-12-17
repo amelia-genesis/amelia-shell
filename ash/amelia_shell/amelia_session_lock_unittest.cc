@@ -96,7 +96,7 @@ TEST(AmeliaSessionLockTest, SleepWaitsForPresentedLock) {
       base::BindRepeating([](std::string, std::string) { return true; }));
   AmeliaSessionLock lock(&ui, &logind, &authenticator);
 
-  lock.OnPrepareForSleep(true);
+  lock.RequestSuspend();
   EXPECT_EQ(1, logind.acquire_count());
   EXPECT_EQ(AmeliaSessionLock::State::LockPending, lock.state());
   EXPECT_TRUE(ui.locked());
@@ -110,6 +110,121 @@ TEST(AmeliaSessionLockTest, SleepWaitsForPresentedLock) {
   EXPECT_EQ(AmeliaSessionLock::State::Locked, lock.state());
   EXPECT_FALSE(lock.sleep_delay_held());
   EXPECT_EQ(1, logind.suspend_count());
+}
+
+TEST(AmeliaSessionLockTest, ExternalSleepDoesNotRequestSuspendAgain) {
+  base::test::TaskEnvironment task_environment;
+  FakeLockUi ui;
+  FakeLogindClient logind;
+  AmeliaLockAuthenticator authenticator(
+      base::BindRepeating([](std::string, std::string) { return true; }));
+  AmeliaSessionLock lock(&ui, &logind, &authenticator);
+
+  lock.OnPrepareForSleep(true);
+  EXPECT_EQ(1, logind.acquire_count());
+  EXPECT_EQ(AmeliaSessionLock::State::LockPending, lock.state());
+
+  logind.DeliverSleepDelay();
+  EXPECT_TRUE(lock.sleep_delay_held());
+
+  ui.Present();
+  lock.OnLockPresented();
+  EXPECT_EQ(AmeliaSessionLock::State::Locked, lock.state());
+  EXPECT_FALSE(lock.sleep_delay_held());
+  EXPECT_EQ(0, logind.suspend_count());
+}
+
+TEST(AmeliaSessionLockTest, LockedSessionSleepReleasesInhibitorWithoutSuspend) {
+  base::test::TaskEnvironment task_environment;
+  FakeLockUi ui;
+  FakeLogindClient logind;
+  AmeliaLockAuthenticator authenticator(
+      base::BindRepeating([](std::string, std::string) { return true; }));
+  AmeliaSessionLock lock(&ui, &logind, &authenticator);
+
+  lock.RequestLock();
+  ui.Present();
+  lock.OnLockPresented();
+  ASSERT_EQ(AmeliaSessionLock::State::Locked, lock.state());
+
+  lock.OnPrepareForSleep(true);
+  EXPECT_EQ(1, logind.acquire_count());
+  logind.DeliverSleepDelay();
+
+  EXPECT_EQ(AmeliaSessionLock::State::Locked, lock.state());
+  EXPECT_FALSE(lock.sleep_delay_held());
+  EXPECT_EQ(0, logind.suspend_count());
+}
+
+TEST(AmeliaSessionLockTest, LockedSessionSuspendRequestReleasesInhibitorOnce) {
+  base::test::TaskEnvironment task_environment;
+  FakeLockUi ui;
+  FakeLogindClient logind;
+  AmeliaLockAuthenticator authenticator(
+      base::BindRepeating([](std::string, std::string) { return true; }));
+  AmeliaSessionLock lock(&ui, &logind, &authenticator);
+
+  lock.RequestLock();
+  ui.Present();
+  lock.OnLockPresented();
+  ASSERT_EQ(AmeliaSessionLock::State::Locked, lock.state());
+
+  lock.RequestSuspend();
+  EXPECT_EQ(1, logind.acquire_count());
+  logind.DeliverSleepDelay();
+
+  EXPECT_EQ(AmeliaSessionLock::State::Locked, lock.state());
+  EXPECT_FALSE(lock.sleep_delay_held());
+  EXPECT_EQ(1, logind.suspend_count());
+}
+
+TEST(AmeliaSessionLockTest, AuthenticatingSessionSleepReleasesInhibitor) {
+  base::test::TaskEnvironment task_environment;
+  FakeLockUi ui;
+  FakeLogindClient logind;
+  AmeliaLockAuthenticator authenticator(
+      base::BindRepeating([](std::string, std::string) { return true; }));
+  AmeliaSessionLock lock(&ui, &logind, &authenticator);
+
+  lock.RequestLock();
+  ui.Present();
+  lock.OnLockPresented();
+  ASSERT_EQ(AmeliaSessionLock::State::Locked, lock.state());
+
+  base::RunLoop run_loop;
+  lock.AuthenticatePassword(
+      "user", "secret",
+      base::BindOnce([](base::RunLoop* loop, bool) { loop->Quit(); },
+                     &run_loop));
+  ASSERT_EQ(AmeliaSessionLock::State::Authenticating, lock.state());
+
+  lock.OnPrepareForSleep(true);
+  EXPECT_EQ(1, logind.acquire_count());
+  logind.DeliverSleepDelay();
+
+  EXPECT_EQ(AmeliaSessionLock::State::Authenticating, lock.state());
+  EXPECT_FALSE(lock.sleep_delay_held());
+  EXPECT_EQ(0, logind.suspend_count());
+
+  run_loop.Run();
+}
+
+TEST(AmeliaSessionLockTest, DeliveredDelayAfterLogindLossIsReleased) {
+  base::test::TaskEnvironment task_environment;
+  FakeLockUi ui;
+  FakeLogindClient logind;
+  AmeliaLockAuthenticator authenticator(
+      base::BindRepeating([](std::string, std::string) { return true; }));
+  AmeliaSessionLock lock(&ui, &logind, &authenticator);
+
+  lock.OnPrepareForSleep(true);
+  EXPECT_EQ(1, logind.acquire_count());
+
+  lock.OnLogindDisconnected();
+  logind.DeliverSleepDelay();
+
+  EXPECT_FALSE(lock.sleep_delay_held());
+  EXPECT_EQ(0, logind.suspend_count());
 }
 
 TEST(AmeliaSessionLockTest, FailedAuthenticationStaysLocked) {
@@ -195,6 +310,7 @@ TEST(AmeliaSessionLockTest, RepeatedSleepSignalsAreIdempotent) {
 
   lock.OnPrepareForSleep(true);
   EXPECT_EQ(1, logind.acquire_count());
+  EXPECT_EQ(AmeliaSessionLock::State::LockPending, lock.state());
 
   logind.DeliverSleepDelay();
   EXPECT_TRUE(lock.sleep_delay_held());
@@ -206,8 +322,9 @@ TEST(AmeliaSessionLockTest, RepeatedSleepSignalsAreIdempotent) {
 
   ui.Present();
   lock.OnLockPresented();
+  EXPECT_EQ(AmeliaSessionLock::State::Locked, lock.state());
   EXPECT_EQ(1, logind.acquire_count());
-  EXPECT_EQ(1, logind.suspend_count());
+  EXPECT_EQ(0, logind.suspend_count());
   EXPECT_FALSE(lock.sleep_delay_held());
 }
 

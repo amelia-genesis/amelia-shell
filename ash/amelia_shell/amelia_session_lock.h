@@ -54,6 +54,7 @@ class AmeliaSessionLock {
   bool sleep_delay_held() const { return sleep_delay_fd_.is_valid(); }
 
   void RequestLock();
+  void RequestSuspend();
   void OnLockPresented();
   void OnPrepareForSleep(bool start);
   void AuthenticatePassword(std::string username,
@@ -67,6 +68,7 @@ class AmeliaSessionLock {
   static AmeliaSessionLock* GetActiveInstance();
 
  private:
+  void BeginSleep(bool request_suspend);
   void EnsureSleepDelay();
   void ReleaseSleepDelay();
   void OnSleepDelayAcquired(base::ScopedFD fd);
@@ -80,6 +82,8 @@ class AmeliaSessionLock {
   bool logind_lost_ = false;
   State state_ = State::Unlocked;
   bool sleep_pending_ = false;
+  bool request_suspend_ = false;
+  bool sleep_delay_wanted_ = false;
   bool sleep_delay_requested_ = false;
   base::ScopedFD sleep_delay_fd_;
   base::OnceCallback<void(bool)> auth_completion_;

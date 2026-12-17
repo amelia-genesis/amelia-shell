@@ -50,6 +50,13 @@ void AmeliaSessionLock::RequestLock() {
   }
 }
 
+void AmeliaSessionLock::RequestSuspend() {
+  if (!host_session_ || !logind_ || logind_lost_) {
+    return;
+  }
+  BeginSleep(true);
+}
+
 void AmeliaSessionLock::OnLockPresented() {
   if (state_ == State::LockPending) {
     state_ = State::Locked;
@@ -66,6 +73,7 @@ void AmeliaSessionLock::OnPrepareForSleep(bool start) {
   }
   if (!start) {
     sleep_pending_ = false;
+    request_suspend_ = false;
     ReleaseSleepDelay();
     const bool presented = lock_ui_ && lock_ui_->IsLockPresented();
     state_ = presented ? State::Locked : State::Unlocked;
@@ -73,7 +81,12 @@ void AmeliaSessionLock::OnPrepareForSleep(bool start) {
     EnsureSleepDelay();
     return;
   }
+  BeginSleep(false);
+}
+
+void AmeliaSessionLock::BeginSleep(bool request_suspend) {
   sleep_pending_ = true;
+  request_suspend_ = request_suspend;
   EnsureSleepDelay();
   if (state_ == State::Locked || state_ == State::Authenticating) {
     MaybeReleaseSleepDelayAndSuspend();
@@ -134,18 +147,23 @@ void AmeliaSessionLock::EnsureSleepDelay() {
   if (sleep_delay_fd_.is_valid() || sleep_delay_requested_) {
     return;
   }
+  sleep_delay_wanted_ = true;
   sleep_delay_requested_ = true;
   logind_->AcquireSleepDelay(base::BindOnce(
       &AmeliaSessionLock::OnSleepDelayAcquired, weak_factory_.GetWeakPtr()));
 }
 
 void AmeliaSessionLock::ReleaseSleepDelay() {
+  sleep_delay_wanted_ = false;
   sleep_delay_requested_ = false;
   sleep_delay_fd_.reset();
 }
 
 void AmeliaSessionLock::OnSleepDelayAcquired(base::ScopedFD fd) {
   sleep_delay_requested_ = false;
+  if (!sleep_delay_wanted_) {
+    return;
+  }
   sleep_delay_fd_ = std::move(fd);
 }
 
@@ -154,8 +172,10 @@ void AmeliaSessionLock::MaybeReleaseSleepDelayAndSuspend() {
     return;
   }
   sleep_pending_ = false;
+  const bool request_suspend = request_suspend_;
+  request_suspend_ = false;
   ReleaseSleepDelay();
-  if (host_session_ && logind_ && !logind_lost_) {
+  if (request_suspend && host_session_ && logind_ && !logind_lost_) {
     logind_->RequestSuspend();
   }
 }
