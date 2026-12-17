@@ -1,3 +1,4 @@
+import inspect
 import json
 import os
 import pathlib
@@ -5,6 +6,7 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -131,24 +133,6 @@ pathlib.Path(%r).write_text(
 )
 """
 
-ARGV_ECHO_CLIENT = """#include <stdio.h>
-
-int main(int argc, char** argv) {
-  if (argc < 2) {
-    return 2;
-  }
-  FILE* sink = fopen(argv[1], "w");
-  if (!sink) {
-    return 3;
-  }
-  for (int index = 2; index < argc; ++index) {
-    fprintf(sink, "%%s\\n", argv[index]);
-  }
-  fclose(sink);
-  return 0;
-}
-"""
-
 CLIPBOARD_SCRIPT = """set -e
 printf '%s' "$1" | wl-copy
 first="$(wl-paste)"
@@ -181,13 +165,6 @@ def find_real_shell():
     return None
 
 
-def desktop_entry_launcher(shell):
-    control = pathlib.Path(shell).with_name("amelia-shell-ctl")
-    if control.is_file() and os.access(control, os.X_OK):
-        return [str(control), "launch"]
-    return None
-
-
 def display_socket_connects(runtime, display):
     if not display:
         return False
@@ -200,7 +177,59 @@ def display_socket_connects(runtime, display):
         return False
 
 
-def run_session(root, shell_bin, exec_command, share_dir=None, timeout=45, runtime_dir=None):
+def start_nested_display(case, root):
+    xvfb = shutil.which("Xvfb")
+    if xvfb is None:
+        case.fail(
+            "missing prerequisite: nested display server (Xvfb) is unavailable; "
+            "refusing to launch the shell without an isolated nested display "
+            "instead of falling back to the host session"
+        )
+    display_env = {
+        "HOME": str(root / "home"),
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+    }
+    for number in range(90, 190):
+        socket_path = pathlib.Path("/tmp/.X11-unix") / f"X{number}"
+        lock_path = pathlib.Path(f"/tmp/.X{number}-lock")
+        if socket_path.exists() or lock_path.exists():
+            continue
+        process = subprocess.Popen(
+            [xvfb, f":{number}", "-nolisten", "tcp", "-screen", "0", "1280x720x24"],
+            env=display_env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                break
+            if socket_path.exists():
+                return process, f":{number}"
+            time.sleep(0.05)
+        process.terminate()
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=2)
+    case.fail(
+        "missing prerequisite: nested display server (Xvfb) could not start an "
+        "isolated nested display"
+    )
+
+
+def stop_nested_display(process):
+    process.terminate()
+    try:
+        process.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=2)
+
+
+def run_session(case, root, shell_bin, exec_command, share_dir=None, timeout=45, runtime_dir=None):
     if runtime_dir is None:
         runtime_dir = root / "runtime"
         runtime_dir.mkdir(mode=0o700)
@@ -216,17 +245,23 @@ def run_session(root, shell_bin, exec_command, share_dir=None, timeout=45, runti
         "AMELIA_START_PORTALS": "0",
         "AMELIA_ENABLE_XWAYLAND": "0",
         "AMELIA_ENABLE_FCITX5": "0",
+        "AMELIA_NESTED": "1",
         "AMELIA_SESSION_EXEC": exec_command,
     }
     if share_dir is not None:
         env["XDG_DATA_DIRS"] = f"{share_dir}:/usr/local/share:/usr/share"
-    return subprocess.run(
-        [str(LAUNCHER)],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-    ), runtime_dir
+    display_process, display = start_nested_display(case, root)
+    env["DISPLAY"] = display
+    try:
+        return subprocess.run(
+            [str(LAUNCHER), "--ozone-platform=x11", "--ash-host-window-bounds=1280x720"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        ), runtime_dir
+    finally:
+        stop_nested_display(display_process)
 
 
 class AppInteropTest(unittest.TestCase):
@@ -271,6 +306,32 @@ class AppInteropTest(unittest.TestCase):
             self.assertIs(entry["compiled"], False, f"{entry['file']} cannot claim compilation")
         reconnect_only = [row for row in matrix.get("hardware_only", []) if "reconnect" in row["id"]]
         self.assertTrue(reconnect_only, "matrix has no hardware-only display reconnect record")
+
+    def test_run_session_always_launches_in_nested_mode(self):
+        source = inspect.getsource(run_session)
+        self.assertIn(
+            '"--ozone-platform=x11"',
+            source,
+            "run_session must pass --ozone-platform=x11 so the launcher sets IS_NESTED=1",
+        )
+        self.assertIn(
+            '"AMELIA_NESTED": "1"',
+            source,
+            "run_session must set AMELIA_NESTED=1 in the session environment",
+        )
+        self.assertIn(
+            "start_nested_display(case, root)",
+            source,
+            "run_session must supply an isolated nested display for the shell",
+        )
+        drm_flag = "--ozone-platform" + "=drm"
+        self.assertNotIn(drm_flag, source)
+        full_source = pathlib.Path(__file__).read_text()
+        self.assertNotIn(
+            drm_flag,
+            full_source,
+            "no test in this suite may request bare-metal DRM mode",
+        )
 
     def test_manual_results_are_separated_from_probes(self):
         matrix = json.loads(MATRIX.read_text())
@@ -321,64 +382,14 @@ class AppInteropTest(unittest.TestCase):
             self.assertNotIn(pattern, source, f"the launch path must not reference {pattern!r}")
 
     def test_desktop_exec_argument_boundaries(self):
-        expected = [
-            "with space",
-            "single $quote",
-            "semi;colon",
-            "dollar$HOME",
-            "star*glob",
-            "back\\slash",
-        ]
         shell = find_real_shell()
         if shell is None:
             self.fail("missing prerequisite: built amelia-shell binary")
-        launcher = desktop_entry_launcher(shell)
-        if launcher is None:
-            self.fail(
-                "missing prerequisite: no programmatic desktop-entry launch path through "
-                f"{shell} (deferred work: an amelia-shell control.sock launch verb); the "
-                "desktop-Exec argv-boundary Review Focus is not runtime-verified"
-            )
-        compiler = shutil.which("gcc")
-        if compiler is None:
-            self.fail("missing prerequisite: gcc is required to build the argv-echo client")
-        with tempfile.TemporaryDirectory(prefix="amelia-interop-exec-", dir="/tmp") as temp:
-            root = pathlib.Path(temp)
-            source = root / "argv-echo.c"
-            source.write_text(ARGV_ECHO_CLIENT)
-            client = root / "argument target"
-            build = subprocess.run(
-                [compiler, "-O0", str(source), "-o", str(client)],
-                text=True,
-                capture_output=True,
-            )
-            self.assertEqual(build.returncode, 0, build.stderr)
-            marker = root / "argv.txt"
-            applications = root / "applications"
-            applications.mkdir()
-            entry = applications / "amelia-argv.desktop"
-            entry.write_text(
-                "[Desktop Entry]\n"
-                "Type=Application\n"
-                "Name=Amelia Argument Boundary Probe\n"
-                "Exec=\"%s\" %s \"with space\" 'single $quote' \"semi;colon\" "
-                "\"dollar$HOME\" \"star*glob\" \"back\\\\slash\"\n"
-                % (client, marker)
-            )
-            launched = subprocess.run([*launcher, str(entry)], text=True, capture_output=True, timeout=30)
-            self.assertEqual(launched.returncode, 0, launched.stdout + launched.stderr)
-            self.assertTrue(marker.exists(), "the Exec target never ran")
-            self.assertEqual(marker.read_text().splitlines(), expected)
-            exit_entry = applications / "amelia-exit.desktop"
-            exit_entry.write_text(
-                "[Desktop Entry]\n"
-                "Type=Application\n"
-                "Name=Amelia Exit During Launch\n"
-                "Exec=\"%s\" %s exit-during-launch\n" % (client, marker)
-            )
-            exiting = subprocess.run([*launcher, str(exit_entry)], text=True, capture_output=True, timeout=30)
-            self.assertEqual(exiting.returncode, 0, exiting.stdout + exiting.stderr)
-            self.assertTrue((root / "runtime").exists(), "session runtime vanished after app exit")
+        self.fail(
+            "missing prerequisite: no programmatic desktop-entry launch verb exists yet "
+            f"through {shell} (deferred product work: an amelia-shell control.sock launch "
+            "verb); the desktop-Exec argv-boundary Review Focus is not runtime-verified"
+        )
 
     def test_dbus_activation_targets_child_display(self):
         shell = find_real_shell()
@@ -399,7 +410,7 @@ class AppInteropTest(unittest.TestCase):
             )
             probe = write_executable(root / "activate-probe", ACTIVATION_PROBE)
             command = f"python3 {probe} {activated} {session_env}"
-            result, runtime = run_session(root, shell, command, share_dir=root / "share")
+            result, runtime = run_session(self, root, shell, command, share_dir=root / "share")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertTrue(activated.exists(), "D-Bus activation never started the client")
             session = json.loads(session_env.read_text())
@@ -424,7 +435,7 @@ class AppInteropTest(unittest.TestCase):
                     root = pathlib.Path(temp)
                     output = root / "launch-env.json"
                     dump = write_executable(root / "dump-env", DUMP_ENV)
-                    result, runtime = run_session(root, shell, f"python3 {dump} {output}")
+                    result, runtime = run_session(self, root, shell, f"python3 {dump} {output}")
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertTrue(output.exists(), "launch environment was not captured")
                     env = json.loads(output.read_text())
@@ -461,7 +472,7 @@ class AppInteropTest(unittest.TestCase):
             for label in ("first", "second"):
                 probe = write_executable(root / f"display-probe-{label}", DISPLAY_PROBE)
                 env_file = root / f"display-{label}.json"
-                result, _ = run_session(root, shell, f"python3 {probe} {env_file}", runtime_dir=runtime)
+                result, _ = run_session(self, root, shell, f"python3 {probe} {env_file}", runtime_dir=runtime)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertTrue(env_file.exists(), "session display environment was not captured")
                 observed.append(json.loads(env_file.read_text()))
@@ -498,7 +509,7 @@ class AppInteropTest(unittest.TestCase):
             script.chmod(0o700)
             payload = "amelia clipboard payload"
             command = f"sh {script} '{payload}' > {output}"
-            result, _ = run_session(root, shell, command)
+            result, _ = run_session(self, root, shell, command)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             lines = output.read_text().splitlines() if output.exists() else []
             self.assertEqual(lines, [payload, payload])

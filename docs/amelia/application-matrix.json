@@ -91,7 +91,7 @@
       "result": "NOT RUN",
       "evidence": null,
       "gated_on": "a built amelia-shell binary plus a real programmatic desktop-entry launch path",
-      "deferred_work": "an amelia-shell control.sock launch verb",
+      "deferred_work": "no programmatic desktop-entry launch verb exists yet (an amelia-shell control.sock launch verb)",
       "review_focus": "desktop Exec arguments containing spaces or shell metacharacters must preserve argv boundaries",
       "structural_guard": "AppInteropTest.test_desktop_exec_source_preserves_argv_boundaries"
     },
