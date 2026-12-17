@@ -176,6 +176,91 @@ package_deb() {
   dpkg-deb -I dist/*.deb
 }
 
+install_desktop_test_deps() {
+  sudo apt-get update
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    cmake dbus dbus-x11 pkgconf python3 xauth xvfb \
+    libwayland-dev libwayland-bin wayland-protocols
+}
+
+desktop_runtime_prerequisites() {
+  local missing=()
+  local tool
+  for tool in xvfb-run dbus-run-session cmake; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      missing+=("$tool")
+    fi
+  done
+  if [[ "${#missing[@]}" -gt 0 ]]; then
+    echo "desktop runtime prerequisites missing: ${missing[*]}" >&2
+    return 1
+  fi
+  return 0
+}
+
+test_desktop_supervision() {
+  python3 -m unittest discover -s tests/desktop -p test_session_supervision.py -v
+}
+
+test_desktop_unit() {
+  python3 -m unittest discover -s tests/desktop -p 'test_*.py' -v
+}
+
+build_desktop_probe() {
+  cmake -S tests/desktop -B "$OUT_DIR/desktop-tests"
+  cmake --build "$OUT_DIR/desktop-tests"
+}
+
+test_desktop_session() {
+  local shell="${1:-$OUT_DIR/amelia-shell}"
+  local probe="${2:-$OUT_DIR/desktop-tests/wayland_probe}"
+  if ! desktop_runtime_prerequisites; then
+    return 1
+  fi
+  if [[ ! -x "$shell" ]]; then
+    echo "desktop runtime gate blocked: missing executable $shell" >&2
+    return 1
+  fi
+  if [[ ! -x "$probe" ]]; then
+    echo "desktop runtime gate blocked: missing executable $probe (run build-desktop-probe)" >&2
+    return 1
+  fi
+  mkdir -p out
+  set +e
+  xvfb-run -a -s "-screen 0 1280x720x24" \
+    dbus-run-session -- python3 scripts/test-desktop-session.py \
+      --shell "$shell" \
+      --probe "$probe" \
+      --report out/desktop-smoke.json \
+      --mode nested-x11 2>&1 | tee out/desktop-session.log
+  local rc="${PIPESTATUS[0]}"
+  set -e
+  return "$rc"
+}
+
+desktop_runtime_verdict() {
+  local outcome="${1:-unknown}"
+  mkdir -p dist
+  if [[ "$outcome" == "success" ]]; then
+    echo "desktop runtime gate: passed (rendered client, clean shutdown)" > dist/DESKTOP-RUNTIME.txt
+    return 0
+  fi
+  {
+    echo "UNVERIFIED BUILD ARTIFACT"
+    echo "Desktop runtime gate outcome: $outcome"
+    echo "No rendered-client or clean-shutdown evidence was recorded for this build."
+    echo "Do not claim a usable desktop for this package."
+  } > dist/UNVERIFIED-DESKTOP-RUNTIME.txt
+  if [[ -f out/desktop-smoke.json ]]; then
+    cp -f out/desktop-smoke.json dist/desktop-smoke.json
+  fi
+  if [[ -f out/desktop-session.log ]]; then
+    cp -f out/desktop-session.log dist/desktop-session.log
+  fi
+  echo "Desktop runtime gate did not pass ($outcome); labeled the package unverified." >&2
+  return 0
+}
+
 case "$CMD" in
   free-disk) free_disk ;;
   install-helper-deps) install_helper_deps ;;
@@ -186,8 +271,14 @@ case "$CMD" in
   build-final) build_final ;;
   prune-caches) prune_caches "${2:-}" ;;
   package-deb) package_deb ;;
+  install-desktop-test-deps) install_desktop_test_deps ;;
+  test-desktop-supervision) test_desktop_supervision ;;
+  test-desktop-unit) test_desktop_unit ;;
+  build-desktop-probe) build_desktop_probe ;;
+  test-desktop-session) test_desktop_session "${2:-}" "${3:-}" ;;
+  desktop-runtime-verdict) desktop_runtime_verdict "${2:-}" ;;
   *)
-    echo "Usage: $0 {free-disk|install-helper-deps|install-deps|configure-gn|build-obj-shard|build-helpers|build-final|prune-caches|package-deb}" >&2
+    echo "Usage: $0 {free-disk|install-helper-deps|install-deps|configure-gn|build-obj-shard|build-helpers|build-final|prune-caches|package-deb|install-desktop-test-deps|test-desktop-supervision|test-desktop-unit|build-desktop-probe|test-desktop-session|desktop-runtime-verdict}" >&2
     exit 1
     ;;
 esac

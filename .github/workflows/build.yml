@@ -183,11 +183,39 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash scripts/ci-common.sh prune-caches "amelia-ccache-v2-main-${{ github.run_id }}"
 
+      - name: Install desktop runtime test dependencies
+        run: bash scripts/ci-common.sh install-desktop-test-deps
+
+      - name: Run desktop unit tests
+        run: bash scripts/ci-common.sh test-desktop-unit
+
+      - name: Build Wayland protocol probe
+        run: bash scripts/ci-common.sh build-desktop-probe
+
+      - name: Run nested desktop runtime gate
+        id: desktop-runtime
+        continue-on-error: true
+        run: bash scripts/ci-common.sh test-desktop-session
+
+      - name: Mark desktop runtime verdict
+        run: bash scripts/ci-common.sh desktop-runtime-verdict "${{ steps.desktop-runtime.outcome }}"
+
+      - name: Upload desktop runtime report
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: amelia-desktop-smoke-${{ github.run_id }}
+          path: |
+            out/desktop-smoke.json
+            out/desktop-session.log
+            dist/UNVERIFIED-DESKTOP-RUNTIME.txt
+          retention-days: 7
+
       - name: Build .deb package
         run: bash scripts/ci-common.sh package-deb
 
       - name: Publish rolling .deb release
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && steps.desktop-runtime.outcome == 'success'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -198,8 +226,8 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: amelia-shell-deb
-          path: dist/*.deb
+          name: amelia-shell-deb${{ steps.desktop-runtime.outcome == 'success' && '' || '-unverified' }}
+          path: dist/*
           retention-days: 7
 
   fanout-shards:
@@ -397,11 +425,39 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash scripts/ci-common.sh prune-caches "amelia-ccache-v2-main-${{ github.run_id }}"
 
+      - name: Install desktop runtime test dependencies
+        run: bash scripts/ci-common.sh install-desktop-test-deps
+
+      - name: Run desktop unit tests
+        run: bash scripts/ci-common.sh test-desktop-unit
+
+      - name: Build Wayland protocol probe
+        run: bash scripts/ci-common.sh build-desktop-probe
+
+      - name: Run nested desktop runtime gate
+        id: desktop-runtime
+        continue-on-error: true
+        run: bash scripts/ci-common.sh test-desktop-session
+
+      - name: Mark desktop runtime verdict
+        run: bash scripts/ci-common.sh desktop-runtime-verdict "${{ steps.desktop-runtime.outcome }}"
+
+      - name: Upload desktop runtime report
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: amelia-desktop-smoke-${{ github.run_id }}
+          path: |
+            out/desktop-smoke.json
+            out/desktop-session.log
+            dist/UNVERIFIED-DESKTOP-RUNTIME.txt
+          retention-days: 7
+
       - name: Build .deb package
         run: bash scripts/ci-common.sh package-deb
 
       - name: Publish rolling .deb release
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && steps.desktop-runtime.outcome == 'success'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -412,6 +468,6 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: amelia-shell-deb
-          path: dist/*.deb
+          name: amelia-shell-deb${{ steps.desktop-runtime.outcome == 'success' && '' || '-unverified' }}
+          path: dist/*
           retention-days: 7

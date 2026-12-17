@@ -416,15 +416,110 @@ if [[ "$IS_NESTED" == "0" ]]; then
 fi
 
 PIDS=()
+MANDATORY_PIDS=()
+declare -A HELPER_ROLE=()
+LAST_HELPER_PID=""
+
+log_session() {
+  printf '%s\n' "amelia-session: $*" >&2
+  if [[ -n "${SESSION_LOG:-}" ]]; then
+    printf '%s\n' "amelia-session: $*" >> "$SESSION_LOG" 2>/dev/null || true
+  fi
+}
+
+helper_alive() {
+  kill -0 "$1" 2>/dev/null
+}
+
+start_shell() {
+  "$SHELL_BIN" \
+    "${SHELL_EXTRA_ARGS[@]}" \
+    --ash-enable-wayland-server \
+    --wayland-server-socket="$EXO_SOCKET" \
+    "$@" 2> >(tee -a "$SESSION_LOG" >&2) &
+  SHELL_PID=$!
+  PIDS+=("$SHELL_PID")
+  HELPER_ROLE["$SHELL_PID"]="exo"
+  MANDATORY_PIDS+=("$SHELL_PID")
+  LAST_HELPER_PID="$SHELL_PID"
+}
+
+start_helper() {
+  local role="$1"
+  local mandatory="$2"
+  shift 2
+  setsid "$@" &
+  local pid=$!
+  PIDS+=("$pid")
+  HELPER_ROLE["$pid"]="$role"
+  if [[ "$mandatory" == "1" ]]; then
+    MANDATORY_PIDS+=("$pid")
+  fi
+  LAST_HELPER_PID="$pid"
+}
+
+mandatory_helper_down() {
+  local pid
+  for pid in "${MANDATORY_PIDS[@]}"; do
+    if ! helper_alive "$pid"; then
+      log_session "mandatory helper failed: ${HELPER_ROLE[$pid]}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+wait_path() {
+  local kind="$1"
+  local path="$2"
+  local what="$3"
+  while true; do
+    if [[ "$kind" == "socket" && -S "$path" ]]; then
+      return 0
+    fi
+    if [[ "$kind" == "path" && -e "$path" ]]; then
+      return 0
+    fi
+    if mandatory_helper_down; then
+      return 2
+    fi
+    if (( SECONDS >= STARTUP_DEADLINE )); then
+      log_session "timed out waiting for $what"
+      return 1
+    fi
+    sleep 0.05
+  done
+}
+
+notify_helpers_ready() {
+  python3 - "$AMELIA_SESSION_DIR/control.sock" "$AMELIA_SESSION_TOKEN" "$1" <<'PY'
+import socket
+import sys
+
+path, token, value = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+        peer.settimeout(1.0)
+        peer.connect(path)
+        peer.sendall(("internal:helpers-ready:%s:%s\n" % (token, value)).encode())
+        try:
+            peer.recv(64)
+        except OSError:
+            pass
+except OSError:
+    pass
+PY
+  return 0
+}
+
 cleanup() {
   local rc=$?
   set +e
   for pid in "${PIDS[@]}"; do
     if kill -0 "$pid" 2>/dev/null; then
-      kill -TERM "$pid" 2>/dev/null || true
+      kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
     fi
   done
-
   exit "$rc"
 }
 trap cleanup EXIT INT TERM HUP
@@ -435,30 +530,15 @@ chmod 700 "$AMELIA_SESSION_DIR"
 export AMELIA_SESSION_TOKEN
 AMELIA_SESSION_TOKEN="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
 
-"$SHELL_BIN" \
-  "${SHELL_EXTRA_ARGS[@]}" \
-  --ash-enable-wayland-server \
-  --wayland-server-socket="$EXO_SOCKET" \
-  "$@" 2> >(tee -a "$SESSION_LOG" >&2) &
-SHELL_PID=$!
 STARTUP_DEADLINE=$((SECONDS + 16))
-PIDS+=("$SHELL_PID")
+export AMELIA_HELPERS_READY=0
+export AMELIA_X11_READY=0
+export AMELIA_PORTAL_READY=0
 
-for _ in $(seq 1 300); do
-  (( SECONDS >= STARTUP_DEADLINE )) && break
-  if [[ -S "$RUNTIME_DIR/$EXO_SOCKET" ]]; then
-    break
-  fi
-  if ! kill -0 "$SHELL_PID" 2>/dev/null; then
-    wait "$SHELL_PID"
-    exit $?
-  fi
-  sleep 0.05
-done
+start_shell "$@"
 
-if [[ ! -S "$RUNTIME_DIR/$EXO_SOCKET" ]]; then
-  echo "amelia-session: timed out waiting for Exo Wayland socket $RUNTIME_DIR/$EXO_SOCKET" >&2
-  echo "amelia-session: check session log at $SESSION_LOG" >&2
+if ! wait_path socket "$RUNTIME_DIR/$EXO_SOCKET" "Exo Wayland socket $RUNTIME_DIR/$EXO_SOCKET"; then
+  log_session "check session log at $SESSION_LOG"
   exit 1
 fi
 
@@ -466,34 +546,43 @@ export WAYLAND_DISPLAY="$CLIENT_WAYLAND"
 export DISPLAY="$CLIENT_DISPLAY"
 
 if [[ "$HAS_SOMMELIER" == "1" ]]; then
-  "$SOMMELIER_BIN" \
+  start_helper sommelier 1 "$SOMMELIER_BIN" \
     --parent \
     --noop-driver \
     --display="$EXO_SOCKET" \
-    --socket="$APP_WAYLAND" &
-  PIDS+=($!)
-
-  for _ in $(seq 1 100); do
-    (( SECONDS >= STARTUP_DEADLINE )) && break
-    [[ -S "$RUNTIME_DIR/$APP_WAYLAND" ]] && break
-    sleep 0.05
-  done
+    --socket="$APP_WAYLAND"
+  if ! wait_path socket "$RUNTIME_DIR/$APP_WAYLAND" "sommelier Wayland socket $RUNTIME_DIR/$APP_WAYLAND"; then
+    log_session "check session log at $SESSION_LOG"
+    exit 1
+  fi
 
   if [[ "${AMELIA_ENABLE_XWAYLAND:-1}" != "0" ]] && command -v Xwayland >/dev/null 2>&1; then
     XWAYLAND_ARGS=(-X --noop-driver "--display=$EXO_SOCKET" "--x-display=$APP_DISPLAY" --no-exit-with-child --enable-xshape)
     if [[ -e /dev/dri/renderD128 ]] && [[ "${AMELIA_XWAYLAND_GLAMOR:-1}" != "0" ]]; then
       XWAYLAND_ARGS+=(--glamor)
     fi
-    "$SOMMELIER_BIN" "${XWAYLAND_ARGS[@]}" -- true &
-    PIDS+=($!)
+    start_helper xwayland 0 "$SOMMELIER_BIN" "${XWAYLAND_ARGS[@]}" -- true
+    case "$(wait_path path "/tmp/.X11-unix/X$APP_DISPLAY" "Xwayland display :$APP_DISPLAY")" in
+      0) export AMELIA_X11_READY=1 ;;
+      2) log_session "check session log at $SESSION_LOG"; exit 1 ;;
+      *) export AMELIA_X11_READY=0; log_session "degraded: xwayland :$APP_DISPLAY" ;;
+    esac
   fi
 fi
+
+if ! wait_path socket "$AMELIA_SESSION_DIR/control.sock" "session control socket $AMELIA_SESSION_DIR/control.sock"; then
+  log_session "check session log at $SESSION_LOG"
+  exit 1
+fi
+notify_helpers_ready true
+export AMELIA_HELPERS_READY=1
 
 if command -v dbus-update-activation-environment >/dev/null 2>&1 && [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
   ENV_VARS=(
     AMELIA_SESSION_DIR XDG_RUNTIME_DIR DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP
     XDG_DATA_DIRS XDG_CONFIG_DIRS GTK_THEME GTK_ICON_THEME GSETTINGS_BACKEND FONTCONFIG_FILE GSK_RENDERER
     MOZ_ENABLE_WAYLAND QT_QPA_PLATFORM SDL_VIDEODRIVER CLUTTER_BACKEND
+    AMELIA_HELPERS_READY AMELIA_X11_READY AMELIA_PORTAL_READY
   )
   if [[ -n "${QT_QPA_PLATFORMTHEME:-}" ]]; then
     ENV_VARS+=(QT_QPA_PLATFORMTHEME)
@@ -502,8 +591,15 @@ if command -v dbus-update-activation-environment >/dev/null 2>&1 && [[ -n "${DBU
 fi
 
 if [[ "${AMELIA_START_PORTALS:-1}" != "0" ]] && [[ -x "$PORTAL_ASH_BIN" ]] && [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
-  "$PORTAL_ASH_BIN" &
-  PIDS+=($!)
+  start_helper portal 0 "$PORTAL_ASH_BIN"
+  PORTAL_PID="$LAST_HELPER_PID"
+  sleep 0.2
+  if helper_alive "$PORTAL_PID"; then
+    export AMELIA_PORTAL_READY=1
+  else
+    export AMELIA_PORTAL_READY=0
+    log_session "degraded: portal"
+  fi
 fi
 
 if [[ -n "${AMELIA_SESSION_EXEC:-}" ]]; then
@@ -512,4 +608,30 @@ if [[ -n "${AMELIA_SESSION_EXEC:-}" ]]; then
   exit "$rc"
 fi
 
-wait "$SHELL_PID"
+WATCH_PIDS=("$SHELL_PID")
+for pid in "${MANDATORY_PIDS[@]}"; do
+  if [[ "$pid" != "$SHELL_PID" ]]; then
+    WATCH_PIDS+=("$pid")
+  fi
+done
+
+SESSION_RC=0
+while true; do
+  for pid in "${WATCH_PIDS[@]}"; do
+    if ! helper_alive "$pid"; then
+      if [[ "$pid" == "$SHELL_PID" ]]; then
+        if wait "$SHELL_PID"; then
+          SESSION_RC=0
+        else
+          SESSION_RC=$?
+        fi
+      else
+        log_session "mandatory helper failed: ${HELPER_ROLE[$pid]}"
+        SESSION_RC=1
+      fi
+      break 2
+    fi
+  done
+  sleep 0.05
+done
+exit "$SESSION_RC"
