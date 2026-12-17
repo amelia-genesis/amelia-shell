@@ -86,5 +86,34 @@ TEST(AmeliaLockAuthenticatorTest, RejectsConcurrentAuthentication) {
   EXPECT_TRUE(first_success);
 }
 
+TEST(AmeliaLockAuthenticatorTest, DestroyedDuringPendingRequestDropsReply) {
+  base::test::TaskEnvironment task_environment;
+  base::WaitableEvent entered;
+  base::WaitableEvent release_backend;
+  base::WaitableEvent finished_backend;
+  bool callback_ran = false;
+  {
+    AmeliaLockAuthenticator authenticator(base::BindRepeating(
+        [](base::WaitableEvent* entered, base::WaitableEvent* release,
+           base::WaitableEvent* finished, std::string username,
+           std::string password) {
+          entered->Signal();
+          release->Wait();
+          finished->Signal();
+          return true;
+        },
+        &entered, &release_backend, &finished_backend));
+    authenticator.AuthenticatePassword(
+        "user", "secret",
+        base::BindOnce([](bool* ran, bool) { *ran = true; }, &callback_ran));
+    entered.Wait();
+    EXPECT_FALSE(callback_ran);
+  }
+  release_backend.Signal();
+  finished_backend.Wait();
+  base::RunLoop().RunUntilIdle();
+  EXPECT_FALSE(callback_ran);
+}
+
 }
 }

@@ -80,6 +80,9 @@ test("amelia_shell_unittests") {
     "amelia_lock_authenticator.cc",
     "amelia_lock_authenticator.h",
     "amelia_lock_authenticator_unittest.cc",
+    "amelia_pam_backend.cc",
+    "amelia_pam_backend.h",
+    "amelia_pam_backend_unittest.cc",
   ]
 
   deps = [
@@ -111,6 +114,8 @@ executable("amelia_shell") {
     "amelia_lock_authenticator.h",
     "amelia_network_config.cc",
     "amelia_network_config.h",
+    "amelia_pam_backend.cc",
+    "amelia_pam_backend.h",
     "amelia_personalization_store.cc",
     "amelia_personalization_store.h",
     "amelia_personalization_window.cc",

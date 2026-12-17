@@ -11,6 +11,24 @@ ROOT="${DESTDIR}${PREFIX}"
 LIB_ROOT="${DESTDIR}${LIBDIR}"
 LIBEXEC_ROOT="${DESTDIR}${LIBEXECDIR}"
 
+install_pam_policy() {
+  if [[ -z "${DESTDIR}" ]]; then
+    return 0
+  fi
+  local os_id=""
+  if [[ -r /etc/os-release ]]; then
+    os_id="$(. /etc/os-release && printf '%s %s' "${ID:-}" "${ID_LIKE:-}")"
+  fi
+  if [[ "${os_id}" != *debian* && ! -e /etc/debian_version ]]; then
+    return 0
+  fi
+  if [[ -e "${DESTDIR}/etc/pam.d/amelia-shell" ]]; then
+    return 0
+  fi
+  install -d "${DESTDIR}/etc/pam.d"
+  install -m 0644 debian/pam/amelia-shell "${DESTDIR}/etc/pam.d/amelia-shell"
+}
+
 install -d \
   "${ROOT}/bin" \
   "${ROOT}/lib/systemd/user" \
@@ -86,3 +104,5 @@ find "${OUT_DIR}" -maxdepth 1 \( -name '*.so' -o -name '*.so.*' \) \
 find "${OUT_DIR}" -maxdepth 1 \
   \( -name 'icudtl.dat' -o -name '*.pak' -o -name 'vk_swiftshader_icd.json' \) \
   -exec cp -a --no-preserve=ownership -t "${LIB_ROOT}/amelia-shell" {} +
+
+install_pam_policy

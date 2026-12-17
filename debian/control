@@ -83,6 +83,8 @@ Depends:
  dbus-user-session,
  fonts-roboto,
  libffi8,
+ libpam-modules,
+ libpam-runtime,
  libpulse0,
  librsvg2-common,
  libseat1,

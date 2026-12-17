@@ -3,6 +3,7 @@
 
 #include <string>
 
+#include "ash/amelia_shell/amelia_pam_backend.h"
 #include "base/functional/callback.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
@@ -26,6 +27,7 @@ class AmeliaLockAuthenticator {
  private:
   void OnAuthenticationComplete(AuthCallback callback, bool success);
 
+  scoped_refptr<AmeliaPamBackend> pam_backend_;
   AuthBackendFn auth_backend_;
   scoped_refptr<base::SequencedTaskRunner> blocking_runner_;
   bool authentication_in_flight_ = false;
