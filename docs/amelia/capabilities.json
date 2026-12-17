@@ -70,7 +70,8 @@
       "state": "unverified",
       "provider": "Ash lock screen",
       "evidence": [
-        "ash"
+        "ash",
+        "docs/amelia/lock-power-acceptance.md"
       ]
     },
     {
@@ -78,7 +79,8 @@
       "state": "unverified",
       "provider": "systemd-logind",
       "evidence": [
-        "README.md"
+        "README.md",
+        "docs/amelia/lock-power-acceptance.md"
       ]
     },
     {
