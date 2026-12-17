@@ -71,6 +71,55 @@ class SessionRuntimeTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(b"XDG_RUNTIME_DIR", result.stderr)
 
+    def test_cleanup_reaps_term_ignoring_descendants_and_preserves_sentinel(self):
+        self.check_owned_cleanup(["--amelia-dbus-started"])
+
+    def test_cleanup_owns_private_dbus_session(self):
+        self.check_owned_cleanup([])
+
+    def check_owned_cleanup(self, flags):
+        fixture = self.root / "stubborn-shell"
+        fixture.write_text('''#!/usr/bin/env python3
+import json, os, pathlib, signal, socket, subprocess, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+child = subprocess.Popen([sys.executable, "-c", "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('ready', flush=True); time.sleep(60)"], stdout=subprocess.PIPE, text=True, start_new_session=True)
+assert child.stdout.readline().strip() == "ready"
+pathlib.Path(os.environ["HOME"], "owned.json").write_text(json.dumps([os.getpid(), child.pid]))
+exo = next(arg.split("=", 1)[1] for arg in sys.argv if arg.startswith("--wayland-server-socket="))
+peer = socket.socket(socket.AF_UNIX)
+peer.bind(str(pathlib.Path(os.environ["XDG_RUNTIME_DIR"]) / exo))
+while True:
+    time.sleep(0.05)
+''')
+        fixture.chmod(0o700)
+        self.env["AMELIA_SHELL_BIN"] = str(fixture)
+        sentinel = subprocess.Popen(["sleep", "60"], start_new_session=True)
+        def reap(process):
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=2)
+        self.addCleanup(reap, sentinel)
+        launcher = subprocess.Popen([str(LAUNCHER), *flags], env=self.env,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(reap, launcher)
+        ready = self.root / "owned.json"
+        deadline = time.monotonic() + 4
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(ready.exists())
+        import json
+        pids = json.loads(ready.read_text())
+        started = time.monotonic()
+        launcher.terminate()
+        launcher.wait(timeout=5)
+        self.assertLess(time.monotonic() - started, 5)
+        for pid in pids:
+            self.assertFalse(Path(f"/proc/{pid}").exists(), f"owned process {pid} remains")
+        self.assertIsNone(sentinel.poll())
+        self.assertEqual(list(self.root.glob("amelia-session.*")), [])
+        sentinel.terminate()
+        sentinel.wait(timeout=2)
+
     def test_two_sessions_have_distinct_control_and_settings_paths(self):
         fixture = self.root / "shell"
         fixture.write_text('''#!/usr/bin/env python3

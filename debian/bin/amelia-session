@@ -69,6 +69,83 @@ if [[ "${1:-}" == "--restore-gnome" ]]; then
   exit 0
 fi
 
+if [[ "${1:-}" == "--amelia-supervised" ]]; then
+  shift
+else
+  exec python3 - "$0" "$@" <<'PYTHON'
+import ctypes
+import os
+import pathlib
+import signal
+import subprocess
+import sys
+import time
+
+libc = ctypes.CDLL(None, use_errno=True)
+if libc.prctl(36, 1, 0, 0, 0) != 0:
+    raise OSError(ctypes.get_errno(), "cannot own session descendants")
+stopping = False
+
+def stop(signum, frame):
+    global stopping
+    stopping = True
+
+for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(sig, stop)
+child = subprocess.Popen([sys.argv[1], "--amelia-supervised", *sys.argv[2:]],
+                         start_new_session=True)
+while child.poll() is None and not stopping:
+    time.sleep(0.02)
+result = child.returncode if child.returncode is not None else 143
+deadline = time.monotonic() + 4
+escalation = time.monotonic() + 1
+while time.monotonic() < deadline:
+    parents = {}
+    for entry in pathlib.Path("/proc").iterdir():
+        if not entry.name.isdecimal():
+            continue
+        try:
+            fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+            parents[int(entry.name)] = (int(fields[1]), fields[19])
+        except (OSError, IndexError, ValueError):
+            pass
+    owned = {os.getpid()}
+    while True:
+        descendants = {pid for pid, (parent, _) in parents.items() if parent in owned}
+        expanded = owned | descendants
+        if expanded == owned:
+            break
+        owned = expanded
+    owned.discard(os.getpid())
+    for pid in owned:
+        descriptor = None
+        try:
+            descriptor = os.pidfd_open(pid)
+            fields = pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+            if fields[19] == parents[pid][1]:
+                signal.pidfd_send_signal(descriptor, signal.SIGKILL if time.monotonic() >= escalation else signal.SIGTERM)
+        except (OSError, ProcessLookupError):
+            pass
+        finally:
+            if descriptor is not None:
+                os.close(descriptor)
+    while True:
+        try:
+            pid, status = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            pid = 0
+        if pid == 0:
+            break
+    if not owned:
+        break
+    time.sleep(0.02)
+else:
+    print("amelia-session: owned processes exceeded cleanup deadline", file=sys.stderr)
+    result = 1
+sys.exit(result if result >= 0 else 128 - result)
+PYTHON
+fi
+
 IS_NESTED=0
 if [[ -n "${DISPLAY:-}" ]] || [[ -n "${WAYLAND_DISPLAY:-}" ]] || [[ "${AMELIA_NESTED:-0}" == "1" ]]; then
   IS_NESTED=1
@@ -94,7 +171,7 @@ fi
 
 if [[ "$AMELIA_DBUS_STARTED" == "0" ]]; then
   if command -v dbus-run-session >/dev/null 2>&1; then
-    REEXEC_FLAGS=(--amelia-dbus-started)
+    REEXEC_FLAGS=(--amelia-supervised --amelia-dbus-started)
     if [[ "$IS_NESTED" == "1" ]]; then
       REEXEC_FLAGS+=(--amelia-nested)
     fi
@@ -333,19 +410,6 @@ cleanup() {
       kill -TERM "$pid" 2>/dev/null || true
     fi
   done
-  local deadline=$((SECONDS + 2))
-  while (( SECONDS < deadline )); do
-    local alive=0
-    for pid in "${PIDS[@]}"; do
-      kill -0 "$pid" 2>/dev/null && alive=1
-    done
-    [[ "$alive" == "0" ]] && break
-    sleep 0.05
-  done
-  for pid in "${PIDS[@]}"; do
-    kill -KILL "$pid" 2>/dev/null || true
-  done
-  wait 2>/dev/null || true
   if [[ -n "$OWNED_SESSION_DIR" ]]; then
     rm -rf -- "$OWNED_SESSION_DIR"
   fi
