@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "source_commit": "28bf5ac33033ce784d2171e3633e52e1249da61f",
+  "probe_environment": {
+    "summary": "No real Ash compositor, nested Wayland/Xwayland session, Fcitx5 engine or installed Amelia desktop entries were available on the recording host.",
+    "automated_status": "NOT RUN"
+  },
+  "applications": [
+    {
+      "id": "gtk3-wayland",
+      "client": "GTK 3 application, Wayland backend",
+      "executable": "amelia-gtk3-interop-client",
+      "version": "unknown",
+      "backend": "wayland",
+      "launch_route": "desktop-entry:amelia-gtk3-interop-client.desktop through D-Bus activation on the owning session display",
+      "clipboard": "NOT RUN",
+      "input": "NOT RUN",
+      "scale": "1.0",
+      "result": "NOT RUN",
+      "manual": true
+    },
+    {
+      "id": "gtk4-wayland",
+      "client": "GTK 4 application, Wayland backend",
+      "executable": "amelia-gtk4-interop-client",
+      "version": "unknown",
+      "backend": "wayland",
+      "launch_route": "desktop-entry:amelia-gtk4-interop-client.desktop through D-Bus activation on the owning session display",
+      "clipboard": "NOT RUN",
+      "input": "NOT RUN",
+      "scale": "1.0",
+      "result": "NOT RUN",
+      "manual": true
+    },
+    {
+      "id": "qt-wayland",
+      "client": "Qt 5 or Qt 6 application, Wayland backend",
+      "executable": "amelia-qt-interop-client",
+      "version": "unknown",
+      "backend": "wayland",
+      "launch_route": "desktop-entry:amelia-qt-interop-client.desktop through D-Bus activation on the owning session display",
+      "clipboard": "NOT RUN",
+      "input": "NOT RUN",
+      "scale": "1.0",
+      "result": "NOT RUN",
+      "manual": true
+    },
+    {
+      "id": "x11-xwayland",
+      "client": "X11 application through Xwayland",
+      "executable": "amelia-x11-interop-client",
+      "version": "unknown",
+      "backend": "x11",
+      "launch_route": "desktop-entry:amelia-x11-interop-client.desktop with DISPLAY set to the owning session display",
+      "clipboard": "NOT RUN",
+      "input": "NOT RUN",
+      "scale": "1.0",
+      "result": "NOT RUN",
+      "manual": true
+    },
+    {
+      "id": "native-ash",
+      "client": "Native Ash text field",
+      "executable": "amelia-shell",
+      "version": "unknown",
+      "backend": "ash-native",
+      "launch_route": "in-process Ash surface, no desktop entry",
+      "clipboard": "NOT RUN",
+      "input": "NOT RUN",
+      "scale": "1.0",
+      "result": "NOT RUN",
+      "manual": true
+    }
+  ],
+  "automated_probes": [
+    {
+      "id": "dbus-activation-child-display",
+      "test": "AppInteropTest.test_dbus_activation_targets_child_display",
+      "result": "NOT RUN",
+      "evidence": null
+    },
+    {
+      "id": "clipboard-wayland-x11-roundtrip",
+      "test": "AppInteropTest.test_clipboard_wayland_x11_roundtrip",
+      "result": "NOT RUN",
+      "evidence": null
+    },
+    {
+      "id": "desktop-exec-argument-boundaries",
+      "test": "AppInteropTest.test_desktop_exec_argument_boundaries",
+      "result": "NOT RUN",
+      "evidence": null
+    },
+    {
+      "id": "two-sessions-keep-launches-separate",
+      "test": "AppInteropTest.test_two_sessions_keep_launches_separate",
+      "result": "NOT RUN",
+      "evidence": null
+    }
+  ],
+  "manual_results": []
+}

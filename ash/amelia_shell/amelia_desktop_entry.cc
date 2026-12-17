@@ -270,6 +270,17 @@ std::optional<std::string> FindExecutableInPath(std::string_view executable,
   return std::nullopt;
 }
 
+void ResolveProgramForLaunch(std::vector<std::string>* argv,
+                             std::string_view path_env) {
+  if (argv == nullptr || argv->empty()) {
+    return;
+  }
+  if (std::optional<std::string> resolved =
+          FindExecutableInPath((*argv)[0], path_env)) {
+    (*argv)[0] = std::move(*resolved);
+  }
+}
+
 std::string ExpandExecFieldCodes(std::string_view token,
                                  std::string_view app_name,
                                  bool* had_dropped_field_code) {
@@ -525,22 +536,26 @@ std::vector<std::string> ParseExecCommand(std::string_view exec,
 std::vector<std::string> BuildLaunchCommand(const DesktopAppEntry& entry,
                                             std::string_view path_env) {
   std::vector<std::string> argv = ParseExecCommand(entry.exec, entry.name);
-  if (argv.empty() || !entry.terminal) {
+  if (argv.empty()) {
     return argv;
   }
-  for (std::string_view term : kTerminalCandidates) {
-    if (FindExecutableInPath(term, path_env)) {
-      std::vector<std::string> wrapped;
-      wrapped.reserve(argv.size() + 2);
-      wrapped.emplace_back(term);
-      wrapped.emplace_back(
-          (term == "gnome-terminal" || term == "ptyxis") ? "--" : "-e");
-      for (std::string& arg : argv) {
-        wrapped.push_back(std::move(arg));
+  if (entry.terminal) {
+    for (std::string_view term : kTerminalCandidates) {
+      if (FindExecutableInPath(term, path_env)) {
+        std::vector<std::string> wrapped;
+        wrapped.reserve(argv.size() + 2);
+        wrapped.emplace_back(term);
+        wrapped.emplace_back(
+            (term == "gnome-terminal" || term == "ptyxis") ? "--" : "-e");
+        for (std::string& arg : argv) {
+          wrapped.push_back(std::move(arg));
+        }
+        argv = std::move(wrapped);
+        break;
       }
-      return wrapped;
     }
   }
+  ResolveProgramForLaunch(&argv, path_env);
   return argv;
 }
 

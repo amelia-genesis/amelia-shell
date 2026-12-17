@@ -249,6 +249,18 @@ void PostStoreNotification(const std::string& id,
   mc->AddNotification(std::move(notification));
 }
 
+bool HasOwningSessionDisplay() {
+  std::unique_ptr<base::Environment> env = base::Environment::Create();
+  for (const char* name :
+       {"AMELIA_CHILD_WAYLAND_DISPLAY", "AMELIA_CHILD_DISPLAY"}) {
+    if (std::optional<std::string> value = env->GetVar(name);
+        value && !value->empty()) {
+      return true;
+    }
+  }
+  return false;
+}
+
 }  // namespace
 
 AmeliaAppListClient::AmeliaAppListClient() = default;
@@ -527,7 +539,7 @@ void AmeliaAppListClient::ReloadAppsAndIcons() {
 }
 
 void AmeliaAppListClient::OpenInStore(const std::string& store_app_id) {
-  if (native_app_launcher_ &&
+  if (native_app_launcher_ && HasOwningSessionDisplay() &&
       native_app_launcher_.Run("amelia-store.desktop", store_app_id)) {
     if (controller_) {
       controller_->DismissAppList();
@@ -554,7 +566,8 @@ void AmeliaAppListClient::OpenInStore(const std::string& store_app_id) {
 }
 
 void AmeliaAppListClient::LaunchById(const std::string& id, bool force_new) {
-  if (native_app_launcher_ && native_app_launcher_.Run(id, std::string())) {
+  if (native_app_launcher_ && HasOwningSessionDisplay() &&
+      native_app_launcher_.Run(id, std::string())) {
     if (controller_) {
       controller_->DismissAppList();
     }

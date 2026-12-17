@@ -12,6 +12,7 @@ import time
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 LAUNCHER = ROOT / "debian/bin/amelia-session"
 DEFAULT_PROBE = ROOT / "out/desktop-tests/wayland_probe"
+MATRIX = ROOT / "docs/amelia/application-matrix.json"
 EXO_SOCKET = "exo-wayland-desktop-probe"
 
 
@@ -83,6 +84,27 @@ def write_report(path, report):
     path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
 
 
+def load_application_matrix():
+    if not MATRIX.is_file():
+        return None, f"missing {MATRIX}"
+    try:
+        matrix = json.loads(MATRIX.read_text())
+    except (OSError, ValueError) as error:
+        return None, f"unreadable {MATRIX}: {error}"
+    if type(matrix) is not dict or matrix.get("schema_version") != 1:
+        return None, "application matrix schema_version is not 1"
+    applications = matrix.get("applications")
+    if type(applications) is not list or not applications:
+        return None, "application matrix has no application rows"
+    summary = {
+        "applications": len(applications),
+        "automated_probes": len(matrix.get("automated_probes", [])),
+        "manual_results": len(matrix.get("manual_results", [])),
+        "path": str(MATRIX.relative_to(ROOT)),
+    }
+    return matrix, json.dumps(summary, sort_keys=True)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Run the Amelia desktop session runtime gate.")
     parser.add_argument("--shell", required=True)
@@ -103,8 +125,16 @@ def main(argv=None):
         "mode": mode,
         "checks": checks,
         "degraded": [],
+        "application_matrix": {},
         "result": "fail",
     }
+
+    matrix, matrix_detail = load_application_matrix()
+    checks.append({"name": "application-matrix",
+                   "status": "pass" if matrix else "fail",
+                   "detail": matrix_detail})
+    if matrix:
+        report["application_matrix"] = json.loads(matrix_detail)
 
     blockers = []
     if not (shell.is_file() and os.access(shell, os.X_OK)):

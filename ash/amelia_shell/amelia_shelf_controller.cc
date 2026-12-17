@@ -129,10 +129,16 @@ class AmeliaShelfItemDelegate final : public ash::ShelfItemDelegate {
       std::move(callback).Run(ash::SHELF_ACTION_WINDOW_ACTIVATED, {});
       return;
     }
+    const bool known_entry =
+        app_list_client_ &&
+        app_list_client_->FindEntryById(app_id()) != nullptr;
     if (app_list_client_) {
       app_list_client_->LaunchById(app_id());
     }
-    std::move(callback).Run(ash::SHELF_ACTION_NEW_WINDOW_CREATED, {});
+    std::move(callback).Run(
+        known_entry ? ash::SHELF_ACTION_NEW_WINDOW_CREATED
+                    : ash::SHELF_ACTION_NONE,
+        {});
   }
 
   void GetContextMenu(int64_t display_id,
