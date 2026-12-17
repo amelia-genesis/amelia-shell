@@ -8,6 +8,7 @@
 #include <memory>
 #include <vector>
 
+#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 
 namespace aura {
@@ -16,6 +17,10 @@ class Window;
 
 namespace exo {
 class Seat;
+}
+
+namespace ui {
+class TextInputClient;
 }
 
 namespace ash::amelia {
@@ -27,6 +32,11 @@ enum class InputMethodAdapterKind {
 
 class AmeliaInputMethodBridge;
 
+struct CompositionEndpoint {
+  raw_ptr<aura::Window> window = nullptr;
+  raw_ptr<ui::TextInputClient> client = nullptr;
+};
+
 class InputMethodAdapter {
  public:
   virtual ~InputMethodAdapter() = default;
@@ -37,14 +47,17 @@ class InputMethodAdapter {
   virtual void Stop() = 0;
   virtual void SetActiveSurface(aura::Window* surface) = 0;
   virtual void SetCompositionEnabled(bool enabled) = 0;
-  virtual void CancelComposition() = 0;
-  virtual void CommitComposition() = 0;
+  virtual void CancelComposition(const CompositionEndpoint& endpoint) = 0;
 };
 
 class AmeliaInputMethodBridge {
  public:
-  explicit AmeliaInputMethodBridge(
-      std::vector<std::unique_ptr<InputMethodAdapter>> adapters);
+  using FocusedClientProvider =
+      base::RepeatingCallback<ui::TextInputClient*(aura::Window*)>;
+
+  AmeliaInputMethodBridge(
+      std::vector<std::unique_ptr<InputMethodAdapter>> adapters,
+      FocusedClientProvider focused_client_provider);
   AmeliaInputMethodBridge(const AmeliaInputMethodBridge&) = delete;
   AmeliaInputMethodBridge& operator=(const AmeliaInputMethodBridge&) = delete;
   ~AmeliaInputMethodBridge();
@@ -70,6 +83,7 @@ class AmeliaInputMethodBridge {
   bool composition_enabled() const;
   bool preedit_active() const { return preedit_active_; }
   aura::Window* active_surface() const { return active_surface_; }
+  ui::TextInputClient* active_client() const { return active_client_; }
 
   std::vector<InputMethodAdapter*> adapters(InputMethodAdapterKind kind) const;
 
@@ -77,11 +91,14 @@ class AmeliaInputMethodBridge {
   static AmeliaInputMethodBridge* GetActiveInstance();
 
  private:
+  CompositionEndpoint CurrentEndpoint() const;
   void ApplyCompositionState();
-  void InvalidateComposition();
+  void InvalidateComposition(const CompositionEndpoint& endpoint);
 
   std::vector<std::unique_ptr<InputMethodAdapter>> adapters_;
+  FocusedClientProvider focused_client_provider_;
   raw_ptr<aura::Window> active_surface_ = nullptr;
+  raw_ptr<ui::TextInputClient> active_client_ = nullptr;
   bool started_ = false;
   bool locked_ = false;
   bool engine_connected_ = true;

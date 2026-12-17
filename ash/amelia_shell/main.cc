@@ -82,6 +82,7 @@
 #include "base/files/file_util.h"
 #include "base/files/scoped_file.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/i18n/icu_util.h"
 #include "base/i18n/language_tag.h"
@@ -187,6 +188,15 @@
 #include "ui/views/window/frame_view.h"
 #include "ui/wm/core/wm_state.h"
 #include "url/gurl.h"
+
+namespace exo::wayland {
+
+void SetInputMethodEngineObserver(
+    base::RepeatingCallback<void(bool)> on_engine_connected,
+    base::RepeatingCallback<void(bool)> on_preedit_changed);
+void ResetInputMethodEngineObserver();
+
+}
 
 namespace {
 
@@ -1992,6 +2002,19 @@ int main(int argc, char** argv) {
       exo_display ? exo_display->seat() : nullptr);
   ash::amelia::AmeliaInputMethodBridge::SetActiveInstance(
       input_method_bridge.get());
+  exo::wayland::SetInputMethodEngineObserver(
+      base::BindRepeating([](bool connected) {
+        if (ash::amelia::AmeliaInputMethodBridge* bridge =
+                ash::amelia::AmeliaInputMethodBridge::GetActiveInstance()) {
+          bridge->SetEngineConnected(connected);
+        }
+      }),
+      base::BindRepeating([](bool has_preedit) {
+        if (ash::amelia::AmeliaInputMethodBridge* bridge =
+                ash::amelia::AmeliaInputMethodBridge::GetActiveInstance()) {
+          bridge->OnPreeditChanged(has_preedit);
+        }
+      }));
   input_method_bridge->Start();
 
   AmeliaFocusChangeObserver focus_change_observer;
@@ -2047,6 +2070,7 @@ int main(int argc, char** argv) {
   if (focus_client) {
     focus_client->RemoveObserver(&focus_change_observer);
   }
+  exo::wayland::ResetInputMethodEngineObserver();
   input_method_bridge->Stop();
   ash::amelia::AmeliaInputMethodBridge::SetActiveInstance(nullptr);
   input_method_bridge.reset();

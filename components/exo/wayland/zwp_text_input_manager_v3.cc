@@ -19,6 +19,7 @@
 #include "ash/session/session_controller_impl.h"
 #include "ash/shell.h"
 #include "base/files/scoped_file.h"
+#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/no_destructor.h"
 #include "base/strings/utf_offset_string_conversions.h"
@@ -413,11 +414,34 @@ std::vector<WaylandInputMethodV2*>& ActiveInputMethodObjects() {
   return *objects;
 }
 
+base::RepeatingCallback<void(bool)>& EngineConnectedObserver() {
+  static base::NoDestructor<base::RepeatingCallback<void(bool)>> observer;
+  return *observer;
+}
+
+base::RepeatingCallback<void(bool)>& PreeditObserver() {
+  static base::NoDestructor<base::RepeatingCallback<void(bool)>> observer;
+  return *observer;
+}
+
+void NotifyEngineConnectedObserver(bool connected) {
+  if (EngineConnectedObserver()) {
+    EngineConnectedObserver().Run(connected);
+  }
+}
+
+void NotifyPreeditObserver(bool has_preedit) {
+  if (PreeditObserver()) {
+    PreeditObserver().Run(has_preedit);
+  }
+}
+
 class WaylandInputMethodV2 {
  public:
   explicit WaylandInputMethodV2(wl_resource* resource)
       : resource_(resource) {
     ActiveInputMethodObjects().push_back(this);
+    NotifyEngineConnectedObserver(true);
   }
 
   WaylandInputMethodV2(const WaylandInputMethodV2&) = delete;
@@ -425,6 +449,7 @@ class WaylandInputMethodV2 {
 
   ~WaylandInputMethodV2() {
     std::erase(ActiveInputMethodObjects(), this);
+    NotifyEngineConnectedObserver(!ActiveInputMethodObjects().empty());
   }
 
   void SetPendingCommit(const char* text) {
@@ -482,6 +507,7 @@ class WaylandInputMethodV2 {
     }
     if (!serial_matches || !active_ || IsAshSessionLocked()) {
       ClearPending();
+      NotifyPreeditObserver(false);
       return;
     }
     ui::TextInputClient* client = GetFocusedAshTextInputClient();
@@ -514,7 +540,10 @@ class WaylandInputMethodV2 {
         }
       }
     }
+    const bool has_preedit =
+        pending_preedit_.has_value() && !pending_preedit_->empty();
     ClearPending();
+    NotifyPreeditObserver(has_preedit);
   }
 
  private:
@@ -633,6 +662,18 @@ const struct zwp_input_method_manager_v2_interface
 };
 
 }  // namespace
+
+void SetInputMethodEngineObserver(
+    base::RepeatingCallback<void(bool)> on_engine_connected,
+    base::RepeatingCallback<void(bool)> on_preedit_changed) {
+  EngineConnectedObserver() = std::move(on_engine_connected);
+  PreeditObserver() = std::move(on_preedit_changed);
+}
+
+void ResetInputMethodEngineObserver() {
+  EngineConnectedObserver().Reset();
+  PreeditObserver().Reset();
+}
 
 void bind_input_method_manager_v2(wl_client* client,
                                   void* data,

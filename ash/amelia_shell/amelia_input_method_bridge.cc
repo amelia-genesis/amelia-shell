@@ -4,7 +4,6 @@
 
 #include "ash/amelia_shell/amelia_input_method_bridge.h"
 
-#include <tuple>
 #include <utility>
 
 #include "ash/shell.h"
@@ -36,6 +35,12 @@ ui::TextInputClient* FocusedRootTextInputClient() {
   return root->GetHost()->GetInputMethod()->GetTextInputClient();
 }
 
+void ClearCompositionOn(ui::TextInputClient* client) {
+  if (client) {
+    client->ClearCompositionText();
+  }
+}
+
 class NativeAshInputMethodAdapter final : public InputMethodAdapter {
  public:
   InputMethodAdapterKind kind() const override {
@@ -58,16 +63,8 @@ class NativeAshInputMethodAdapter final : public InputMethodAdapter {
     composition_enabled_ = enabled;
   }
 
-  void CancelComposition() override {
-    if (ui::TextInputClient* client = FocusedRootTextInputClient()) {
-      client->ClearCompositionText();
-    }
-  }
-
-  void CommitComposition() override {
-    if (ui::TextInputClient* client = FocusedRootTextInputClient()) {
-      std::ignore = client->ConfirmCompositionText(false);
-    }
+  void CancelComposition(const CompositionEndpoint& endpoint) override {
+    ClearCompositionOn(endpoint.client);
   }
 
   bool started() const { return started_; }
@@ -117,16 +114,8 @@ class ExoWaylandInputMethodAdapter final : public InputMethodAdapter,
     composition_enabled_ = enabled;
   }
 
-  void CancelComposition() override {
-    if (ui::TextInputClient* client = FocusedRootTextInputClient()) {
-      client->ClearCompositionText();
-    }
-  }
-
-  void CommitComposition() override {
-    if (ui::TextInputClient* client = FocusedRootTextInputClient()) {
-      std::ignore = client->ConfirmCompositionText(false);
-    }
+  void CancelComposition(const CompositionEndpoint& endpoint) override {
+    ClearCompositionOn(endpoint.client);
   }
 
   void OnSurfaceFocused(exo::Surface* gained_focus,
@@ -154,8 +143,10 @@ class ExoWaylandInputMethodAdapter final : public InputMethodAdapter,
 }
 
 AmeliaInputMethodBridge::AmeliaInputMethodBridge(
-    std::vector<std::unique_ptr<InputMethodAdapter>> adapters)
-    : adapters_(std::move(adapters)) {
+    std::vector<std::unique_ptr<InputMethodAdapter>> adapters,
+    FocusedClientProvider focused_client_provider)
+    : adapters_(std::move(adapters)),
+      focused_client_provider_(std::move(focused_client_provider)) {
   for (auto& adapter : adapters_) {
     adapter->SetBridge(this);
   }
@@ -173,7 +164,11 @@ std::unique_ptr<AmeliaInputMethodBridge> AmeliaInputMethodBridge::CreateDefault(
   std::vector<std::unique_ptr<InputMethodAdapter>> adapters;
   adapters.push_back(std::make_unique<NativeAshInputMethodAdapter>());
   adapters.push_back(std::make_unique<ExoWaylandInputMethodAdapter>(seat));
-  return std::make_unique<AmeliaInputMethodBridge>(std::move(adapters));
+  return std::make_unique<AmeliaInputMethodBridge>(
+      std::move(adapters),
+      base::BindRepeating([](aura::Window*) {
+        return FocusedRootTextInputClient();
+      }));
 }
 
 void AmeliaInputMethodBridge::Start() {
@@ -191,25 +186,31 @@ void AmeliaInputMethodBridge::Stop() {
   if (!started_) {
     return;
   }
-  InvalidateComposition();
+  InvalidateComposition(CurrentEndpoint());
   for (auto& adapter : adapters_) {
     adapter->SetCompositionEnabled(false);
     adapter->Stop();
   }
   started_ = false;
   active_surface_ = nullptr;
+  active_client_ = nullptr;
 }
 
 void AmeliaInputMethodBridge::SetActiveSurface(aura::Window* surface) {
   if (surface == active_surface_) {
     return;
   }
-  if (preedit_active_) {
-    InvalidateComposition();
-  }
+  CompositionEndpoint losing;
+  losing.window = active_surface_;
+  losing.client = active_client_;
   active_surface_ = surface;
+  active_client_ = focused_client_provider_ ? focused_client_provider_.Run(surface)
+                                             : nullptr;
   for (auto& adapter : adapters_) {
     adapter->SetActiveSurface(surface);
+  }
+  if (preedit_active_) {
+    InvalidateComposition(losing);
   }
 }
 
@@ -219,7 +220,7 @@ void AmeliaInputMethodBridge::SetLocked(bool locked) {
   }
   locked_ = locked;
   if (locked_) {
-    InvalidateComposition();
+    InvalidateComposition(CurrentEndpoint());
   }
   ApplyCompositionState();
 }
@@ -230,7 +231,7 @@ void AmeliaInputMethodBridge::SetEngineConnected(bool connected) {
   }
   engine_connected_ = connected;
   if (!connected) {
-    InvalidateComposition();
+    InvalidateComposition(CurrentEndpoint());
   }
   ApplyCompositionState();
 }
@@ -244,12 +245,16 @@ void AmeliaInputMethodBridge::OnFocusChanged(aura::Window* gained_focus,
 }
 
 void AmeliaInputMethodBridge::OnPreeditChanged(bool has_preedit) {
-  preedit_active_ = has_preedit;
+  if (has_preedit) {
+    HandlePreedit(active_surface_);
+  } else {
+    HandleCommit(active_surface_);
+  }
 }
 
 bool AmeliaInputMethodBridge::HandlePreedit(aura::Window* surface) {
   if (!CanDeliverTo(surface)) {
-    InvalidateComposition();
+    InvalidateComposition(CurrentEndpoint());
     return false;
   }
   preedit_active_ = true;
@@ -258,7 +263,7 @@ bool AmeliaInputMethodBridge::HandlePreedit(aura::Window* surface) {
 
 bool AmeliaInputMethodBridge::HandleCommit(aura::Window* surface) {
   if (!CanDeliverTo(surface)) {
-    InvalidateComposition();
+    InvalidateComposition(CurrentEndpoint());
     return false;
   }
   preedit_active_ = false;
@@ -285,6 +290,13 @@ std::vector<InputMethodAdapter*> AmeliaInputMethodBridge::adapters(
   return result;
 }
 
+CompositionEndpoint AmeliaInputMethodBridge::CurrentEndpoint() const {
+  CompositionEndpoint endpoint;
+  endpoint.window = active_surface_;
+  endpoint.client = active_client_;
+  return endpoint;
+}
+
 void AmeliaInputMethodBridge::ApplyCompositionState() {
   const bool enabled = composition_enabled();
   for (auto& adapter : adapters_) {
@@ -292,10 +304,11 @@ void AmeliaInputMethodBridge::ApplyCompositionState() {
   }
 }
 
-void AmeliaInputMethodBridge::InvalidateComposition() {
+void AmeliaInputMethodBridge::InvalidateComposition(
+    const CompositionEndpoint& endpoint) {
   preedit_active_ = false;
   for (auto& adapter : adapters_) {
-    adapter->CancelComposition();
+    adapter->CancelComposition(endpoint);
   }
 }
 

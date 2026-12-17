@@ -79,7 +79,11 @@ after a focus move, a commit with no active surface, a same-surface focus event
 that must keep the preedit, focus loss with no replacement surface, start and
 stop transitions for every adapter, a lock applied before start, and the
 requirement that the default bridge exposes the native and Exo adapters as
-distinct objects.
+distinct objects. Two further cases pin the two behaviours that were previously
+only implied: focus change cancels the composition on the losing client rather
+than the gained one, and a preedit update arriving from the input method wire
+only moves the active surface's preedit state and is rejected when no surface is
+focused.
 
 ### What these tests prove and do not prove
 
@@ -118,6 +122,34 @@ The build was attempted with the dependency root staged under
 Zero tests executed. This is a missing prerequisite, not a passing result, and
 not the intended red test either: a setup failure establishes nothing about the
 behaviour under test.
+
+## Deferred: native Ash text-field composition entry point
+
+The native adapter is not a working native text-input path and this task does
+not claim one. What exists is the policy layer: the native adapter records the
+active surface, receives the composition-enabled flag derived from start, lock
+and engine state, and clears a composition through the same shared
+`ClearCompositionOn` helper the Exo adapter uses. What does not exist in this
+extraction is a reachable entry point that would let a native Ash or Views text
+field hand composed text to the bridge:
+
+- There is no native text input context owner. Nothing instantiates a text input
+  context bound to the bridge's native adapter, so there is no object that would
+  receive composition or commit from an input method for a native field.
+- The Ash input method wiring in this shell is the fake delegate path used to
+  stand the shell up. It forwards descriptor and keyboard configuration but it
+  does not create input contexts for Ash widgets.
+- No native Views widget in this tree registers itself as the focused
+  `ui::TextInputClient` for an Ash surface, so the bridge has no client to clear
+  and no client to deliver to on the native path.
+
+An earlier revision carried native `CommitComposition` wrappers on both adapters.
+They had no caller and no context to call them, so they were removed rather than
+left as apparent capability. Restoring the native path is a separate piece of
+work that needs a real input method manager backed context owner wired to the
+native adapter plus at least one native text field that registers with
+`ui::TextInputClient`; until then the native Ash row of the matrix below stays
+`NOT RUN` and no support claim may cite the native adapter as working.
 
 ## Application matrix
 
