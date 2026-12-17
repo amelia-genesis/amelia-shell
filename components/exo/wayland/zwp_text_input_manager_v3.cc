@@ -16,9 +16,11 @@
 #include <utility>
 #include <vector>
 
+#include "ash/session/session_controller_impl.h"
 #include "ash/shell.h"
 #include "base/files/scoped_file.h"
 #include "base/memory/raw_ptr.h"
+#include "base/no_destructor.h"
 #include "base/strings/utf_offset_string_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
@@ -56,6 +58,31 @@ ui::TextInputClient* GetFocusedAshTextInputClient() {
   }
   return root->GetHost()->GetInputMethod()->GetTextInputClient();
 }
+
+bool IsAshSessionLocked() {
+  if (!ash::Shell::HasInstance()) {
+    return false;
+  }
+  ash::SessionControllerImpl* session_controller =
+      ash::Shell::Get()->session_controller();
+  return session_controller && session_controller->IsScreenLocked();
+}
+
+struct InputMethodFocusState {
+  bool active = false;
+  std::string surrounding_text;
+  uint32_t cursor = 0;
+  uint32_t anchor = 0;
+  uint32_t content_hint = 0;
+  uint32_t content_purpose = 0;
+  std::optional<uint32_t> change_cause;
+};
+
+class WaylandInputMethodV2;
+
+std::vector<WaylandInputMethodV2*>& ActiveInputMethodObjects();
+
+void PublishInputMethodState(const InputMethodFocusState& state);
 
 // ---------------------------------------------------------------------------
 // zwp_text_input_manager_v3 / zwp_text_input_v3
@@ -146,12 +173,26 @@ struct WaylandTextInputV3State {
   TextInput text_input;
   bool pending_enabled = false;
   bool active = false;
+  raw_ptr<Surface, DanglingUntriaged> focused_surface = nullptr;
   std::optional<std::string> pending_surrounding_text;
   uint32_t pending_cursor = 0;
   uint32_t pending_anchor = 0;
   std::optional<gfx::Rect> pending_cursor_rect;
   ui::TextInputType pending_type = ui::TEXT_INPUT_TYPE_TEXT;
+  uint32_t pending_hint = 0;
+  uint32_t pending_purpose = 0;
+  std::optional<uint32_t> pending_cause;
 };
+
+void DeactivateTextInputV3State(WaylandTextInputV3State* state) {
+  if (!state->active) {
+    return;
+  }
+  state->text_input.Deactivate();
+  state->active = false;
+  state->focused_surface = nullptr;
+  PublishInputMethodState(InputMethodFocusState());
+}
 
 void text_input_v3_destroy(wl_client* client, wl_resource* resource) {
   wl_resource_destroy(resource);
@@ -180,13 +221,18 @@ void text_input_v3_set_surrounding_text(wl_client* client,
 
 void text_input_v3_set_text_change_cause(wl_client* client,
                                          wl_resource* resource,
-                                         uint32_t cause) {}
+                                         uint32_t cause) {
+  auto* state = GetUserDataAs<WaylandTextInputV3State>(resource);
+  state->pending_cause = cause;
+}
 
 void text_input_v3_set_content_type(wl_client* client,
                                     wl_resource* resource,
                                     uint32_t hint,
                                     uint32_t purpose) {
   auto* state = GetUserDataAs<WaylandTextInputV3State>(resource);
+  state->pending_hint = hint;
+  state->pending_purpose = purpose;
   switch (purpose) {
     case ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PASSWORD:
       state->pending_type = ui::TEXT_INPUT_TYPE_PASSWORD;
@@ -219,23 +265,30 @@ void text_input_v3_set_cursor_rectangle(wl_client* client,
 
 void text_input_v3_commit(wl_client* client, wl_resource* resource) {
   auto* state = GetUserDataAs<WaylandTextInputV3State>(resource);
+  Surface* focused = state->seat ? state->seat->GetFocusedSurface() : nullptr;
+
+  if (state->active && focused != state->focused_surface) {
+    DeactivateTextInputV3State(state);
+  }
+
   if (!state->pending_enabled) {
-    if (state->active) {
-      state->text_input.Deactivate();
-      state->active = false;
-    }
+    DeactivateTextInputV3State(state);
     return;
   }
 
-  Surface* focused = state->seat ? state->seat->GetFocusedSurface() : nullptr;
   if (!state->active && focused) {
     state->text_input.Activate(state->seat, focused,
                                ui::TextInputClient::FOCUS_REASON_OTHER);
     state->active = true;
+    state->focused_surface = focused;
   }
   if (!state->active) {
     return;
   }
+
+  const bool has_surrounding = state->pending_surrounding_text.has_value();
+  const std::string surrounding_text =
+      state->pending_surrounding_text.value_or(std::string());
 
   state->text_input.SetTypeModeFlags(
       state->pending_type, ui::TEXT_INPUT_MODE_DEFAULT,
@@ -243,7 +296,7 @@ void text_input_v3_commit(wl_client* client, wl_resource* resource) {
       /*can_compose_inline=*/true,
       /*surrounding_text_supported=*/state->pending_surrounding_text.has_value());
 
-  if (state->pending_surrounding_text.has_value()) {
+  if (has_surrounding) {
     auto minmax = std::minmax(state->pending_cursor, state->pending_anchor);
     std::vector<size_t> offsets = {minmax.first, minmax.second};
     std::u16string u16 =
@@ -262,6 +315,17 @@ void text_input_v3_commit(wl_client* client, wl_resource* resource) {
     state->text_input.SetCaretBounds(*state->pending_cursor_rect);
     state->pending_cursor_rect.reset();
   }
+
+  InputMethodFocusState published;
+  published.active = true;
+  published.surrounding_text = surrounding_text;
+  published.cursor = state->pending_cursor;
+  published.anchor = state->pending_anchor;
+  published.content_hint = state->pending_hint;
+  published.content_purpose = state->pending_purpose;
+  published.change_cause = state->pending_cause;
+  state->pending_cause.reset();
+  PublishInputMethodState(published);
 }
 
 const struct zwp_text_input_v3_interface text_input_v3_impl = {
@@ -344,10 +408,24 @@ const struct zwp_input_method_keyboard_grab_v2_interface
         keyboard_grab_release,
 };
 
+std::vector<WaylandInputMethodV2*>& ActiveInputMethodObjects() {
+  static base::NoDestructor<std::vector<WaylandInputMethodV2*>> objects;
+  return *objects;
+}
+
 class WaylandInputMethodV2 {
  public:
   explicit WaylandInputMethodV2(wl_resource* resource)
-      : resource_(resource) {}
+      : resource_(resource) {
+    ActiveInputMethodObjects().push_back(this);
+  }
+
+  WaylandInputMethodV2(const WaylandInputMethodV2&) = delete;
+  WaylandInputMethodV2& operator=(const WaylandInputMethodV2&) = delete;
+
+  ~WaylandInputMethodV2() {
+    std::erase(ActiveInputMethodObjects(), this);
+  }
 
   void SetPendingCommit(const char* text) {
     pending_commit_ = text ? text : "";
@@ -366,7 +444,46 @@ class WaylandInputMethodV2 {
     pending_delete_after_ = after_length;
   }
 
-  void Commit(uint32_t /*serial*/) {
+  void SendActivate() {
+    active_ = true;
+    zwp_input_method_v2_send_activate(resource_);
+  }
+
+  void SendDeactivate() {
+    active_ = false;
+    pending_serial_.reset();
+    zwp_input_method_v2_send_deactivate(resource_);
+  }
+
+  void SendSurroundingText(const char* text,
+                           uint32_t cursor,
+                           uint32_t anchor) {
+    zwp_input_method_v2_send_surrounding_text(resource_, text, cursor, anchor);
+  }
+
+  void SendTextChangeCause(uint32_t cause) {
+    zwp_input_method_v2_send_text_change_cause(resource_, cause);
+  }
+
+  void SendContentType(uint32_t hint, uint32_t purpose) {
+    zwp_input_method_v2_send_content_type(resource_, hint, purpose);
+  }
+
+  void SendDone() {
+    pending_serial_ = ++serial_counter_;
+    zwp_input_method_v2_send_done(resource_, *pending_serial_);
+  }
+
+  void Commit(uint32_t serial) {
+    const bool serial_matches =
+        pending_serial_.has_value() && serial == *pending_serial_;
+    if (serial_matches) {
+      pending_serial_.reset();
+    }
+    if (!serial_matches || !active_ || IsAshSessionLocked()) {
+      ClearPending();
+      return;
+    }
     ui::TextInputClient* client = GetFocusedAshTextInputClient();
     if (client) {
       if (pending_delete_before_ > 0 || pending_delete_after_ > 0) {
@@ -397,13 +514,17 @@ class WaylandInputMethodV2 {
         }
       }
     }
+    ClearPending();
+  }
+
+ private:
+  void ClearPending() {
     pending_commit_.reset();
     pending_preedit_.reset();
     pending_delete_before_ = 0;
     pending_delete_after_ = 0;
   }
 
- private:
   raw_ptr<wl_resource, DanglingUntriaged> resource_;
   std::optional<std::string> pending_commit_;
   std::optional<std::string> pending_preedit_;
@@ -411,7 +532,27 @@ class WaylandInputMethodV2 {
   int32_t preedit_end_ = 0;
   uint32_t pending_delete_before_ = 0;
   uint32_t pending_delete_after_ = 0;
+  std::optional<uint32_t> pending_serial_;
+  uint32_t serial_counter_ = 0;
+  bool active_ = false;
 };
+
+void PublishInputMethodState(const InputMethodFocusState& state) {
+  for (WaylandInputMethodV2* method : ActiveInputMethodObjects()) {
+    if (state.active) {
+      method->SendActivate();
+      method->SendSurroundingText(state.surrounding_text.c_str(), state.cursor,
+                                  state.anchor);
+      if (state.change_cause.has_value()) {
+        method->SendTextChangeCause(*state.change_cause);
+      }
+      method->SendContentType(state.content_hint, state.content_purpose);
+    } else {
+      method->SendDeactivate();
+    }
+    method->SendDone();
+  }
+}
 
 void im2_commit_string(wl_client*, wl_resource* resource, const char* text) {
   GetUserDataAs<WaylandInputMethodV2>(resource)->SetPendingCommit(text);

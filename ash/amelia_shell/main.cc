@@ -7,6 +7,7 @@
 #include <signal.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -23,6 +24,7 @@
 #include "ash/amelia_shell/amelia_context_factory.h"
 #include "ash/amelia_shell/amelia_desktop_entry.h"
 #include "ash/amelia_shell/amelia_file_picker.h"
+#include "ash/amelia_shell/amelia_input_method_bridge.h"
 #include "ash/amelia_shell/amelia_lock_authenticator.h"
 #include "ash/amelia_shell/amelia_network_config.h"
 #include "ash/amelia_shell/amelia_personalization_store.h"
@@ -152,6 +154,8 @@
 #include "third_party/skia/include/core/SkCanvas.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/accessibility/platform/ax_platform.h"
+#include "ui/aura/client/focus_change_observer.h"
+#include "ui/aura/client/focus_client.h"
 #include "ui/aura/env.h"
 #include "ui/aura/window.h"
 #include "ui/aura/window_delegate.h"
@@ -465,6 +469,7 @@ class AmeliaInputMethodState final
         "xkb:us::eng", "US", "US", "us", {"en-US"}, /*is_login_keyboard=*/true,
         GURL(), GURL(), std::nullopt);
     enabled_ids_.push_back(default_descriptor_.id());
+    current_id_ = default_descriptor_.id();
   }
 
   scoped_refptr<State> Clone() const override {
@@ -476,12 +481,28 @@ class AmeliaInputMethodState final
       ash::TextInputMethod* instance) override {}
   void RemoveInputMethodExtension(const std::string& extension_id) override {}
   void ChangeInputMethod(const std::string& input_method_id,
-                         bool show_message) override {}
+                         bool show_message) override {
+    std::string target = IsEnabledId(input_method_id)
+                             ? input_method_id
+                             : (enabled_ids_.empty() ? std::string()
+                                                     : enabled_ids_.front());
+    if (target.empty() || target == current_id_) {
+      return;
+    }
+    last_used_id_ = current_id_;
+    current_id_ = target;
+  }
   void ChangeInputMethodToJpKeyboard() override {}
   void ChangeInputMethodToJpIme() override {}
   void ToggleInputMethodForJpIme() override {}
   bool EnableInputMethod(
       const std::string& new_enabled_input_method_id) override {
+    if (new_enabled_input_method_id.empty()) {
+      return false;
+    }
+    if (!IsEnabledId(new_enabled_input_method_id)) {
+      enabled_ids_.push_back(new_enabled_input_method_id);
+    }
     return true;
   }
   void EnableLoginLayouts(
@@ -517,14 +538,54 @@ class AmeliaInputMethodState final
   void SetInputMethodLoginDefaultFromVPD(
       const std::string& locale,
       const std::string& layout) override {}
-  void SwitchToNextInputMethod() override {}
-  void SwitchToLastUsedInputMethod() override {}
+  void SwitchToNextInputMethod() override {
+    if (enabled_ids_.size() < 2) {
+      return;
+    }
+    auto it = std::find(enabled_ids_.begin(), enabled_ids_.end(), current_id_);
+    size_t index = it == enabled_ids_.end()
+                       ? 0
+                       : (static_cast<size_t>(it - enabled_ids_.begin()) + 1) %
+                             enabled_ids_.size();
+    ChangeInputMethod(enabled_ids_[index], false);
+  }
+  void SwitchToLastUsedInputMethod() override {
+    if (last_used_id_.empty() || !IsEnabledId(last_used_id_)) {
+      return;
+    }
+    ChangeInputMethod(last_used_id_, false);
+  }
   ash::input_method::InputMethodDescriptor GetCurrentInputMethod()
       const override {
-    return default_descriptor_;
+    const ash::input_method::InputMethodDescriptor* descriptor =
+        DescriptorForId(current_id_);
+    return descriptor ? *descriptor : default_descriptor_;
   }
   bool ReplaceEnabledInputMethods(
       const std::vector<std::string>& new_enabled_input_method_ids) override {
+    const std::string previous_current = current_id_;
+    std::vector<std::string> accepted;
+    for (const std::string& id : new_enabled_input_method_ids) {
+      if (id.empty()) {
+        continue;
+      }
+      if (!allowed_ids_.empty() &&
+          std::find(allowed_ids_.begin(), allowed_ids_.end(), id) ==
+              allowed_ids_.end()) {
+        continue;
+      }
+      if (std::find(accepted.begin(), accepted.end(), id) == accepted.end()) {
+        accepted.push_back(id);
+      }
+    }
+    if (accepted.empty()) {
+      accepted.push_back(default_descriptor_.id());
+    }
+    enabled_ids_ = std::move(accepted);
+    if (!IsEnabledId(current_id_)) {
+      last_used_id_ = previous_current;
+      current_id_ = enabled_ids_.front();
+    }
     return true;
   }
   bool SetAllowedInputMethods(
@@ -550,7 +611,20 @@ class AmeliaInputMethodState final
   ~AmeliaInputMethodState() override = default;
 
  private:
+  bool IsEnabledId(const std::string& input_method_id) const {
+    return std::find(enabled_ids_.begin(), enabled_ids_.end(),
+                     input_method_id) != enabled_ids_.end();
+  }
+
+  const ash::input_method::InputMethodDescriptor* DescriptorForId(
+      const std::string& input_method_id) const {
+    return input_method_id == default_descriptor_.id() ? &default_descriptor_
+                                                       : nullptr;
+  }
+
   ash::input_method::InputMethodDescriptor default_descriptor_;
+  std::string current_id_;
+  std::string last_used_id_;
   std::vector<std::string> enabled_ids_;
   std::vector<std::string> allowed_ids_;
   ash::input_method::InputMethodManager::UIStyle ui_style_ =
@@ -646,6 +720,18 @@ class AmeliaInputMethodManager final
   ash::input_method::InputMethodUtil util_;
   scoped_refptr<State> state_;
   base::ObserverList<Observer>::Unchecked observers_;
+};
+
+class AmeliaFocusChangeObserver final
+    : public aura::client::FocusChangeObserver {
+ public:
+  void OnWindowFocused(aura::Window* gained_focus,
+                       aura::Window* lost_focus) override {
+    if (ash::amelia::AmeliaInputMethodBridge* bridge =
+            ash::amelia::AmeliaInputMethodBridge::GetActiveInstance()) {
+      bridge->OnFocusChanged(gained_focus, lost_focus);
+    }
+  }
 };
 
 class AmeliaKeyboardWindowDelegate final : public aura::WindowDelegate {
@@ -1205,6 +1291,10 @@ class AmeliaSessionLockUi final : public ash::amelia::AmeliaSessionLock::LockUi 
     session_client_->SetSessionState(
         locked ? session_manager::SessionState::LOCKED
                : session_manager::SessionState::ACTIVE);
+    if (ash::amelia::AmeliaInputMethodBridge* bridge =
+            ash::amelia::AmeliaInputMethodBridge::GetActiveInstance()) {
+      bridge->SetLocked(locked);
+    }
     if (!locked || ash::LockScreen::HasInstance()) {
       return;
     }
@@ -1898,6 +1988,19 @@ int main(int argc, char** argv) {
         &shell_ipc));
   }
 
+  auto input_method_bridge = ash::amelia::AmeliaInputMethodBridge::CreateDefault(
+      exo_display ? exo_display->seat() : nullptr);
+  ash::amelia::AmeliaInputMethodBridge::SetActiveInstance(
+      input_method_bridge.get());
+  input_method_bridge->Start();
+
+  AmeliaFocusChangeObserver focus_change_observer;
+  aura::client::FocusClient* focus_client =
+      aura::client::GetFocusClient(ash::Shell::GetPrimaryRootWindow());
+  if (focus_client) {
+    focus_client->AddObserver(&focus_change_observer);
+  }
+
   int sig_pipe[2] = {-1, -1};
   std::unique_ptr<base::FileDescriptorWatcher::Controller> sig_watcher;
   if (pipe2(sig_pipe, O_NONBLOCK | O_CLOEXEC) == 0) {
@@ -1941,6 +2044,12 @@ int main(int argc, char** argv) {
   }
   user_prefs->CommitPendingWrite();
   local_state->CommitPendingWrite();
+  if (focus_client) {
+    focus_client->RemoveObserver(&focus_change_observer);
+  }
+  input_method_bridge->Stop();
+  ash::amelia::AmeliaInputMethodBridge::SetActiveInstance(nullptr);
+  input_method_bridge.reset();
   wayland_server.reset();
   exo_display.reset();
   wm_helper.reset();

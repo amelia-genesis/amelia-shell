@@ -27,6 +27,7 @@ Environment overrides:
   AMELIA_XWAYLAND_GLAMOR   Set to 0 to disable Glamor acceleration in Xwayland
   AMELIA_START_PORTALS     Set to 0 to skip restarting xdg-desktop-portal
   AMELIA_SESSION_EXEC      Run a command inside the session and exit with its rc
+  AMELIA_ENABLE_FCITX5     Set to 0 to skip starting the Fcitx5 input method
 
 Session logs:
   ${XDG_STATE_HOME:-$HOME/.local/state}/amelia-shell/amelia-shell.log
@@ -266,6 +267,10 @@ export MOZ_ENABLE_WAYLAND="${MOZ_ENABLE_WAYLAND:-1}"
 export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland;xcb}"
 export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-wayland,x11}"
 export CLUTTER_BACKEND="${CLUTTER_BACKEND:-wayland}"
+export GTK_IM_MODULE="${GTK_IM_MODULE:-fcitx}"
+export QT_IM_MODULE="${QT_IM_MODULE:-fcitx}"
+export XMODIFIERS="${XMODIFIERS:-@im=fcitx}"
+export INPUT_METHOD="${INPUT_METHOD:-fcitx}"
 export GTK_ICON_THEME="${GTK_ICON_THEME:-Amelia-Icons}"
 AMELIA_DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/amelia-shell"
 case ":${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:" in
@@ -458,6 +463,24 @@ start_helper() {
   LAST_HELPER_PID="$pid"
 }
 
+start_input_method() {
+  if [[ "${AMELIA_ENABLE_FCITX5:-1}" == "0" ]]; then
+    return 0
+  fi
+  local fcitx_bin
+  fcitx_bin="$(command -v fcitx5 2>/dev/null || true)"
+  if [[ -z "$fcitx_bin" ]]; then
+    log_session "degraded: fcitx5 is not installed; input methods fall back to client-side engines"
+    return 0
+  fi
+  if pgrep -x fcitx5 >/dev/null 2>&1; then
+    log_session "fcitx5 already running; reusing the existing input method"
+    return 0
+  fi
+  start_helper fcitx5 0 "$fcitx_bin" --replace
+  return 0
+}
+
 mandatory_helper_down() {
   local pid
   for pid in "${MANDATORY_PIDS[@]}"; do
@@ -517,6 +540,7 @@ publish_capabilities() {
     AMELIA_SESSION_DIR XDG_RUNTIME_DIR DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP
     XDG_DATA_DIRS XDG_CONFIG_DIRS GTK_THEME GTK_ICON_THEME GSETTINGS_BACKEND FONTCONFIG_FILE GSK_RENDERER
     MOZ_ENABLE_WAYLAND QT_QPA_PLATFORM SDL_VIDEODRIVER CLUTTER_BACKEND
+    GTK_IM_MODULE QT_IM_MODULE XMODIFIERS INPUT_METHOD
     AMELIA_HELPERS_READY AMELIA_X11_READY AMELIA_PORTAL_READY
   )
   if [[ -n "${QT_QPA_PLATFORMTHEME:-}" ]]; then
@@ -589,6 +613,8 @@ if [[ "$HAS_SOMMELIER" == "1" ]]; then
     esac
   fi
 fi
+
+start_input_method
 
 if ! wait_path socket "$AMELIA_SESSION_DIR/control.sock" "session control socket $AMELIA_SESSION_DIR/control.sock"; then
   log_session "check session log at $SESSION_LOG"

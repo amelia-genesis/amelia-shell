@@ -77,6 +77,9 @@ test("amelia_shell_unittests") {
     "amelia_shell_ipc.cc",
     "amelia_shell_ipc.h",
     "amelia_shell_ipc_unittest.cc",
+    "amelia_input_method_bridge.cc",
+    "amelia_input_method_bridge.h",
+    "amelia_input_method_bridge_unittest.cc",
     "amelia_lock_authenticator.cc",
     "amelia_lock_authenticator.h",
     "amelia_lock_authenticator_unittest.cc",
@@ -90,10 +93,14 @@ test("amelia_shell_unittests") {
 
   deps = [
     ":amelia_icon_resolver",
+    "//ash",
     "//base",
     "//base/test:run_all_unittests",
     "//base/test:test_support",
+    "//components/exo",
     "//testing/gtest",
+    "//ui/aura",
+    "//ui/base/ime",
   ]
 
   libs = [ "pam" ]
@@ -113,6 +120,8 @@ executable("amelia_shell") {
     "amelia_desktop_entry.h",
     "amelia_file_picker.cc",
     "amelia_file_picker.h",
+    "amelia_input_method_bridge.cc",
+    "amelia_input_method_bridge.h",
     "amelia_lock_authenticator.cc",
     "amelia_lock_authenticator.h",
     "amelia_network_config.cc",
@@ -226,6 +235,7 @@ executable("amelia_shell") {
     "//ui/aura",
     "//ui/base",
     "//ui/base/clipboard",
+    "//ui/base/ime",
     "//ui/base/ime/ash",
     "//ui/chromeos/styles:cros_tokens_color_mappings",
     "//ui/color",
