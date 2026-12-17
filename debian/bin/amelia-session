@@ -79,6 +79,7 @@ import pathlib
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 libc = ctypes.CDLL(None, use_errno=True)
@@ -92,6 +93,11 @@ def stop(signum, frame):
 
 for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
     signal.signal(sig, stop)
+runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+if not runtime or not os.path.isdir(runtime) or os.stat(runtime).st_uid != os.getuid() or not os.access(runtime, os.W_OK):
+    sys.exit("amelia-session: XDG_RUNTIME_DIR must be an existing writable directory owned by this user.")
+session_dir = tempfile.mkdtemp(prefix="amelia-session.", dir=runtime)
+os.environ["AMELIA_SESSION_DIR"] = session_dir
 child = subprocess.Popen([sys.argv[1], "--amelia-supervised", *sys.argv[2:]],
                          start_new_session=True)
 while child.poll() is None and not stopping:
@@ -141,6 +147,15 @@ while time.monotonic() < deadline:
     time.sleep(0.02)
 else:
     print("amelia-session: owned processes exceeded cleanup deadline", file=sys.stderr)
+    result = 1
+remover = subprocess.Popen(["rm", "-rf", "--", session_dir])
+try:
+    remover.wait(timeout=max(0.01, deadline - time.monotonic()))
+except subprocess.TimeoutExpired:
+    remover.kill()
+    print("amelia-session: directory cleanup exceeded deadline", file=sys.stderr)
+    result = 1
+if remover.returncode not in (None, 0):
     result = 1
 sys.exit(result if result >= 0 else 128 - result)
 PYTHON
@@ -401,7 +416,6 @@ if [[ "$IS_NESTED" == "0" ]]; then
 fi
 
 PIDS=()
-OWNED_SESSION_DIR=""
 cleanup() {
   local rc=$?
   set +e
@@ -410,17 +424,13 @@ cleanup() {
       kill -TERM "$pid" 2>/dev/null || true
     fi
   done
-  if [[ -n "$OWNED_SESSION_DIR" ]]; then
-    rm -rf -- "$OWNED_SESSION_DIR"
-  fi
 
   exit "$rc"
 }
 trap cleanup EXIT INT TERM HUP
 
 export AMELIA_SESSION_DIR
-AMELIA_SESSION_DIR="$(mktemp -d "$RUNTIME_DIR/amelia-session.XXXXXXXX")"
-OWNED_SESSION_DIR="$AMELIA_SESSION_DIR"
+[[ -n "${AMELIA_SESSION_DIR:-}" ]] || exit 2
 chmod 700 "$AMELIA_SESSION_DIR"
 export AMELIA_SESSION_TOKEN
 AMELIA_SESSION_TOKEN="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"

@@ -77,7 +77,20 @@ class SessionRuntimeTest(unittest.TestCase):
     def test_cleanup_owns_private_dbus_session(self):
         self.check_owned_cleanup([])
 
-    def check_owned_cleanup(self, flags):
+    def test_cleanup_removes_directory_during_foreground_command(self):
+        foreground = self.root / "foreground"
+        foreground.write_text('''#!/usr/bin/env python3
+import os, pathlib, signal, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+pathlib.Path(os.environ["HOME"], "foreground.pid").write_text(str(os.getpid()))
+while True:
+    time.sleep(0.05)
+''')
+        foreground.chmod(0o700)
+        self.env["AMELIA_SESSION_EXEC"] = str(foreground)
+        self.check_owned_cleanup(["--amelia-dbus-started"], foreground=True)
+
+    def check_owned_cleanup(self, flags, foreground=False):
         fixture = self.root / "stubborn-shell"
         fixture.write_text('''#!/usr/bin/env python3
 import json, os, pathlib, signal, socket, subprocess, sys, time
@@ -85,6 +98,8 @@ signal.signal(signal.SIGTERM, signal.SIG_IGN)
 child = subprocess.Popen([sys.executable, "-c", "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('ready', flush=True); time.sleep(60)"], stdout=subprocess.PIPE, text=True, start_new_session=True)
 assert child.stdout.readline().strip() == "ready"
 pathlib.Path(os.environ["HOME"], "owned.json").write_text(json.dumps([os.getpid(), child.pid]))
+control = socket.socket(socket.AF_UNIX)
+control.bind(str(pathlib.Path(os.environ["AMELIA_SESSION_DIR"]) / "control.sock"))
 exo = next(arg.split("=", 1)[1] for arg in sys.argv if arg.startswith("--wayland-server-socket="))
 peer = socket.socket(socket.AF_UNIX)
 peer.bind(str(pathlib.Path(os.environ["XDG_RUNTIME_DIR"]) / exo))
@@ -109,6 +124,18 @@ while True:
         self.assertTrue(ready.exists())
         import json
         pids = json.loads(ready.read_text())
+        if foreground:
+            foreground_pid = self.root / "foreground.pid"
+            while not foreground_pid.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(foreground_pid.exists())
+            pids.append(int(foreground_pid.read_text()))
+        session_paths = list(self.root.glob("amelia-session.*"))
+        self.assertEqual(len(session_paths), 1)
+        socket_path = session_paths[0] / "control.sock"
+        while not socket_path.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(socket_path.is_socket())
         started = time.monotonic()
         launcher.terminate()
         launcher.wait(timeout=5)
@@ -117,6 +144,7 @@ while True:
             self.assertFalse(Path(f"/proc/{pid}").exists(), f"owned process {pid} remains")
         self.assertIsNone(sentinel.poll())
         self.assertEqual(list(self.root.glob("amelia-session.*")), [])
+        self.assertFalse(socket_path.exists())
         sentinel.terminate()
         sentinel.wait(timeout=2)
 
