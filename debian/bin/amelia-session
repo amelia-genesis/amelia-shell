@@ -92,7 +92,7 @@ else
   set --
 fi
 
-if [[ "$AMELIA_DBUS_STARTED" == "0" ]] && { [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]] || [[ "$IS_NESTED" == "1" ]]; }; then
+if [[ "$AMELIA_DBUS_STARTED" == "0" ]]; then
   if command -v dbus-run-session >/dev/null 2>&1; then
     REEXEC_FLAGS=(--amelia-dbus-started)
     if [[ "$IS_NESTED" == "1" ]]; then
@@ -100,7 +100,15 @@ if [[ "$AMELIA_DBUS_STARTED" == "0" ]] && { [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}
     fi
     exec dbus-run-session -- "$0" "${REEXEC_FLAGS[@]}" "$@"
   fi
+  echo "amelia-session: dbus-run-session is required for session isolation." >&2
+  exit 127
 fi
+
+if [[ -z "${XDG_RUNTIME_DIR:-}" ]] || [[ ! -d "$XDG_RUNTIME_DIR" ]] || [[ ! -w "$XDG_RUNTIME_DIR" ]] || [[ ! -O "$XDG_RUNTIME_DIR" ]]; then
+  echo "amelia-session: XDG_RUNTIME_DIR must be an existing writable directory owned by this user." >&2
+  exit 2
+fi
+RUNTIME_DIR="$XDG_RUNTIME_DIR"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." 2>/dev/null && pwd || true)"
@@ -238,17 +246,6 @@ mkdir -p "$STATE_DIR"
 SESSION_LOG="$STATE_DIR/amelia-shell.log"
 [[ -f "$SESSION_LOG" ]] && mv -f "$SESSION_LOG" "$SESSION_LOG.old"
 
-if [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
-  RUNTIME_DIR="$XDG_RUNTIME_DIR"
-elif [[ -d "/run/user/$(id -u)" && -w "/run/user/$(id -u)" ]]; then
-  RUNTIME_DIR="/run/user/$(id -u)"
-else
-  RUNTIME_DIR="/tmp/amelia-runtime-$(id -u)"
-fi
-export XDG_RUNTIME_DIR="$RUNTIME_DIR"
-mkdir -p "$RUNTIME_DIR"
-chmod 700 "$RUNTIME_DIR" 2>/dev/null || true
-
 # Find free socket/display slots so bare-metal sessions claim wayland-0 / :0
 # while nested test sessions avoid colliding with an outer compositor.
 EXO_SOCKET="${AMELIA_EXO_SOCKET:-exo-wayland-$$}"
@@ -327,6 +324,7 @@ if [[ "$IS_NESTED" == "0" ]]; then
 fi
 
 PIDS=()
+OWNED_SESSION_DIR=""
 cleanup() {
   local rc=$?
   set +e
@@ -335,14 +333,33 @@ cleanup() {
       kill -TERM "$pid" 2>/dev/null || true
     fi
   done
+  local deadline=$((SECONDS + 2))
+  while (( SECONDS < deadline )); do
+    local alive=0
+    for pid in "${PIDS[@]}"; do
+      kill -0 "$pid" 2>/dev/null && alive=1
+    done
+    [[ "$alive" == "0" ]] && break
+    sleep 0.05
+  done
+  for pid in "${PIDS[@]}"; do
+    kill -KILL "$pid" 2>/dev/null || true
+  done
   wait 2>/dev/null || true
-  rm -f "$RUNTIME_DIR/$EXO_SOCKET" "$RUNTIME_DIR/$EXO_SOCKET.lock" \
-        "$RUNTIME_DIR/$APP_WAYLAND" "$RUNTIME_DIR/$APP_WAYLAND.lock" \
-        "$RUNTIME_DIR/DISPLAY-:$APP_DISPLAY-wl" \
-        "$RUNTIME_DIR/DISPLAY-:$APP_DISPLAY-wl.lock" 2>/dev/null || true
+  if [[ -n "$OWNED_SESSION_DIR" ]]; then
+    rm -rf -- "$OWNED_SESSION_DIR"
+  fi
+
   exit "$rc"
 }
 trap cleanup EXIT INT TERM HUP
+
+export AMELIA_SESSION_DIR
+AMELIA_SESSION_DIR="$(mktemp -d "$RUNTIME_DIR/amelia-session.XXXXXXXX")"
+OWNED_SESSION_DIR="$AMELIA_SESSION_DIR"
+chmod 700 "$AMELIA_SESSION_DIR"
+export AMELIA_SESSION_TOKEN
+AMELIA_SESSION_TOKEN="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
 
 "$SHELL_BIN" \
   "${SHELL_EXTRA_ARGS[@]}" \
@@ -350,9 +367,11 @@ trap cleanup EXIT INT TERM HUP
   --wayland-server-socket="$EXO_SOCKET" \
   "$@" 2> >(tee -a "$SESSION_LOG" >&2) &
 SHELL_PID=$!
+STARTUP_DEADLINE=$((SECONDS + 16))
 PIDS+=("$SHELL_PID")
 
 for _ in $(seq 1 300); do
+  (( SECONDS >= STARTUP_DEADLINE )) && break
   if [[ -S "$RUNTIME_DIR/$EXO_SOCKET" ]]; then
     break
   fi
@@ -381,6 +400,7 @@ if [[ "$HAS_SOMMELIER" == "1" ]]; then
   PIDS+=($!)
 
   for _ in $(seq 1 100); do
+    (( SECONDS >= STARTUP_DEADLINE )) && break
     [[ -S "$RUNTIME_DIR/$APP_WAYLAND" ]] && break
     sleep 0.05
   done
@@ -397,28 +417,17 @@ fi
 
 if command -v dbus-update-activation-environment >/dev/null 2>&1 && [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
   ENV_VARS=(
-    DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP
+    AMELIA_SESSION_DIR XDG_RUNTIME_DIR DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP
     XDG_DATA_DIRS XDG_CONFIG_DIRS GTK_THEME GTK_ICON_THEME GSETTINGS_BACKEND FONTCONFIG_FILE GSK_RENDERER
     MOZ_ENABLE_WAYLAND QT_QPA_PLATFORM SDL_VIDEODRIVER CLUTTER_BACKEND
   )
   if [[ -n "${QT_QPA_PLATFORMTHEME:-}" ]]; then
     ENV_VARS+=(QT_QPA_PLATFORMTHEME)
   fi
-  if [[ "$IS_NESTED" == "1" ]]; then
-    dbus-update-activation-environment "${ENV_VARS[@]}" 2>/dev/null || true
-  else
-    dbus-update-activation-environment --systemd "${ENV_VARS[@]}" 2>/dev/null || \
-    dbus-update-activation-environment "${ENV_VARS[@]}" 2>/dev/null || true
-  fi
+  dbus-update-activation-environment "${ENV_VARS[@]}" 2>/dev/null || true
 fi
 
-if [[ "$IS_NESTED" == "0" ]] && [[ "${AMELIA_START_PORTALS:-1}" != "0" ]] && [[ -x "$PORTAL_ASH_BIN" ]] && [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
-  if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
-    systemctl --user restart xdg-desktop-portal-ash.service xdg-desktop-portal.service 2>/dev/null || true
-  fi
-fi
-
-if [[ "$IS_NESTED" == "1" ]] && [[ "${AMELIA_START_PORTALS:-1}" != "0" ]] && [[ -x "$PORTAL_ASH_BIN" ]] && [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
+if [[ "${AMELIA_START_PORTALS:-1}" != "0" ]] && [[ -x "$PORTAL_ASH_BIN" ]] && [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
   "$PORTAL_ASH_BIN" &
   PIDS+=($!)
 fi

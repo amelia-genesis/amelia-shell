@@ -1682,8 +1682,9 @@ int main(int argc, char** argv) {
       pers_callbacks));
 
   ash::amelia::AmeliaShellIpc shell_ipc;
-  shell_ipc.Start(base::BindRepeating(
-      [](ash::amelia::PersonalizationCallbacks cb, const std::string& cmd) {
+  if (!shell_ipc.Start(base::BindRepeating(
+      [](ash::amelia::PersonalizationCallbacks cb,
+         const std::string& cmd) -> std::string {
         if (cmd == "open:wallpaper") {
           ash::amelia::ShowAmeliaPersonalizationWindow(cb);
         } else if (cmd == "open:settings") {
@@ -1694,9 +1695,15 @@ int main(int argc, char** argv) {
           ash::amelia::ShowAmeliaStoreWindow();
         } else if (cmd.starts_with("open:store:")) {
           ash::amelia::ShowAmeliaStoreWindow(cmd.substr(11));
+        } else {
+          return "ERR unknown";
         }
+        return "OK";
       },
-      pers_callbacks));
+      pers_callbacks))) {
+    LOG(ERROR) << "Cannot start session control socket.";
+    return 1;
+  }
 
   if (aura::Window* root = ash::Shell::GetPrimaryRootWindow()) {
     root->Show();
@@ -1725,13 +1732,16 @@ int main(int argc, char** argv) {
   auto wayland_server = exo::wayland::Server::Create(
       exo_display.get(), std::make_unique<AmeliaSecurityDelegate>());
   if (wayland_server) {
-    wayland_server->StartWithDefaultPath(base::BindOnce([](bool success) {
-      if (success) {
-        LOG(INFO) << "Exo Wayland server listening.";
-      } else {
-        LOG(WARNING) << "Exo Wayland server failed to start.";
-      }
-    }));
+    wayland_server->StartWithDefaultPath(base::BindOnce(
+        [](ash::amelia::AmeliaShellIpc* ipc, bool success) {
+          ipc->SetInitialized(success);
+          if (success) {
+            LOG(INFO) << "Exo Wayland server listening.";
+          } else {
+            LOG(WARNING) << "Exo Wayland server failed to start.";
+          }
+        },
+        &shell_ipc));
   }
 
   int sig_pipe[2] = {-1, -1};

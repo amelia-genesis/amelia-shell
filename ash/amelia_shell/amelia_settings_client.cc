@@ -40,14 +40,11 @@ namespace {
 
 base::FilePath GetSettingsDaemonSocketPath() {
   std::unique_ptr<base::Environment> env = base::Environment::Create();
-  if (auto cache = env->GetVar("XDG_CACHE_HOME"); cache && !cache->empty()) {
-    return base::FilePath(*cache).Append("amelia-shell").Append("settings.sock");
+  if (auto session = env->GetVar("AMELIA_SESSION_DIR");
+      session && !session->empty() && base::FilePath(*session).IsAbsolute()) {
+    return base::FilePath(*session).Append("settings.sock");
   }
-  base::FilePath home;
-  if (base::PathService::Get(base::DIR_HOME, &home)) {
-    return home.Append(".cache").Append("amelia-shell").Append("settings.sock");
-  }
-  return base::FilePath("/tmp/amelia-settings.sock");
+  return base::FilePath();
 }
 
 base::FilePath GetHomeDir() {
@@ -709,14 +706,16 @@ AmeliaSettingsClient::AmeliaSettingsClient() = default;
 AmeliaSettingsClient::~AmeliaSettingsClient() = default;
 
 bool AmeliaSettingsClient::IsDaemonAvailable() const {
-  return base::PathExists(GetSettingsDaemonSocketPath());
+  const auto path = GetSettingsDaemonSocketPath();
+  return !path.empty() && base::PathExists(path);
 }
 
 std::optional<base::Value> AmeliaSettingsClient::RpcCall(
     const std::string& method,
     base::DictValue params) const {
   base::FilePath sock_path = GetSettingsDaemonSocketPath();
-  if (!base::PathExists(sock_path) || sock_path.value().size() >= 107) {
+  if (sock_path.empty() || !base::PathExists(sock_path) ||
+      sock_path.value().size() >= 107) {
     return std::nullopt;
   }
   int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -735,6 +734,14 @@ std::optional<base::Value> AmeliaSettingsClient::RpcCall(
                sizeof(addr.sun_path) - 1);
   if (connect(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) !=
       0) {
+    close(fd);
+    return std::nullopt;
+  }
+
+  struct ucred credentials{};
+  socklen_t credentials_size = sizeof(credentials);
+  if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &credentials,
+                 &credentials_size) != 0 || credentials.uid != getuid()) {
     close(fd);
     return std::nullopt;
   }

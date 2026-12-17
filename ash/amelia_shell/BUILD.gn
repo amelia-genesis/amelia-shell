@@ -74,6 +74,9 @@ source_set("amelia_icon_resolver") {
 test("amelia_shell_unittests") {
   sources = [
     "amelia_icon_resolver_unittest.cc",
+    "amelia_shell_ipc.cc",
+    "amelia_shell_ipc.h",
+    "amelia_shell_ipc_unittest.cc",
     "amelia_lock_authenticator.cc",
     "amelia_lock_authenticator.h",
     "amelia_lock_authenticator_unittest.cc",
