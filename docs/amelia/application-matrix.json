@@ -2,7 +2,7 @@
   "schema_version": 1,
   "source_commit": "28bf5ac33033ce784d2171e3633e52e1249da61f",
   "probe_environment": {
-    "summary": "No real Ash compositor, nested Wayland/Xwayland session, Fcitx5 engine or installed Amelia desktop entries were available on the recording host.",
+    "summary": "No built amelia-shell binary, no real Ash compositor, nested Wayland/Xwayland session, Fcitx5 engine or installed Amelia desktop entries were available on the recording host, so every runtime probe below is NOT RUN.",
     "automated_status": "NOT RUN"
   },
   "applications": [
@@ -89,13 +89,69 @@
       "id": "desktop-exec-argument-boundaries",
       "test": "AppInteropTest.test_desktop_exec_argument_boundaries",
       "result": "NOT RUN",
-      "evidence": null
+      "evidence": null,
+      "gated_on": "a built amelia-shell binary plus a real programmatic desktop-entry launch path",
+      "deferred_work": "an amelia-shell control.sock launch verb",
+      "review_focus": "desktop Exec arguments containing spaces or shell metacharacters must preserve argv boundaries",
+      "structural_guard": "AppInteropTest.test_desktop_exec_source_preserves_argv_boundaries"
     },
     {
       "id": "two-sessions-keep-launches-separate",
       "test": "AppInteropTest.test_two_sessions_keep_launches_separate",
       "result": "NOT RUN",
       "evidence": null
+    },
+    {
+      "id": "display-reconnect-launcher-socket-lifecycle",
+      "test": "AppInteropTest.test_display_reconnect_uses_new_display_socket",
+      "result": "NOT RUN",
+      "evidence": null,
+      "detail": "launcher display socket lifecycle: a restarted session binds a new, connectable display socket and the prior session's socket no longer accepts clients"
+    }
+  ],
+  "review_focus": [
+    {
+      "id": "dbus-activation-owning-session-display",
+      "requirement": "D-Bus application activation must remain on the owning session display",
+      "runtime_verified": false,
+      "detail": "Gated on a built amelia-shell binary and dbus-run-session/dbus-send; no runtime evidence was collected on this host."
+    },
+    {
+      "id": "desktop-exec-argv-boundaries",
+      "requirement": "desktop Exec arguments containing spaces or shell metacharacters must preserve argv boundaries",
+      "runtime_verified": false,
+      "detail": "Not runtime-verified: there is no built amelia-shell and no programmatic desktop-entry launch path. Backed only by the structural argument that BuildLaunchCommand returns a std::vector<std::string> passed to base::LaunchProcess(argv, options) with no shell, guarded by AppInteropTest.test_desktop_exec_source_preserves_argv_boundaries."
+    }
+  ],
+  "code_corrections": [
+    {
+      "file": "ash/amelia_shell/amelia_desktop_entry.cc",
+      "change": "ResolveProgramForLaunch resolves argv[0] via FindExecutableInPath inside BuildLaunchCommand",
+      "verified": false,
+      "compiled": false,
+      "detail": "No test reproduced a failure before this change; it could not be compiled or run in this extraction."
+    },
+    {
+      "file": "ash/amelia_shell/amelia_app_list_client.cc",
+      "change": "HasOwningSessionDisplay gates native_app_launcher_ on AMELIA_CHILD_WAYLAND_DISPLAY/AMELIA_CHILD_DISPLAY",
+      "verified": false,
+      "compiled": false,
+      "detail": "Defensive change, not driven by a reproduced failure; it could not be compiled or run in this extraction."
+    },
+    {
+      "file": "ash/amelia_shell/amelia_shelf_controller.cc",
+      "change": "ItemSelected reports SHELF_ACTION_NEW_WINDOW_CREATED only for a known entry and SHELF_ACTION_NONE otherwise",
+      "verified": false,
+      "compiled": false,
+      "detail": "No test reproduced a failure before this change; it could not be compiled or run in this extraction."
+    }
+  ],
+  "hardware_only": [
+    {
+      "id": "compositor-display-reconnect",
+      "requirement": "display reconnect",
+      "result": "NOT RUN",
+      "detail": "Compositor-level display reconnect (Exo/Wayland display drop and return with a live client) needs a real Ash compositor and display session, which this host does not provide; recorded separately per the task's Step 4."
     }
   ],
   "manual_results": []

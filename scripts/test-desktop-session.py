@@ -100,6 +100,13 @@ def load_application_matrix():
         "applications": len(applications),
         "automated_probes": len(matrix.get("automated_probes", [])),
         "manual_results": len(matrix.get("manual_results", [])),
+        "code_corrections": len(matrix.get("code_corrections", [])),
+        "review_focus": len(matrix.get("review_focus", [])),
+        "hardware_only": len(matrix.get("hardware_only", [])),
+        "unverified_code_corrections": sum(
+            1 for entry in matrix.get("code_corrections", [])
+            if entry.get("verified") is not True or entry.get("compiled") is not True
+        ),
         "path": str(MATRIX.relative_to(ROOT)),
     }
     return matrix, json.dumps(summary, sort_keys=True)

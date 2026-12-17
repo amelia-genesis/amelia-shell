@@ -2,15 +2,15 @@ import json
 import os
 import pathlib
 import shutil
+import socket
 import subprocess
 import tempfile
-import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 LAUNCHER = ROOT / "debian/bin/amelia-session"
 MATRIX = ROOT / "docs/amelia/application-matrix.json"
-BUILD_DIR = ROOT / "out/desktop-tests/app-interop"
+DESKTOP_ENTRY_SOURCE = ROOT / "ash/amelia_shell/amelia_desktop_entry.cc"
 
 REQUIRED_ROW_FIELDS = (
     "executable",
@@ -33,28 +33,15 @@ SESSION_ENV_KEYS = (
     "AMELIA_CHILD_DISPLAY",
 )
 
-FIXTURE_SHELL = """#!/usr/bin/env python3
-import os
-import pathlib
-import signal
-import socket
-import sys
-import time
-
-session = pathlib.Path(os.environ["AMELIA_SESSION_DIR"])
-sockets = []
-for name in ("control.sock", "settings.sock"):
-    peer = socket.socket(socket.AF_UNIX)
-    peer.bind(str(session / name))
-    sockets.append(peer)
-exo = next(arg.split("=", 1)[1] for arg in sys.argv
-           if arg.startswith("--wayland-server-socket="))
-peer = socket.socket(socket.AF_UNIX)
-peer.bind(str(pathlib.Path(os.environ["XDG_RUNTIME_DIR"]) / exo))
-signal.signal(signal.SIGTERM, lambda *args: sys.exit(0))
-while True:
-    time.sleep(0.05)
-"""
+SHELL_OUT_PATTERNS = (
+    "/bin/sh",
+    "sh -c",
+    "system(",
+    "popen(",
+    "execl(",
+    "execvp",
+    "wordexp",
+)
 
 DUMP_ENV = """import json
 import os
@@ -65,6 +52,30 @@ keys = %r
 pathlib.Path(sys.argv[1]).write_text(
     json.dumps({key: os.environ.get(key) for key in keys})
 )
+""" % (SESSION_ENV_KEYS,)
+
+DISPLAY_PROBE = """import json
+import os
+import pathlib
+import socket
+import sys
+
+keys = %r
+entry = {key: os.environ.get(key) for key in keys}
+runtime = pathlib.Path(entry["XDG_RUNTIME_DIR"])
+display = entry.get("WAYLAND_DISPLAY") or ""
+connected = False
+if display:
+    try:
+        peer = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        peer.settimeout(2.0)
+        peer.connect(str(runtime / display))
+        connected = True
+        peer.close()
+    except OSError:
+        connected = False
+entry["client_connected"] = connected
+pathlib.Path(sys.argv[1]).write_text(json.dumps(entry))
 """ % (SESSION_ENV_KEYS,)
 
 ACTIVATION_PROBE = """import json
@@ -164,31 +175,39 @@ def find_real_shell():
         candidates.append(pathlib.Path(configured))
     candidates.append(ROOT / "out/Amelia/amelia-shell")
     candidates.append(ROOT / "out/Default/amelia-shell")
-    discovered = shutil.which("amelia-shell")
-    if discovered:
-        candidates.append(pathlib.Path(discovered))
     for candidate in candidates:
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return candidate
     return None
 
 
-def launch_trigger():
-    configured = os.environ.get("AMELIA_LAUNCH_TRIGGER")
-    if configured:
-        candidate = pathlib.Path(configured)
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return candidate
+def desktop_entry_launcher(shell):
+    control = pathlib.Path(shell).with_name("amelia-shell-ctl")
+    if control.is_file() and os.access(control, os.X_OK):
+        return [str(control), "launch"]
     return None
 
 
-def run_session(root, shell_bin, exec_command, share_dir=None, timeout=45):
-    runtime = root / "runtime"
-    runtime.mkdir(mode=0o700)
+def display_socket_connects(runtime, display):
+    if not display:
+        return False
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+            peer.settimeout(2.0)
+            peer.connect(str(pathlib.Path(runtime) / display))
+        return True
+    except OSError:
+        return False
+
+
+def run_session(root, shell_bin, exec_command, share_dir=None, timeout=45, runtime_dir=None):
+    if runtime_dir is None:
+        runtime_dir = root / "runtime"
+        runtime_dir.mkdir(mode=0o700)
     env = {
         "HOME": str(root / "home"),
         "PATH": "/usr/local/bin:/usr/bin:/bin",
-        "XDG_RUNTIME_DIR": str(runtime),
+        "XDG_RUNTIME_DIR": str(runtime_dir),
         "XDG_CONFIG_HOME": str(root / "config"),
         "XDG_STATE_HOME": str(root / "state"),
         "XDG_CACHE_HOME": str(root / "cache"),
@@ -207,7 +226,7 @@ def run_session(root, shell_bin, exec_command, share_dir=None, timeout=45):
         capture_output=True,
         text=True,
         timeout=timeout,
-    ), runtime
+    ), runtime_dir
 
 
 class AppInteropTest(unittest.TestCase):
@@ -229,6 +248,29 @@ class AppInteropTest(unittest.TestCase):
             for field in ("clipboard", "input", "result"):
                 self.assertIn(row[field], KNOWN_RESULTS, f"{row['id']}.{field} is invalid")
         self.assertTrue({"gtk3-wayland", "gtk4-wayland", "qt-wayland", "x11-xwayland", "native-ash"} <= ids)
+        probes = matrix.get("automated_probes", [])
+        self.assertTrue(probes, "matrix records no automated probes")
+        for probe in probes:
+            self.assertIn(probe["result"], KNOWN_RESULTS, f"{probe['id']} result is invalid")
+        argv_probe = [probe for probe in probes if probe["id"] == "desktop-exec-argument-boundaries"]
+        self.assertEqual(len(argv_probe), 1, "argv-boundary probe row must exist")
+        self.assertIn("amelia-shell", argv_probe[0]["gated_on"])
+        self.assertIn("launch verb", argv_probe[0]["deferred_work"])
+        reconnect_probe = [probe for probe in probes if "reconnect" in probe["id"]]
+        self.assertTrue(reconnect_probe, "matrix has no display reconnect probe row")
+        focus = matrix.get("review_focus", [])
+        focus_ids = {entry["id"] for entry in focus}
+        self.assertIn("desktop-exec-argv-boundaries", focus_ids)
+        self.assertIn("dbus-activation-owning-session-display", focus_ids)
+        for entry in focus:
+            self.assertIs(entry["runtime_verified"], False, f"{entry['id']} cannot claim runtime verification")
+        corrections = matrix.get("code_corrections", [])
+        self.assertEqual(len(corrections), 3, "all three launch-path corrections must be recorded")
+        for entry in corrections:
+            self.assertIs(entry["verified"], False, f"{entry['file']} cannot claim verification")
+            self.assertIs(entry["compiled"], False, f"{entry['file']} cannot claim compilation")
+        reconnect_only = [row for row in matrix.get("hardware_only", []) if "reconnect" in row["id"]]
+        self.assertTrue(reconnect_only, "matrix has no hardware-only display reconnect record")
 
     def test_manual_results_are_separated_from_probes(self):
         matrix = json.loads(MATRIX.read_text())
@@ -252,13 +294,101 @@ class AppInteropTest(unittest.TestCase):
             if probe["result"] == "pass":
                 self.assertTrue(probe.get("evidence"), f"{probe['id']} passed without evidence")
 
+    def test_desktop_exec_source_preserves_argv_boundaries(self):
+        self.assertTrue(DESKTOP_ENTRY_SOURCE.is_file(), "amelia_desktop_entry.cc is missing")
+        source = DESKTOP_ENTRY_SOURCE.read_text()
+        self.assertIn(
+            "std::vector<std::string> argv = BuildLaunchCommand(entry, path_env);",
+            source,
+            "the launch path must build an argv vector",
+        )
+        self.assertIn(
+            "base::LaunchProcess(argv, options)",
+            source,
+            "the launch path must hand the argv vector to LaunchProcess",
+        )
+        self.assertIn(
+            "ResolveProgramForLaunch(&argv, path_env)",
+            source,
+            "the argv[0] resolution must be applied to the built command",
+        )
+        self.assertIn(
+            "(*argv)[0] = std::move(*resolved);",
+            source,
+            "only argv[0] may be rewritten",
+        )
+        for pattern in SHELL_OUT_PATTERNS:
+            self.assertNotIn(pattern, source, f"the launch path must not reference {pattern!r}")
+
+    def test_desktop_exec_argument_boundaries(self):
+        expected = [
+            "with space",
+            "single $quote",
+            "semi;colon",
+            "dollar$HOME",
+            "star*glob",
+            "back\\slash",
+        ]
+        shell = find_real_shell()
+        if shell is None:
+            self.fail("missing prerequisite: built amelia-shell binary")
+        launcher = desktop_entry_launcher(shell)
+        if launcher is None:
+            self.fail(
+                "missing prerequisite: no programmatic desktop-entry launch path through "
+                f"{shell} (deferred work: an amelia-shell control.sock launch verb); the "
+                "desktop-Exec argv-boundary Review Focus is not runtime-verified"
+            )
+        compiler = shutil.which("gcc")
+        if compiler is None:
+            self.fail("missing prerequisite: gcc is required to build the argv-echo client")
+        with tempfile.TemporaryDirectory(prefix="amelia-interop-exec-", dir="/tmp") as temp:
+            root = pathlib.Path(temp)
+            source = root / "argv-echo.c"
+            source.write_text(ARGV_ECHO_CLIENT)
+            client = root / "argument target"
+            build = subprocess.run(
+                [compiler, "-O0", str(source), "-o", str(client)],
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(build.returncode, 0, build.stderr)
+            marker = root / "argv.txt"
+            applications = root / "applications"
+            applications.mkdir()
+            entry = applications / "amelia-argv.desktop"
+            entry.write_text(
+                "[Desktop Entry]\n"
+                "Type=Application\n"
+                "Name=Amelia Argument Boundary Probe\n"
+                "Exec=\"%s\" %s \"with space\" 'single $quote' \"semi;colon\" "
+                "\"dollar$HOME\" \"star*glob\" \"back\\\\slash\"\n"
+                % (client, marker)
+            )
+            launched = subprocess.run([*launcher, str(entry)], text=True, capture_output=True, timeout=30)
+            self.assertEqual(launched.returncode, 0, launched.stdout + launched.stderr)
+            self.assertTrue(marker.exists(), "the Exec target never ran")
+            self.assertEqual(marker.read_text().splitlines(), expected)
+            exit_entry = applications / "amelia-exit.desktop"
+            exit_entry.write_text(
+                "[Desktop Entry]\n"
+                "Type=Application\n"
+                "Name=Amelia Exit During Launch\n"
+                "Exec=\"%s\" %s exit-during-launch\n" % (client, marker)
+            )
+            exiting = subprocess.run([*launcher, str(exit_entry)], text=True, capture_output=True, timeout=30)
+            self.assertEqual(exiting.returncode, 0, exiting.stdout + exiting.stderr)
+            self.assertTrue((root / "runtime").exists(), "session runtime vanished after app exit")
+
     def test_dbus_activation_targets_child_display(self):
+        shell = find_real_shell()
+        if shell is None:
+            self.fail("missing prerequisite: built amelia-shell binary")
         missing = dbus_tools_missing()
         if missing:
             self.fail("missing prerequisite: " + ", ".join(missing) + " required for D-Bus activation")
         with tempfile.TemporaryDirectory(prefix="amelia-interop-", dir="/tmp") as temp:
             root = pathlib.Path(temp)
-            shell = write_executable(root / "session-shell", FIXTURE_SHELL)
             activated = root / "activated.json"
             session_env = root / "session-env.json"
             services = root / "share" / "dbus-1" / "services"
@@ -281,6 +411,9 @@ class AppInteropTest(unittest.TestCase):
             self.assertTrue((runtime / session["WAYLAND_DISPLAY"]).exists())
 
     def test_two_sessions_keep_launches_separate(self):
+        shell = find_real_shell()
+        if shell is None:
+            self.fail("missing prerequisite: built amelia-shell binary")
         missing = dbus_tools_missing()
         if missing:
             self.fail("missing prerequisite: " + ", ".join(missing) + " required for isolated sessions")
@@ -289,7 +422,6 @@ class AppInteropTest(unittest.TestCase):
                 observed = []
                 for temp in (first, second):
                     root = pathlib.Path(temp)
-                    shell = write_executable(root / "session-shell", FIXTURE_SHELL)
                     output = root / "launch-env.json"
                     dump = write_executable(root / "dump-env", DUMP_ENV)
                     result, runtime = run_session(root, shell, f"python3 {dump} {output}")
@@ -317,90 +449,51 @@ class AppInteropTest(unittest.TestCase):
         self.assertNotIn(env_b["WAYLAND_DISPLAY"], first_session["listing"])
         self.assertNotEqual(runtime_a, runtime_b)
 
-    def test_desktop_exec_argument_boundaries(self):
-        expected = [
-            "with space",
-            "single $quote",
-            "semi;colon",
-            "dollar$HOME",
-            "star*glob",
-            "back\\slash",
-        ]
-        compiler = shutil.which("gcc")
-        if compiler is None:
-            self.fail("missing prerequisite: gcc is required to build the argv-echo client")
-        trigger = launch_trigger()
-        if trigger is None:
-            self.fail(
-                "missing prerequisite: no programmatic desktop-entry launch trigger "
-                "(set AMELIA_LAUNCH_TRIGGER to an executable that takes a .desktop path)"
-            )
-        with tempfile.TemporaryDirectory(prefix="amelia-interop-exec-", dir="/tmp") as temp:
+    def test_display_reconnect_uses_new_display_socket(self):
+        shell = find_real_shell()
+        if shell is None:
+            self.fail("missing prerequisite: built amelia-shell binary")
+        with tempfile.TemporaryDirectory(prefix="amelia-reconnect-", dir="/tmp") as temp:
             root = pathlib.Path(temp)
-            BUILD_DIR.mkdir(parents=True, exist_ok=True)
-            source = BUILD_DIR / "argv-echo.c"
-            source.write_text(ARGV_ECHO_CLIENT)
-            client = BUILD_DIR / "argument target"
-            build = subprocess.run(
-                [compiler, "-O0", str(source), "-o", str(client)],
-                text=True,
-                capture_output=True,
+            runtime = root / "runtime"
+            runtime.mkdir(mode=0o700)
+            observed = []
+            for label in ("first", "second"):
+                probe = write_executable(root / f"display-probe-{label}", DISPLAY_PROBE)
+                env_file = root / f"display-{label}.json"
+                result, _ = run_session(root, shell, f"python3 {probe} {env_file}", runtime_dir=runtime)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertTrue(env_file.exists(), "session display environment was not captured")
+                observed.append(json.loads(env_file.read_text()))
+            first, second = observed
+            self.assertTrue(first.get("WAYLAND_DISPLAY"), first)
+            self.assertTrue(second.get("WAYLAND_DISPLAY"), second)
+            self.assertTrue(first.get("client_connected"), "no client could connect to the first display socket")
+            self.assertTrue(second.get("client_connected"), "no client could connect to the restarted display socket")
+            self.assertNotEqual(
+                first["WAYLAND_DISPLAY"],
+                second["WAYLAND_DISPLAY"],
+                "the restarted session reused the prior display socket",
             )
-            self.assertEqual(build.returncode, 0, build.stderr)
-            marker = root / "argv.txt"
-            applications = root / "applications"
-            applications.mkdir()
-            entry = applications / "amelia-argv.desktop"
-            entry.write_text(
-                "[Desktop Entry]\n"
-                "Type=Application\n"
-                "Name=Amelia Argument Boundary Probe\n"
-                "Exec=\"%s\" %s \"with space\" 'single $quote' \"semi;colon\" "
-                "\"dollar$HOME\" \"star*glob\" \"back\\\\slash\"\n"
-                % (client, marker)
+            self.assertFalse(
+                display_socket_connects(runtime, first["WAYLAND_DISPLAY"]),
+                "the prior display socket still accepts clients after the session restart",
             )
-            launched = subprocess.run(
-                [str(trigger), str(entry)],
-                text=True,
-                capture_output=True,
-                timeout=30,
-            )
-            self.assertEqual(launched.returncode, 0, launched.stdout + launched.stderr)
-            self.assertTrue(marker.exists(), "the Exec target never ran")
-            self.assertEqual(marker.read_text().splitlines(), expected)
-            exit_entry = applications / "amelia-exit.desktop"
-            exit_entry.write_text(
-                "[Desktop Entry]\n"
-                "Type=Application\n"
-                "Name=Amelia Exit During Launch\n"
-                "Exec=\"%s\" %s exit-during-launch\n" % (client, marker)
-            )
-            exiting = subprocess.run(
-                [str(trigger), str(exit_entry)],
-                text=True,
-                capture_output=True,
-                timeout=30,
-            )
-            self.assertEqual(exiting.returncode, 0, exiting.stdout + exiting.stderr)
-            self.assertTrue((root / "runtime").exists(), "session runtime vanished after app exit")
 
     def test_clipboard_wayland_x11_roundtrip(self):
         shell = find_real_shell()
+        if shell is None:
+            self.fail("missing prerequisite: built amelia-shell binary")
         required = ["wl-copy", "wl-paste"]
         if not (shutil.which("xclip") or shutil.which("xsel")):
             required.append("xclip-or-xsel")
         absent = [tool for tool in required if not shutil.which(tool)]
-        if shell is None or absent:
-            detail = []
-            if shell is None:
-                detail.append("built amelia-shell binary")
-            detail.extend(absent)
-            self.fail("missing prerequisite: " + ", ".join(detail))
+        if absent:
+            self.fail("missing prerequisite: " + ", ".join(absent))
         with tempfile.TemporaryDirectory(prefix="amelia-clip-", dir="/tmp") as temp:
             root = pathlib.Path(temp)
             output = root / "clipboard.txt"
-            BUILD_DIR.mkdir(parents=True, exist_ok=True)
-            script = BUILD_DIR / "clipboard-roundtrip.sh"
+            script = root / "clipboard-roundtrip.sh"
             script.write_text(CLIPBOARD_SCRIPT)
             script.chmod(0o700)
             payload = "amelia clipboard payload"
