@@ -1,4 +1,9 @@
+import ctypes
 import json
+import os
+import signal
+import sys
+import time
 import pathlib
 import shutil
 import shlex
@@ -9,7 +14,108 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
+def stop_process(process):
+    process.terminate()
+    try:
+        process.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=1)
+
+
+def run_owned(command, timeout):
+    libc = ctypes.CDLL(None, use_errno=True)
+    previous = ctypes.c_int()
+    if libc.prctl(37, ctypes.byref(previous), 0, 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), "cannot read child subreaper state")
+    if libc.prctl(36, 1, 0, 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), "cannot enable child subreaper")
+    process = None
+    try:
+        process = subprocess.Popen(command, cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+            return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+        finally:
+            deadline = time.monotonic() + 4
+            for sig, grace in ((signal.SIGTERM, 1), (signal.SIGKILL, 2)):
+                try:
+                    os.killpg(process.pid, sig)
+                except ProcessLookupError:
+                    pass
+                try:
+                    process.communicate(timeout=grace)
+                except subprocess.TimeoutExpired:
+                    pass
+            while True:
+                try:
+                    child, status = os.waitpid(-process.pid, os.WNOHANG)
+                except ChildProcessError:
+                    break
+                if child == 0:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("owned descendants were not reaped within four seconds")
+                    time.sleep(0.01)
+            process.wait(timeout=max(0.01, deadline - time.monotonic()))
+    finally:
+        libc.prctl(36, previous.value, 0, 0, 0)
+
+
 class ContractTest(unittest.TestCase):
+    def test_daemon_cleanup_kills_and_reaps_ignored_term(self):
+        process = subprocess.Popen([sys.executable, "-c", "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('ready', flush=True); time.sleep(30)"], stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(process.stdout.readline().strip(), "ready")
+            started = time.monotonic()
+            stop_process(process)
+            elapsed = time.monotonic() - started
+            self.assertEqual(process.returncode, -signal.SIGKILL)
+            self.assertLess(elapsed, 5)
+            self.assertFalse(pathlib.Path(f"/proc/{process.pid}").exists())
+            print(f"TERM-ignoring daemon killed and reaped; cleanup {elapsed:.3f}s")
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=1)
+            process.stdout.close()
+
+    def test_timeout_reaps_term_ignoring_descendants(self):
+        sentinel = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
+        try:
+            with tempfile.TemporaryDirectory() as temp:
+                ready = pathlib.Path(temp) / "ready.json"
+                script = r'''import json
+import os
+import pathlib
+import signal
+import subprocess
+import sys
+import time
+
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+child = subprocess.Popen([sys.executable, "-c", "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('ready', flush=True); time.sleep(30)"], stdout=subprocess.PIPE, text=True)
+assert child.stdout.readline().strip() == "ready"
+pathlib.Path(sys.argv[1]).write_text(json.dumps([os.getpid(), child.pid]))
+time.sleep(30)
+'''
+                started = time.monotonic()
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    run_owned([sys.executable, "-c", script, str(ready)], timeout=1)
+                elapsed = time.monotonic() - started
+                self.assertTrue(ready.exists(), "fixture failed to start before timeout")
+                self.assertLess(elapsed - 1, 5)
+                for pid in json.loads(ready.read_text()):
+                    self.assertFalse(pathlib.Path(f"/proc/{pid}").exists(), f"owned process {pid} remains")
+                self.assertIsNone(sentinel.poll())
+                print(f"owned wrapper and TERM-ignoring descendant reaped; cleanup {elapsed - 1:.3f}s; sentinel alive")
+        finally:
+            sentinel.terminate()
+            try:
+                sentinel.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                sentinel.kill()
+                sentinel.wait(timeout=1)
+
     def test_placeholder_interfaces_are_not_advertised(self):
         portal = (ROOT / "third_party/xdg-desktop-portal-ash/ash.portal").read_text()
         interfaces = portal.split("Interfaces=", 1)[1].splitlines()[0].rstrip(";").split(";")
@@ -61,6 +167,9 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 
+sys.path.insert(0, sys.argv[3])
+from test_contract import stop_process
+
 binary = sys.argv[1]
 base = ["gdbus", "call", "--session", "--dest", "org.freedesktop.impl.portal.desktop.ash", "--object-path", "/org/freedesktop/portal/desktop", "--method"]
 with pathlib.Path(sys.argv[2]).open("w+") as log:
@@ -94,13 +203,12 @@ with pathlib.Path(sys.argv[2]).open("w+") as log:
             reply = subprocess.run(base + ["org.freedesktop.impl.portal." + method, *args], text=True, capture_output=True, timeout=2)
             assert reply.returncode != 0 and "org.freedesktop.DBus.Error.UnknownMethod" in reply.stderr, (method, reply.stdout, reply.stderr)
     finally:
-        daemon.terminate()
-        daemon.wait(timeout=3)
+        stop_process(daemon)
     log.seek(0)
     text = log.read()
     assert "serving" in text and "warning:" not in text, text
 '''
-            result = subprocess.run([dbus_run, "--", "python3", "-c", script, str(binary), str(pathlib.Path(temp) / "portal.log")], cwd=ROOT, text=True, capture_output=True, timeout=20)
+            result = run_owned([dbus_run, "--", "python3", "-c", script, str(binary), str(pathlib.Path(temp) / "portal.log"), str(ROOT / "tests/desktop")], timeout=20)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
