@@ -9,7 +9,8 @@ BIN := xdg-desktop-portal-ash
 CXX ?= c++
 CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra
 
-DBUS_CFLAGS := $(shell pkg-config --cflags dbus-1 2>/dev/null || echo -I/usr/include/dbus-1.0 -I/usr/lib/dbus-1.0/include)
+MULTIARCH := $(shell $(CXX) -dumpmachine 2>/dev/null)
+DBUS_CFLAGS := $(shell pkg-config --cflags dbus-1 2>/dev/null || echo -I/usr/include/dbus-1.0 -I/usr/lib/$(MULTIARCH)/dbus-1.0/include -I/usr/lib/dbus-1.0/include)
 DBUS_LIBS := $(shell pkg-config --libs dbus-1 2>/dev/null || echo -ldbus-1)
 
 SRCS := portal.cpp daemon.cpp xdg-desktop-portal-ash.cpp

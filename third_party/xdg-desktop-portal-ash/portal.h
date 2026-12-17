@@ -5,8 +5,10 @@
 #ifndef XDG_DESKTOP_PORTAL_ASH_PORTAL_H
 #define XDG_DESKTOP_PORTAL_ASH_PORTAL_H
 
+#include <chrono>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -75,6 +77,11 @@ class PortalDaemon {
   static const char kWmPreferencesNamespace[];
 
   PortalDaemon() = default;
+  ~PortalDaemon();
+
+  static constexpr dbus_uint32_t kScreenshotSuccess = 0;
+  static constexpr dbus_uint32_t kScreenshotCancelled = 1;
+  static constexpr dbus_uint32_t kScreenshotFailure = 2;
 
   // Loads the appearance settings (from ~/.config/ash-de/appearance.json).
   void Initialize();
@@ -84,6 +91,11 @@ class PortalDaemon {
   void PollAppearance(std::vector<std::string>* changed);
 
   void SetConnection(DBusConnection* connection);
+  bool HandleScreenshotMethod(DBusConnection* connection, DBusMessage* message);
+  DBusHandlerResult HandleRequestMessage(DBusConnection* connection, DBusMessage* message);
+  void OnNameOwnerChanged(const std::string& name, const std::string& new_owner);
+  void Tick(DBusConnection* connection);
+  void Shutdown();
 
   // Emits the SettingChanged signal on the Settings interface.
   void EmitSettingChanged(const std::string& namespace_name, const std::string& key, const Variant& value);
@@ -123,12 +135,40 @@ class PortalDaemon {
   dbus_uint32_t active_inhibitors() const { return active_inhibitors_; }
 
  private:
+  struct ScreenshotRequest {
+    DBusMessage* call = nullptr;
+    std::string handle;
+    std::string sender;
+    int capture_fd = -1;
+    int image_fd = -1;
+    bool path_registered = false;
+    bool connecting = false;
+    bool request_sent = false;
+    size_t request_written = 0;
+    std::string header_buffer;
+    int width = 0;
+    int height = 0;
+    size_t expected_size = 0;
+    std::chrono::steady_clock::time_point deadline;
+  };
+
+  void FinishScreenshotRequest(DBusConnection* connection, const std::string& handle,
+                               dbus_uint32_t response, const std::string& uri);
+  void ReplyScreenshotImmediately(DBusConnection* connection, DBusMessage* message,
+                                  const std::string& handle, dbus_uint32_t response);
+  bool ProcessScreenshotRequest(ScreenshotRequest* request, dbus_uint32_t* response,
+                                std::string* uri);
+  bool PersistScreenshotImage(const std::vector<uint8_t>& image, std::string* uri);
+  static std::string CaptureSocketPath();
+  static int ScreenshotTimeoutMs();
+
   void LoadAppearance();
   static std::string ReadFileToString(const std::string& path);
   static std::string JsonValueText(const std::string& json, const std::string& key);
   static std::string AppearanceFilePath();
 
   DBusConnection* connection_ = nullptr;
+  std::map<std::string, std::unique_ptr<ScreenshotRequest>> screenshot_requests_;
 
   int color_scheme_ = 2;             // 1 = prefer-dark, 2 = prefer-light
   std::string accent_color_ = "blue";

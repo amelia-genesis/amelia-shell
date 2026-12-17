@@ -73,6 +73,9 @@ source_set("amelia_icon_resolver") {
 
 test("amelia_shell_unittests") {
   sources = [
+    "amelia_capture_transport.cc",
+    "amelia_capture_transport.h",
+    "amelia_capture_transport_unittest.cc",
     "amelia_icon_resolver_unittest.cc",
     "amelia_shell_ipc.cc",
     "amelia_shell_ipc.h",
@@ -100,6 +103,7 @@ test("amelia_shell_unittests") {
     "//components/exo",
     "//testing/gtest",
     "//ui/aura",
+    "//ui/gfx",
     "//ui/base/ime",
   ]
 
@@ -114,6 +118,8 @@ executable("amelia_shell") {
     "amelia_app_list_client.h",
     "amelia_audio_client.cc",
     "amelia_audio_client.h",
+    "amelia_capture_transport.cc",
+    "amelia_capture_transport.h",
     "amelia_context_factory.cc",
     "amelia_context_factory.h",
     "amelia_desktop_entry.cc",

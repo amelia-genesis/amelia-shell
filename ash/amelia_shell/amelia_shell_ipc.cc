@@ -106,6 +106,7 @@ void AmeliaShellIpc::Stop() {
     socket_path_.clear();
   }
   initialized_ = false;
+  locked_ = false;
   mandatory_helpers_ready_ = false;
   session_token_.clear();
   callback_.Reset();
@@ -113,6 +114,10 @@ void AmeliaShellIpc::Stop() {
 
 void AmeliaShellIpc::SetInitialized(bool initialized) {
   initialized_ = initialized;
+}
+
+void AmeliaShellIpc::SetLocked(bool locked) {
+  locked_ = locked;
 }
 
 void AmeliaShellIpc::OnReadable() {
@@ -213,6 +218,7 @@ std::string AmeliaShellIpc::Dispatch(const std::string& command) {
   if (command == "status") {
     return std::string("{\"schema_version\":1,\"ready\":") +
            (initialized_ && mandatory_helpers_ready_ ? "true" : "false") +
+           ",\"locked\":" + (locked_ ? "true" : "false") +
            ",\"mandatory_helpers_ready\":" +
            (mandatory_helpers_ready_ ? "true" : "false") +
            ",\"degraded\":[]}";
@@ -224,6 +230,15 @@ std::string AmeliaShellIpc::Dispatch(const std::string& command) {
       return "ERR malformed";
     }
     mandatory_helpers_ready_ = value == "true";
+    return "OK";
+  }
+  const std::string locked_prefix = "internal:locked:" + session_token_ + ":";
+  if (!session_token_.empty() && command.starts_with(locked_prefix)) {
+    const auto value = command.substr(locked_prefix.size());
+    if (value != "true" && value != "false") {
+      return "ERR malformed";
+    }
+    locked_ = value == "true";
     return "OK";
   }
   if (command.starts_with("internal:")) {

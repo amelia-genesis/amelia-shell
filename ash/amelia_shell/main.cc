@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
@@ -21,6 +22,7 @@
 #include "ash/accessibility/accessibility_controller.h"
 #include "ash/amelia_shell/amelia_app_list_client.h"
 #include "ash/amelia_shell/amelia_audio_client.h"
+#include "ash/amelia_shell/amelia_capture_transport.h"
 #include "ash/amelia_shell/amelia_context_factory.h"
 #include "ash/amelia_shell/amelia_desktop_entry.h"
 #include "ash/amelia_shell/amelia_file_picker.h"
@@ -61,11 +63,13 @@
 #include "ash/public/cpp/system_tray_client.h"
 #include "ash/public/cpp/wallpaper/wallpaper_controller.h"
 #include "ash/public/cpp/wallpaper/wallpaper_controller_client.h"
+#include "ash/public/cpp/window_properties.h"
 #include "ash/session/session_controller_impl.h"
 #include "ash/shell.h"
 #include "ash/shell_init_params.h"
 #include "ash/style/color_palette_controller.h"
 #include "ash/style/dark_light_mode_controller_impl.h"
+#include "ash/style/pill_button.h"
 #include "ash/style/typography.h"
 #include "ash/system/model/system_tray_model.h"
 #include "ash/system/night_light/night_light_controller_impl.h"
@@ -92,6 +96,7 @@
 #include "base/memory/discardable_memory_allocator.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/memory_coordinator/dummy_memory_consumer_registry.h"
 #include "base/memory_coordinator/memory_consumer_registry.h"
 #include "base/message_loop/message_pump_type.h"
@@ -139,6 +144,8 @@
 #include "components/prefs/pref_service.h"
 #include "components/prefs/pref_service_factory.h"
 #include "components/session_manager/core/session_manager.h"
+#include "components/viz/common/frame_sinks/copy_output_request.h"
+#include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "components/session_manager/core/session_manager_delegate.h"
 #include "components/user_manager/user_manager_impl.h"
 #include "dbus/bus.h"
@@ -154,13 +161,18 @@
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkCanvas.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "third_party/skia/include/core/SkData.h"
+#include "third_party/skia/include/encode/SkPngEncoder.h"
 #include "ui/accessibility/platform/ax_platform.h"
+#include "ui/base/metadata/metadata_header_macros.h"
+#include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/aura/client/focus_change_observer.h"
 #include "ui/aura/client/focus_client.h"
 #include "ui/aura/env.h"
 #include "ui/aura/window.h"
 #include "ui/aura/window_delegate.h"
 #include "ui/aura/window_tree_host.h"
+#include "ui/chromeos/styles/cros_tokens_color_mappings.h"
 #include "ui/base/cursor/cursor.h"
 #include "ui/base/data_transfer_policy/data_transfer_endpoint.h"
 #include "ui/base/hit_test.h"
@@ -176,13 +188,20 @@
 #include "ui/display/screen.h"
 #include "ui/events/event.h"
 #include "ui/gfx/geometry/point.h"
+#include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/point_f.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/image/image.h"
 #include "ui/gfx/image/image_skia.h"
 #include "ui/message_center/message_center.h"
 #include "ui/ozone/public/ozone_platform.h"
+#include "ui/views/background.h"
+#include "ui/views/border.h"
+#include "ui/views/controls/label.h"
+#include "ui/views/layout/box_layout.h"
 #include "ui/views/layout/layout_provider.h"
+#include "ui/views/view.h"
+#include "ui/views/widget/widget_delegate.h"
 #include "ui/views/views_delegate.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/window/frame_view.h"
@@ -1288,6 +1307,123 @@ class AmeliaLoginScreenClient final : public ash::LoginScreenClient {
   ash::amelia::AmeliaLockAuthenticator authenticator_;
 };
 
+namespace {
+
+views::Widget* g_capture_consent_widget = nullptr;
+
+class AmeliaCaptureConsentView final : public views::WidgetDelegate,
+                                      public views::View {
+  METADATA_HEADER(AmeliaCaptureConsentView, views::View)
+
+ public:
+  explicit AmeliaCaptureConsentView(base::OnceCallback<void(bool)> on_done)
+      : on_done_(std::move(on_done)) {
+    SetTitle(u"Allow screen capture?");
+    SetCanResize(false);
+    SetCanMaximize(false);
+    SetCanMinimize(false);
+    SetShowCloseButton(true);
+    SetBackground(views::CreateSolidBackground(
+        cros_tokens::kCrosSysSystemBaseElevatedOpaque));
+    SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(20, 24)));
+    auto* layout = SetLayoutManager(std::make_unique<views::BoxLayout>(
+        views::BoxLayout::Orientation::kVertical, gfx::Insets(), 14));
+    layout->set_cross_axis_alignment(
+        views::BoxLayout::CrossAxisAlignment::kStretch);
+    auto* title = AddChildView(std::make_unique<views::Label>(
+        u"A portal requested a screenshot of your screen."));
+    title->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+    title->SetEnabledColor(cros_tokens::kCrosSysOnSurface);
+    auto* detail = AddChildView(std::make_unique<views::Label>(
+        u"The image will be shared only with the requesting application."));
+    detail->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+    detail->SetEnabledColor(cros_tokens::kCrosSysOnSurfaceVariant);
+    auto* buttons = AddChildView(std::make_unique<views::View>());
+    auto* button_layout =
+        buttons->SetLayoutManager(std::make_unique<views::BoxLayout>(
+            views::BoxLayout::Orientation::kHorizontal, gfx::Insets(), 8));
+    button_layout->set_main_axis_alignment(
+        views::BoxLayout::MainAxisAlignment::kEnd);
+    buttons->AddChildView(std::make_unique<ash::PillButton>(
+        base::BindRepeating(&AmeliaCaptureConsentView::Cancel,
+                            base::Unretained(this)),
+        u"Cancel", ash::PillButton::Type::kSecondaryWithoutIcon));
+    buttons->AddChildView(std::make_unique<ash::PillButton>(
+        base::BindRepeating(&AmeliaCaptureConsentView::Accept,
+                            base::Unretained(this)),
+        u"Allow", ash::PillButton::Type::kPrimaryWithoutIcon));
+  }
+
+  views::Widget* GetWidget() override { return views::View::GetWidget(); }
+  const views::Widget* GetWidget() const override {
+    return views::View::GetWidget();
+  }
+  views::View* GetContentsView() override { return this; }
+
+  void WindowClosing() override { Resolve(false); }
+
+ private:
+  void Accept() {
+    Resolve(true);
+    if (GetWidget()) {
+      GetWidget()->Close();
+    }
+  }
+
+  void Cancel() {
+    Resolve(false);
+    if (GetWidget()) {
+      GetWidget()->Close();
+    }
+  }
+
+  void Resolve(bool allowed) {
+    if (on_done_) {
+      std::move(on_done_).Run(allowed);
+    }
+  }
+
+  base::OnceCallback<void(bool)> on_done_;
+};
+
+BEGIN_METADATA(AmeliaCaptureConsentView)
+END_METADATA
+
+void CancelAmeliaCaptureConsentDialog() {
+  if (g_capture_consent_widget && !g_capture_consent_widget->IsClosed()) {
+    g_capture_consent_widget->CloseNow();
+  }
+  g_capture_consent_widget = nullptr;
+}
+
+void ShowAmeliaCaptureConsentDialog(base::OnceCallback<void(bool)> on_done) {
+  if (!ash::Shell::HasInstance()) {
+    std::move(on_done).Run(false);
+    return;
+  }
+  CancelAmeliaCaptureConsentDialog();
+  LOG(INFO) << "Amelia capture consent requested.";
+  gfx::Rect work_area(0, 0, 1280, 720);
+  if (auto* screen = display::Screen::Get()) {
+    work_area = screen->GetPrimaryDisplay().work_area();
+  }
+  const int width = 460;
+  const int height = 220;
+  gfx::Rect bounds(work_area.x() + (work_area.width() - width) / 2,
+                   work_area.y() + (work_area.height() - height) / 2, width,
+                   height);
+  auto* view = new AmeliaCaptureConsentView(std::move(on_done));
+  g_capture_consent_widget = views::Widget::CreateWindowWithContext(
+      view, ash::Shell::GetRootWindowForNewWindows(), bounds);
+  if (aura::Window* win = g_capture_consent_widget->GetNativeWindow()) {
+    win->SetProperty(ash::kHideInShelfKey, true);
+  }
+  g_capture_consent_widget->Show();
+  g_capture_consent_widget->Activate();
+}
+
+}
+
 class AmeliaSessionLockUi final : public ash::amelia::AmeliaSessionLock::LockUi {
  public:
   explicit AmeliaSessionLockUi(AmeliaSessionControllerClient* session_client)
@@ -1297,6 +1433,12 @@ class AmeliaSessionLockUi final : public ash::amelia::AmeliaSessionLock::LockUi 
   AmeliaSessionLockUi& operator=(const AmeliaSessionLockUi&) = delete;
   ~AmeliaSessionLockUi() override = default;
 
+  void SetCaptureTransport(ash::amelia::AmeliaCaptureTransport* transport) {
+    capture_transport_ = transport;
+  }
+
+  void SetShellIpc(ash::amelia::AmeliaShellIpc* ipc) { shell_ipc_ = ipc; }
+
   void SetSessionLocked(bool locked) override {
     session_client_->SetSessionState(
         locked ? session_manager::SessionState::LOCKED
@@ -1304,6 +1446,15 @@ class AmeliaSessionLockUi final : public ash::amelia::AmeliaSessionLock::LockUi 
     if (ash::amelia::AmeliaInputMethodBridge* bridge =
             ash::amelia::AmeliaInputMethodBridge::GetActiveInstance()) {
       bridge->SetLocked(locked);
+    }
+    if (capture_transport_) {
+      capture_transport_->SetLocked(locked);
+    }
+    if (shell_ipc_) {
+      shell_ipc_->SetLocked(locked);
+    }
+    if (locked) {
+      CancelAmeliaCaptureConsentDialog();
     }
     if (!locked || ash::LockScreen::HasInstance()) {
       return;
@@ -1319,6 +1470,8 @@ class AmeliaSessionLockUi final : public ash::amelia::AmeliaSessionLock::LockUi 
 
  private:
   raw_ptr<AmeliaSessionControllerClient> session_client_;
+  raw_ptr<ash::amelia::AmeliaCaptureTransport> capture_transport_ = nullptr;
+  raw_ptr<ash::amelia::AmeliaShellIpc> shell_ipc_ = nullptr;
 };
 
 class AmeliaLogindClient final
@@ -1855,8 +2008,73 @@ int main(int argc, char** argv) {
   const bool host_session =
       system_bus && !use_fake_dbus &&
       (!nested_x11 || cmd->HasSwitch("amelia-allow-nested-lock"));
+  auto capture_source = base::BindRepeating(
+      [](viz::mojom::FrameSinkManager* manager,
+         ash::amelia::AmeliaCaptureTransport::ImageCallback callback) {
+        auto shared = std::make_shared<
+            ash::amelia::AmeliaCaptureTransport::ImageCallback>(
+            std::move(callback));
+        ShowAmeliaCaptureConsentDialog(base::BindOnce(
+            [](viz::mojom::FrameSinkManager* manager,
+               std::shared_ptr<
+                   ash::amelia::AmeliaCaptureTransport::ImageCallback>
+                   shared,
+               bool allowed) {
+              if (!allowed || !manager) {
+                std::move(*shared).Run({}, gfx::Size());
+                return;
+              }
+              aura::Window* root = ash::Shell::GetPrimaryRootWindow();
+              if (!root) {
+                std::move(*shared).Run({}, gfx::Size());
+                return;
+              }
+              auto request = std::make_unique<viz::CopyOutputRequest>(
+                  viz::CopyOutputRequest::ResultFormat::RGBA,
+                  viz::CopyOutputRequest::ResultDestination::kSystemMemory,
+                  base::BindOnce(
+                      [](std::shared_ptr<
+                             ash::amelia::AmeliaCaptureTransport::ImageCallback>
+                             shared,
+                         std::unique_ptr<viz::CopyOutputResult> result) {
+                        if (!result || result->IsEmpty()) {
+                          std::move(*shared).Run({}, gfx::Size());
+                          return;
+                        }
+                        SkBitmap bitmap =
+                            result->ScopedAccessSkBitmap().GetOutScopedBitmap();
+                        if (bitmap.empty()) {
+                          std::move(*shared).Run({}, gfx::Size());
+                          return;
+                        }
+                        sk_sp<SkData> data = SkPngEncoder::Encode(
+                            bitmap.pixmap(), SkPngEncoder::Options());
+                        if (!data || data->isEmpty()) {
+                          std::move(*shared).Run({}, gfx::Size());
+                          return;
+                        }
+                        const uint8_t* begin =
+                            static_cast<const uint8_t*>(data->data());
+                        std::vector<uint8_t> image(begin,
+                                                   begin + data->size());
+                        std::move(*shared).Run(
+                            std::move(image),
+                            gfx::Size(bitmap.width(), bitmap.height()));
+                      },
+                      shared));
+              request->set_result_task_runner(
+                  base::SequencedTaskRunner::GetCurrentDefault());
+              manager->RequestCopyOfOutput(root->GetSurfaceId(),
+                                           std::move(request), false,
+                                           base::Seconds(5));
+            },
+            manager, shared));
+      },
+      static_cast<viz::mojom::FrameSinkManager*>(context_factory.get()));
+  ash::amelia::AmeliaCaptureTransport capture_transport(capture_source);
   auto session_lock_ui =
       std::make_unique<AmeliaSessionLockUi>(session_client.get());
+  session_lock_ui->SetCaptureTransport(&capture_transport);
   std::unique_ptr<AmeliaLogindClient> logind_client;
   if (host_session) {
     logind_client = std::make_unique<AmeliaLogindClient>(system_bus);
@@ -1958,6 +2176,12 @@ int main(int argc, char** argv) {
     LOG(ERROR) << "Cannot start session control socket.";
     return 1;
   }
+  session_lock_ui->SetShellIpc(&shell_ipc);
+  const char* session_dir = std::getenv("AMELIA_SESSION_DIR");
+  if (session_dir && *session_dir &&
+      !capture_transport.Start(base::FilePath(session_dir))) {
+    LOG(ERROR) << "Cannot start capture transport.";
+  }
 
   if (aura::Window* root = ash::Shell::GetPrimaryRootWindow()) {
     root->Show();
@@ -2049,6 +2273,10 @@ int main(int argc, char** argv) {
   run_loop.Run();
 
   sig_watcher.reset();
+  CancelAmeliaCaptureConsentDialog();
+  session_lock_ui->SetShellIpc(nullptr);
+  session_lock_ui->SetCaptureTransport(nullptr);
+  capture_transport.Stop();
   shell_ipc.Stop();
   g_signal_pipe_write_fd = -1;
   if (sig_pipe[0] >= 0) {

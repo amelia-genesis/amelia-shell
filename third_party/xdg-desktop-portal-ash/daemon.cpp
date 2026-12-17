@@ -143,8 +143,33 @@ DBusHandlerResult OnMessage(DBusConnection* conn, DBusMessage* msg, void* user_d
     return DBUS_HANDLER_RESULT_HANDLED;
   }
 
+  if (iface == PortalDaemon::kInterfaceScreenshot && member == "Screenshot") {
+    if (daemon->HandleScreenshotMethod(conn, msg)) {
+      return DBUS_HANDLER_RESULT_HANDLED;
+    }
+  }
+
   ReplyError(conn, msg);
   return DBUS_HANDLER_RESULT_HANDLED;
+}
+
+DBusHandlerResult OnSignalFilter(DBusConnection* conn, DBusMessage* msg, void* user_data) {
+  (void)conn;
+  if (dbus_message_is_signal(msg, "org.freedesktop.DBus", "NameOwnerChanged")) {
+    const char* name = nullptr;
+    const char* old_owner = nullptr;
+    const char* new_owner = nullptr;
+    if (dbus_message_get_args(msg, nullptr,
+                              DBUS_TYPE_STRING, &name,
+                              DBUS_TYPE_STRING, &old_owner,
+                              DBUS_TYPE_STRING, &new_owner,
+                              DBUS_TYPE_INVALID)) {
+      if (name != nullptr && new_owner != nullptr) {
+        static_cast<PortalDaemon*>(user_data)->OnNameOwnerChanged(name, new_owner);
+      }
+    }
+  }
+  return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
 }
 
 }  // namespace
@@ -185,15 +210,33 @@ int RunDaemon(PortalDaemon* daemon) {
   std::fprintf(stderr, "xdg-desktop-portal-ash: serving %s on %s\n",
                PortalDaemon::kBusName, PortalDaemon::kObjectPath);
 
+  const char* kNameOwnerMatch =
+      "type='signal',sender='org.freedesktop.DBus',"
+      "interface='org.freedesktop.DBus',member='NameOwnerChanged'";
+  DBusError match_err;
+  dbus_error_init(&match_err);
+  dbus_bus_add_match(conn, kNameOwnerMatch, &match_err);
+  if (dbus_error_is_set(&match_err)) {
+    std::fprintf(stderr, "xdg-desktop-portal-ash: warning: %s\n",
+                 match_err.message != nullptr ? match_err.message : "could not watch caller disconnects");
+    dbus_error_free(&match_err);
+  }
+  dbus_connection_add_filter(conn, &OnSignalFilter, daemon, nullptr);
+
   std::signal(SIGTERM, HandleSignal);
   std::signal(SIGINT, HandleSignal);
 
   while (g_running) {
+    daemon->Tick(conn);
     dbus_connection_read_write(conn, 20);
     while (dbus_connection_dispatch(conn) == DBUS_DISPATCH_DATA_REMAINS) {
     }
+    daemon->Tick(conn);
   }
 
+  dbus_connection_remove_filter(conn, &OnSignalFilter, daemon);
+  daemon->Shutdown();
+  dbus_bus_remove_match(conn, kNameOwnerMatch, nullptr);
   dbus_bus_release_name(conn, PortalDaemon::kBusName, nullptr);
   dbus_connection_close(conn);
   dbus_connection_unref(conn);

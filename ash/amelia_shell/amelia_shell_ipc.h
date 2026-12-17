@@ -32,6 +32,7 @@ class AmeliaShellIpc {
   bool Start(CommandCallback callback);
   void Stop();
   void SetInitialized(bool initialized);
+  void SetLocked(bool locked);
   static base::FilePath GetSocketPath();
 
  private:
@@ -61,6 +62,7 @@ class AmeliaShellIpc {
   dev_t socket_device_ = 0;
   ino_t socket_inode_ = 0;
   bool initialized_ = false;
+  bool locked_ = false;
   bool mandatory_helpers_ready_ = false;
   base::WeakPtrFactory<AmeliaShellIpc> weak_factory_{this};
 };
