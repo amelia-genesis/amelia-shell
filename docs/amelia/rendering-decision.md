@@ -27,8 +27,16 @@ upstream commit is manufactured to justify a restore.
   `status: investigate` and a non-zero exit; a complete 60-second 60 Hz run
   within budget produces `status: verified` and exit 0. The missed-frame ratio is
   the expected-frame deficit, `refresh_hz * scenario_seconds` minus the distinct
-  presented frames, over that expectation, so a single arbitrarily long stall
-  cannot be diluted below the threshold by a large denominator.
+  presented frames, over that expectation. On top of that ratio the collector
+  bounds the evidence itself: every observed inter-presentation interval must
+  stay within a small multiple (4x) of the budget, and the distinct-sample count
+  must sit inside a density band (0.5x to 1.5x) around
+  `refresh_hz * scenario_seconds`. An interval above the bound, a density outside
+  the band, or a deficit above 5 percent makes the scenario non-verifiable. This
+  is a plausibility gate over the numbers a trace reports, not a ground-truth
+  timing measurement: it refuses to certify implausible evidence, and it cannot
+  detect a fully fabricated report whose interval, density and deficit numbers
+  are mutually consistent.
 - Behavioral proof of the collector and validator only, through synthetic input
   traces under `tests/desktop/test_rendering_report.py`. These tests exercise
   the tool logic; they are not presentation measurements and are not rendering
@@ -97,7 +105,9 @@ following chain. Each link is listed with its state on this host.
 - Collector and validator: `scripts/collect-rendering-report.py` computes and
   re-checks the budget, the 60-second window, the missed-frame ratio from the
   expected-frame deficit, the expected-frame count itself, timestamp uniqueness
-  and refresh-rate plausibility. PRESENT and exercised by real subprocess tests.
+  and refresh-rate plausibility, the maximum and minimum observed interval
+  against the budget bound, and the sample density against the declared rate.
+  PRESENT and exercised by real subprocess tests.
 
 Every link except the labeling step, the provenance record and the tool logic is
 missing on this host, so the chain does not close and no decision is derivable.
@@ -131,7 +141,21 @@ missing on this host, so the chain does not close and no decision is derivable.
   the deficit from `refresh_hz`, `scenario_seconds` and `total_frames` and
   rejects a hand-edited report that walks a stall back to `verified`. These
   attacks are pinned as regression tests. The minimum sample count was left
-  unchanged: raising it would not close an arbitrarily long stall.
+  unchanged; the interval bound added in the next review round is what closes an
+  arbitrarily long stall.
+- Interval-and-density failure found in review and now fixed. The count-only
+  deficit still let a trace inflate its distinct-sample count to meet
+  `refresh_hz * scenario_seconds` while packing those samples into microseconds
+  and leaving the rest of the 60-second window empty; a 572-sample trace with a
+  single ~59.999 s stall at 10 Hz reached `status: verified` with a 0.045 deficit,
+  as did a 3422-sample trace with a ~59 s stall at 60 Hz. The collector now
+  bounds each observed interval (above 4x the budget makes the scenario
+  non-verifiable) and the sampling density (outside 0.5x to 1.5x of the declared
+  rate makes it non-verifiable), and reports the maximum and minimum interval and
+  the density so `validate` re-checks them and the interval's relation to the
+  mean interval rather than re-deriving a verdict from the same counts. The
+  reproductions above now reach non-zero exits and are pinned as regression
+  tests.
 - No behavior outside the collector could be exercised; nothing is marked green
   that was not run.
 
@@ -163,6 +187,18 @@ where `total_frames` counts the distinct presented samples and
 that deficit over `refresh_hz * scenario_seconds`. `expected_frames` is reported
 so the validator can re-derive both from `refresh_hz` and `scenario_seconds`
 without trusting the reported miss count.
+
+The report also carries the raw interval and density evidence the gate uses:
+`max_interval_ms` and `min_interval_ms` (largest and smallest observed
+inter-presentation gap), `interval_budget_ms` (the bound, `4x` the per-frame
+budget), and `sample_density` (`total_frames / expected_frames`). A maximum
+interval above `interval_budget_ms`, or a density outside `0.5x` to `1.5x`,
+makes the scenario non-verifiable; otherwise a deficit above 5 percent makes it
+`investigate`. `validate` re-checks these against `refresh_hz`,
+`scenario_seconds`, `interval_count` and `total_frames`, including that the
+maximum interval is at least the mean interval and the minimum interval at most
+the mean, so a report whose interval evidence contradicts its own counts is
+rejected rather than certified.
 
 ### Labeling step shipped in this task
 

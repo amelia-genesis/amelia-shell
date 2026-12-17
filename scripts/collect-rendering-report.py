@@ -9,6 +9,9 @@ SCHEMA_VERSION = 1
 REQUIRED_SCENARIOS = ("drag", "scroll")
 REQUIRED_SCENARIO_SECONDS = 60.0
 MISSED_FRAME_RATIO_LIMIT = 0.05
+INTERVAL_BUDGET_MULTIPLE = 4.0
+SAMPLE_DENSITY_MIN = 0.5
+SAMPLE_DENSITY_MAX = 1.5
 MIN_SCENARIO_SAMPLES = 31
 MIN_SCENARIO_INTERVALS = 30
 REFRESH_HZ_MIN = 10.0
@@ -170,6 +173,10 @@ def summarize_scenario(sample, summary):
         "expected_frames": None,
         "missed_frames": None,
         "missed_frame_ratio": None,
+        "max_interval_ms": max(intervals) if intervals else None,
+        "min_interval_ms": min(intervals) if intervals else None,
+        "interval_budget_ms": None,
+        "sample_density": None,
         "status": "unverified",
         "reason": "",
     }
@@ -189,10 +196,25 @@ def summarize_scenario(sample, summary):
     result["missed_frame_ratio"] = (
         missed / expected_frames if expected_frames > 0 else 0.0
     )
+    result["interval_budget_ms"] = round(INTERVAL_BUDGET_MULTIPLE * budget_ms, 3)
+    result["sample_density"] = (
+        unique_count / expected_frames if expected_frames > 0 else 0.0
+    )
     if scenario_seconds < REQUIRED_SCENARIO_SECONDS:
         result["reason"] = (
             f"scenario {scenario_seconds:.3f}s below required "
             f"{REQUIRED_SCENARIO_SECONDS:.0f}s"
+        )
+    elif result["max_interval_ms"] > result["interval_budget_ms"]:
+        result["status"] = "investigate"
+        result["reason"] = (
+            f"interval {result['max_interval_ms']:.1f} ms exceeds "
+            f"{result['interval_budget_ms']:.1f} ms budget bound"
+        )
+    elif not SAMPLE_DENSITY_MIN <= result["sample_density"] <= SAMPLE_DENSITY_MAX:
+        result["reason"] = (
+            f"sample density {result['sample_density']:.3f} inconsistent with "
+            f"refresh_hz {refresh_hz}"
         )
     elif result["missed_frame_ratio"] > MISSED_FRAME_RATIO_LIMIT:
         result["status"] = "investigate"
@@ -264,7 +286,11 @@ def build_report(trace, commit, required_scenarios):
         status = "verified"
 
     if evaluated:
-        primary = max(evaluated, key=lambda item: item["missed_frame_ratio"])
+        investigated = [
+            summary for summary in evaluated if summary["status"] == "investigate"
+        ]
+        pool = investigated or evaluated
+        primary = max(pool, key=lambda item: item["missed_frame_ratio"] or 0.0)
     elif required_summaries:
         primary = required_summaries[0]
     else:
@@ -275,9 +301,15 @@ def build_report(trace, commit, required_scenarios):
     frame_p99 = primary.get("frame_time_ms_p99")
     missed_frames = primary.get("missed_frames")
     missed_ratio = primary.get("missed_frame_ratio")
+    max_interval_ms = primary.get("max_interval_ms")
+    min_interval_ms = primary.get("min_interval_ms")
+    interval_budget_ms = primary.get("interval_budget_ms")
+    sample_density = primary.get("sample_density")
     if status == "unverified":
         frame_p50 = frame_p95 = frame_p99 = None
         missed_frames = missed_ratio = None
+        max_interval_ms = min_interval_ms = None
+        interval_budget_ms = sample_density = None
 
     runtime_cases = {}
     for case in RUNTIME_CASES:
@@ -303,6 +335,10 @@ def build_report(trace, commit, required_scenarios):
         "total_frames": primary.get("total_frames"),
         "expected_frames": primary.get("expected_frames"),
         "missed_frame_ratio": missed_ratio,
+        "max_interval_ms": max_interval_ms,
+        "min_interval_ms": min_interval_ms,
+        "interval_budget_ms": interval_budget_ms,
+        "sample_density": sample_density,
         "cpu_percent": primary.get("cpu_percent"),
         "rss_bytes": primary.get("rss_bytes"),
         "status": status,
@@ -360,10 +396,6 @@ def validate_report(report, commit):
     ratio = report["missed_frame_ratio"]
     if not is_number(ratio) or not 0.0 <= ratio <= 1.0:
         return fail("report missed_frame_ratio out of range")
-    if status == "investigate" and ratio <= MISSED_FRAME_RATIO_LIMIT:
-        return fail("investigate status requires missing frame ratio above 5 percent")
-    if status == "verified" and ratio > MISSED_FRAME_RATIO_LIMIT:
-        return fail("verified status contradicts missed frame ratio above 5 percent")
     if not is_number(report["total_frames"]):
         return fail("report total_frames must be a number")
     top_expected = refresh_hz * report["scenario_seconds"]
@@ -373,6 +405,47 @@ def validate_report(report, commit):
     top_ratio = top_missed / top_expected if top_expected > 0 else 0.0
     if abs(ratio - top_ratio) > 1e-9:
         return fail("report missed_frame_ratio inconsistent with expected frame count")
+    if (
+        not is_number(report["expected_frames"])
+        or abs(report["expected_frames"] - top_expected) > 0.5
+    ):
+        return fail(
+            "report expected_frames inconsistent with refresh_hz and scenario_seconds"
+        )
+    top_max_interval = report["max_interval_ms"]
+    top_min_interval = report["min_interval_ms"]
+    top_interval_budget = report["interval_budget_ms"]
+    top_density = report["sample_density"]
+    if not all(
+        is_number(value)
+        for value in (top_max_interval, top_min_interval, top_interval_budget, top_density)
+    ):
+        return fail("report lacks interval or density evidence")
+    if top_min_interval < 0 or top_max_interval < top_min_interval:
+        return fail("report interval evidence is inconsistent")
+    expected_interval_budget = round(INTERVAL_BUDGET_MULTIPLE * expected_budget, 3)
+    if abs(top_interval_budget - expected_interval_budget) > 0.05:
+        return fail("report interval budget bound inconsistent with refresh_hz")
+    recomputed_density = (
+        report["total_frames"] / top_expected if top_expected > 0 else 0.0
+    )
+    if abs(top_density - recomputed_density) > 1e-6:
+        return fail(
+            "report sample_density inconsistent with refresh_hz and scenario_seconds"
+        )
+    if status == "investigate":
+        if top_ratio <= MISSED_FRAME_RATIO_LIMIT and top_max_interval <= top_interval_budget:
+            return fail(
+                "investigate status requires a missed frame ratio above 5 percent "
+                "or an interval above the budget bound"
+            )
+    if status == "verified":
+        if top_ratio > MISSED_FRAME_RATIO_LIMIT:
+            return fail("verified status contradicts missed frame ratio above 5 percent")
+        if top_max_interval > top_interval_budget:
+            return fail(
+                "verified status contradicts an interval above the budget bound"
+            )
     scenarios = report.get("scenarios")
     if not isinstance(scenarios, dict):
         return fail("report scenarios must be an object")
@@ -409,14 +482,6 @@ def validate_report(report, commit):
         scenario_ratio = summary.get("missed_frame_ratio")
         if not is_number(scenario_ratio) or not 0.0 <= scenario_ratio <= 1.0:
             return fail(f"required scenario {name} missed_frame_ratio out of range")
-        if scenario_status == "investigate" and scenario_ratio <= MISSED_FRAME_RATIO_LIMIT:
-            return fail(
-                f"required scenario {name} investigate contradicts missed frame ratio"
-            )
-        if scenario_status == "verified" and scenario_ratio > MISSED_FRAME_RATIO_LIMIT:
-            return fail(
-                f"required scenario {name} verified contradicts missed frame ratio"
-            )
         scenario_seconds = summary.get("scenario_seconds")
         if (
             not is_number(scenario_seconds)
@@ -452,6 +517,74 @@ def validate_report(report, commit):
                 f"required scenario {name} missed_frame_ratio inconsistent with "
                 f"expected frame count"
             )
+        scenario_max_interval = summary.get("max_interval_ms")
+        scenario_min_interval = summary.get("min_interval_ms")
+        scenario_interval_budget = summary.get("interval_budget_ms")
+        scenario_density = summary.get("sample_density")
+        if not all(
+            is_number(value)
+            for value in (
+                scenario_max_interval,
+                scenario_min_interval,
+                scenario_interval_budget,
+                scenario_density,
+            )
+        ):
+            return fail(
+                f"required scenario {name} lacks interval or density evidence"
+            )
+        if scenario_min_interval < 0 or scenario_max_interval < scenario_min_interval:
+            return fail(
+                f"required scenario {name} interval evidence is inconsistent"
+            )
+        scenario_budget = round(1000.0 / scenario_rate, 1)
+        scenario_bound = round(INTERVAL_BUDGET_MULTIPLE * scenario_budget, 3)
+        if abs(scenario_interval_budget - scenario_bound) > 0.05:
+            return fail(
+                f"required scenario {name} interval budget bound inconsistent "
+                f"with refresh_hz"
+            )
+        mean_interval = scenario_seconds * 1000.0 / interval_count
+        if scenario_max_interval < mean_interval - 1e-6:
+            return fail(
+                f"required scenario {name} maximum interval below the mean interval"
+            )
+        if scenario_min_interval > mean_interval + 1e-6:
+            return fail(
+                f"required scenario {name} minimum interval above the mean interval"
+            )
+        scenario_density_recomputed = (
+            unique_count / recomputed_expected if recomputed_expected > 0 else 0.0
+        )
+        if abs(scenario_density - scenario_density_recomputed) > 1e-6:
+            return fail(
+                f"required scenario {name} sample_density inconsistent with "
+                f"refresh_hz and scenario_seconds"
+            )
+        if scenario_max_interval > scenario_interval_budget:
+            derived_status = "investigate"
+        elif not SAMPLE_DENSITY_MIN <= scenario_density <= SAMPLE_DENSITY_MAX:
+            derived_status = "unverified"
+        elif scenario_ratio > MISSED_FRAME_RATIO_LIMIT:
+            derived_status = "investigate"
+        else:
+            derived_status = "verified"
+        if scenario_status != derived_status:
+            return fail(
+                f"required scenario {name} status {scenario_status} contradicts "
+                f"its interval, density and missed-frame evidence "
+                f"({derived_status})"
+            )
+    if status == "verified":
+        for name in required:
+            if scenarios[name]["status"] != "verified":
+                return fail(
+                    f"verified report has a non-verified required scenario: {name}"
+                )
+    if status == "investigate" and not any(
+        scenarios[name]["status"] == "investigate" for name in required
+    ):
+        return fail("investigate report has no investigating required scenario")
     print(f"rendering report accepted for commit {commit} with status {status}")
     return EXIT_INVESTIGATE if status == "investigate" else EXIT_VERIFIED
 

@@ -219,6 +219,54 @@ def dense_stall_trace():
     return build_trace(deltas, list(deltas))
 
 
+def burst_stall_trace(refresh_hz, burst_count, burst_gap_us, final_ts_us):
+    events = []
+    for scenario in REQUIRED_SCENARIOS:
+        stamps = [index * burst_gap_us for index in range(burst_count)]
+        stamps.append(final_ts_us)
+        for token, stamp in enumerate(stamps, start=1):
+            events.append(
+                {
+                    "ph": "i",
+                    "cat": "amelia,rendering",
+                    "name": "AmeliaPresentedFrame",
+                    "ts": float(stamp),
+                    "args": {"scenario": scenario, "frame_token": token, "scale": 1.0},
+                }
+            )
+    span = final_ts_us
+    scenarios = {
+        scenario: scenario_summary(refresh_hz, 1.0, 12.5, 268435456, span)
+        for scenario in REQUIRED_SCENARIOS
+    }
+    return {
+        "schema_version": 1,
+        "extraction_commit": EXTRACTION_COMMIT,
+        "backend": "ash-software-viz",
+        "driver": "amdgpu 6.12",
+        "scale": 1.0,
+        "refresh_hz": refresh_hz,
+        "scenarios": scenarios,
+        "runtime_cases": {},
+        "traceEvents": events,
+    }
+
+
+def single_interval_trace(replaced_delta):
+    deltas = deltas_for(60, REFRESH_HZ)
+    deltas[100] = replaced_delta
+    return build_trace(deltas, list(deltas))
+
+
+def over_dense_trace():
+    deltas = deltas_for(60, REFRESH_HZ)
+    trace = build_trace(deltas, list(deltas))
+    trace["refresh_hz"] = 10
+    for name in REQUIRED_SCENARIOS:
+        trace["scenarios"][name]["refresh_hz"] = 10
+    return trace
+
+
 def label_manifest():
     return {
         "extraction_commit": EXTRACTION_COMMIT,
@@ -516,6 +564,86 @@ class RenderingReportTest(unittest.TestCase):
             report["scenarios"][name]["status"] = "verified"
             report["scenarios"][name]["missed_frames"] = 0
             report["scenarios"][name]["missed_frame_ratio"] = 0.0
+        check = self.validate(report)
+        self.assertNotEqual(check.returncode, 0, check.stdout + check.stderr)
+
+    def test_burst_single_stall_cannot_reach_verified_at_10hz(self):
+        result, output = self.collect(burst_stall_trace(10, 572, 1, 60_000_000))
+        report = self.load_report(output)
+        self.assertNotEqual(report["status"], "verified")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        summary = report["scenarios"]["drag"]
+        self.assertGreater(summary["max_interval_ms"], summary["interval_budget_ms"])
+
+    def test_burst_single_stall_cannot_reach_verified_at_60hz(self):
+        result, output = self.collect(burst_stall_trace(60, 3421, 250, 60_000_000))
+        report = self.load_report(output)
+        self.assertNotEqual(report["status"], "verified")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        summary = report["scenarios"]["drag"]
+        self.assertGreater(summary["max_interval_ms"], summary["interval_budget_ms"])
+
+    def test_validate_rejects_hand_edited_burst_stall_report(self):
+        result, output = self.collect(burst_stall_trace(10, 572, 1, 60_000_000))
+        report = self.load_report(output)
+        report["status"] = "verified"
+        for name in REQUIRED_SCENARIOS:
+            report["scenarios"][name]["status"] = "verified"
+        check = self.validate(report)
+        self.assertNotEqual(check.returncode, 0, check.stdout + check.stderr)
+
+    def test_validate_rejects_hand_edited_burst_stall_report_at_60hz(self):
+        result, output = self.collect(burst_stall_trace(60, 3421, 250, 60_000_000))
+        report = self.load_report(output)
+        report["status"] = "verified"
+        for name in REQUIRED_SCENARIOS:
+            report["scenarios"][name]["status"] = "verified"
+        check = self.validate(report)
+        self.assertNotEqual(check.returncode, 0, check.stdout + check.stderr)
+
+    def test_over_dense_samples_cannot_reach_verified(self):
+        result, output = self.collect(over_dense_trace())
+        report = self.load_report(output)
+        self.assertNotEqual(report["status"], "verified")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_interval_within_bound_stays_verified(self):
+        result, output = self.collect(single_interval_trace(50_000))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = self.load_report(output)
+        self.assertEqual(report["status"], "verified")
+
+    def test_interval_above_bound_requires_investigation(self):
+        result, output = self.collect(single_interval_trace(70_000))
+        report = self.load_report(output)
+        self.assertNotEqual(report["status"], "verified")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_validate_rejects_verified_report_with_oversized_interval(self):
+        result, output = self.collect(complete_trace())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = self.load_report(output)
+        report["max_interval_ms"] = 60000.0
+        for name in REQUIRED_SCENARIOS:
+            report["scenarios"][name]["max_interval_ms"] = 60000.0
+        check = self.validate(report)
+        self.assertNotEqual(check.returncode, 0, check.stdout + check.stderr)
+
+    def test_validate_rejects_verified_report_with_implausible_density(self):
+        result, output = self.collect(complete_trace())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = self.load_report(output)
+        report["sample_density"] = 6.0
+        for name in REQUIRED_SCENARIOS:
+            report["scenarios"][name]["sample_density"] = 6.0
+        check = self.validate(report)
+        self.assertNotEqual(check.returncode, 0, check.stdout + check.stderr)
+
+    def test_validate_rejects_wrong_expected_frames(self):
+        result, output = self.collect(complete_trace())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = self.load_report(output)
+        report["expected_frames"] = 1.0
         check = self.validate(report)
         self.assertNotEqual(check.returncode, 0, check.stdout + check.stderr)
 
