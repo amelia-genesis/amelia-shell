@@ -154,6 +154,24 @@
       "evidence": [
         "README.md"
       ]
+    },
+    {
+      "id": "desktop.rendering",
+      "state": "unverified",
+      "provider": "reduced Ash software compositor (AmeliaContextFactory)",
+      "evidence": [
+        "docs/amelia/rendering-decision.md",
+        "scripts/collect-rendering-report.py",
+        "ash/amelia_shell/amelia_context_factory.cc"
+      ]
+    },
+    {
+      "id": "desktop.compositor-trace",
+      "state": "unavailable",
+      "provider": null,
+      "evidence": [
+        "docs/amelia/rendering-decision.md"
+      ]
     }
   ]
 }

@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "extraction_commit": "f0c3f90983c157b8e6da0cbd3396c3edba14c5e6",
+  "chromium_version": "160.0.8177.0",
+  "provenance_status": "unresolved",
+  "imports_allowed": false,
+  "blocked_reason": "Extraction identity is unresolved: the extraction commit cannot be matched to an immutable upstream commit, a same-version tag does not prove extraction, and no matching upstream commit can be justified. Imports remain blocked until provenance is resolved.",
+  "required_record_fields": [
+    "repository",
+    "commit",
+    "paths",
+    "sha256",
+    "license",
+    "dependency_expansion",
+    "verification"
+  ],
+  "imports": []
+}

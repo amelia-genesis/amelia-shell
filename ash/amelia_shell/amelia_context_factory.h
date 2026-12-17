@@ -114,6 +114,9 @@ class AmeliaContextFactory final : public ui::ContextFactory,
   }
   void FlushGpuWork();
 
+  uint64_t presented_frame_count() const;
+  uint64_t missed_presentation_deadline_count() const;
+
   // ui::ContextFactory:
   void CreateLayerTreeFrameSink(
       base::WeakPtr<ui::Compositor> compositor) override;
@@ -133,6 +136,7 @@ class AmeliaContextFactory final : public ui::ContextFactory,
   class SoftwareContextSupport;
   class SoftwareRasterInterface;
   class SyncTaskSequence;
+  class PresentationRecorder;
 
   void InitSharedMainThreadRasterContext();
   sk_sp<SkImage> ResolveResourceImage(const viz::TransferableResource& resource,
@@ -251,6 +255,7 @@ class AmeliaContextFactory final : public ui::ContextFactory,
   std::unique_ptr<SoftwareContextSupport> software_context_support_;
   std::unique_ptr<SoftwareRasterInterface> software_raster_interface_;
   scoped_refptr<RasterContextProviderImpl> raster_context_provider_;
+  std::unique_ptr<PresentationRecorder> presentation_recorder_;
 
   viz::HostFrameSinkManager host_frame_sink_manager_;
   mojo::Receiver<viz::mojom::FrameSinkManager> manager_receiver_{this};

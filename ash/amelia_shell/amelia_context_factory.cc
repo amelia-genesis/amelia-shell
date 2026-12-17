@@ -20,6 +20,7 @@
 #include "base/memory/discardable_memory_allocator.h"
 #include "base/trace_event/memory_allocator_dump.h"
 #include "base/trace_event/process_memory_dump.h"
+#include "base/trace_event/trace_event.h"
 
 #include "base/auto_reset.h"
 #include "base/command_line.h"
@@ -774,6 +775,43 @@ class AmeliaContextFactory::ChildFrameSink final
   viz::FrameTimingDetailsMap pending_timing_details_;
 };
 
+class AmeliaContextFactory::PresentationRecorder {
+ public:
+  PresentationRecorder() = default;
+  PresentationRecorder(const PresentationRecorder&) = delete;
+  PresentationRecorder& operator=(const PresentationRecorder&) = delete;
+
+  void RecordPresentedFrame(uint32_t frame_token) {
+    base::TimeTicks now = base::TimeTicks::Now();
+    if (has_last_frame_) {
+      base::TimeDelta delta = now - last_frame_;
+      if (delta > budget_) {
+        ++missed_deadlines_;
+      }
+      TRACE_EVENT_INSTANT2("amelia,rendering", "AmeliaPresentedFrame",
+                           TRACE_EVENT_SCOPE_THREAD, "frame_time_ms",
+                           delta.InMillisecondsF(), "frame_token", frame_token);
+    }
+    last_frame_ = now;
+    has_last_frame_ = true;
+    ++presented_frames_;
+    TRACE_COUNTER1("amelia,rendering", "AmeliaPresentedFrames",
+                   presented_frames_);
+    TRACE_COUNTER1("amelia,rendering", "AmeliaMissedDeadlines",
+                   missed_deadlines_);
+  }
+
+  uint64_t presented_frames() const { return presented_frames_; }
+  uint64_t missed_deadlines() const { return missed_deadlines_; }
+
+ private:
+  const base::TimeDelta budget_ = base::Microseconds(16700);
+  base::TimeTicks last_frame_;
+  bool has_last_frame_ = false;
+  uint64_t presented_frames_ = 0;
+  uint64_t missed_deadlines_ = 0;
+};
+
 #if defined(AMELIA_OZONE_X11)
 class AmeliaX11CanvasSurface final : public ui::SurfaceOzoneCanvas {
  public:
@@ -1002,6 +1040,7 @@ class AmeliaContextFactory::RootFrameSink final
     viz::FrameTimingDetails details;
     details.presentation_feedback = gfx::PresentationFeedback(
         base::TimeTicks::Now(), viz::BeginFrameArgs::DefaultInterval(), 0);
+    owner_->presentation_recorder_->RecordPresentedFrame(frame_token);
     client_->DidPresentCompositorFrame(frame_token, details);
     client_->DidReceiveCompositorFrameAck();
   }
@@ -1019,7 +1058,18 @@ class AmeliaContextFactory::RootFrameSink final
   base::WeakPtrFactory<RootFrameSink> weak_factory_{this};
 };
 
-AmeliaContextFactory::AmeliaContextFactory() = default;
+AmeliaContextFactory::AmeliaContextFactory()
+    : presentation_recorder_(std::make_unique<PresentationRecorder>()) {}
+
+uint64_t AmeliaContextFactory::presented_frame_count() const {
+  return presentation_recorder_ ? presentation_recorder_->presented_frames()
+                                : 0;
+}
+
+uint64_t AmeliaContextFactory::missed_presentation_deadline_count() const {
+  return presentation_recorder_ ? presentation_recorder_->missed_deadlines()
+                                : 0;
+}
 
 AmeliaContextFactory::~AmeliaContextFactory() {
   for (auto& entry : pending_copy_requests_) {
