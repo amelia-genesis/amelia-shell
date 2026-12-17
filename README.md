@@ -121,3 +121,28 @@ Amelia Shell inherits the `neo-lacros/aur-chromium-ash-de` Linux adaptation patc
 - Amelia Shell original additions/packaging: **BSD 3-Clause** ([LICENSE](LICENSE)).
 - Upstream Chromium / ChromiumOS code & `neo-lacros` Linux patches: **BSD 3-Clause** ([LICENSE.chromium](LICENSE.chromium), [NOTICE](NOTICE)).
 - Individual libraries under `third_party/` keep their respective upstream licenses and `README.chromium` files.
+
+## Desktop capability status
+
+The desktop overhaul is under validation. The Ash portal currently advertises no
+backend interfaces: Settings, Screenshot, ScreenCast, GlobalShortcuts, Inhibit,
+and Wallpaper are unavailable. The former Settings implementation does not match
+the portal ReadAll contract and remains disabled. GTK FileChooser and AppChooser
+routing is retained, but their runtime behavior has not been verified here.
+
+[Capability records](docs/amelia/capabilities.json) distinguish unavailable and
+unverified features. Native Wayland and Xwayland applications, Vietnamese input,
+clipboard transfer, application launch and D-Bus activation, notifications,
+audio, Wi-Fi, screenshot, screen lock, suspend/resume, and logout still require
+acceptance evidence before a usable-desktop claim. This change establishes the
+capability contract, not that acceptance run.
+
+[Upstream baseline](docs/amelia/upstream-baseline.json) records Chromium
+160.0.8177.0 and the extraction commit. The original upstream revision is
+unresolved; a matching version tag alone does not establish extraction provenance.
+Imports are blocked until provenance is resolved; local checks remain available.
+Run `python3 scripts/verify-desktop-contract.py` and
+`python3 -m unittest discover -s tests/desktop -p test_contract.py -v` to check the
+contract. The integration test requires g++, pkg-config, libdbus development
+files, dbus-run-session, and gdbus. Non-system development prefixes can be supplied
+through PKG_CONFIG_PATH.
