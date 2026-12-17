@@ -83,6 +83,9 @@ test("amelia_shell_unittests") {
     "amelia_pam_backend.cc",
     "amelia_pam_backend.h",
     "amelia_pam_backend_unittest.cc",
+    "amelia_session_lock.cc",
+    "amelia_session_lock.h",
+    "amelia_session_lock_unittest.cc",
   ]
 
   deps = [
@@ -128,6 +131,8 @@ executable("amelia_shell") {
     "amelia_settings_parsers.h",
     "amelia_settings_window.cc",
     "amelia_settings_window.h",
+    "amelia_session_lock.cc",
+    "amelia_session_lock.h",
     "amelia_shelf_controller.cc",
     "amelia_shelf_controller.h",
     "amelia_shell_delegate.cc",

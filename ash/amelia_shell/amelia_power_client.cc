@@ -13,6 +13,7 @@
 #include <string_view>
 #include <utility>
 
+#include "ash/amelia_shell/amelia_session_lock.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
@@ -352,7 +353,13 @@ void AmeliaPowerManagerClient::RequestSuspend(
     int32_t duration_secs,
     power_manager::RequestSuspendFlavor flavor) {
   FakePowerManagerClient::RequestSuspend(wakeup_count, duration_secs, flavor);
-  CallLogindManagerMethod("Suspend", /*interactive=*/false);
+  ash::amelia::AmeliaSessionLock* session_lock =
+      ash::amelia::AmeliaSessionLock::GetActiveInstance();
+  if (session_lock && session_lock->host_session()) {
+    session_lock->OnPrepareForSleep(true);
+    return;
+  }
+  CallLogindManagerMethod("Suspend", false);
 }
 
 void AmeliaPowerManagerClient::RequestRestart(
