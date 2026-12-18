@@ -14,7 +14,8 @@
       "state": "unverified",
       "provider": "xdg-desktop-portal-gtk",
       "evidence": [
-        "third_party/xdg-desktop-portal-ash/ash-portals.conf"
+        "third_party/xdg-desktop-portal-ash/ash-portals.conf",
+        "docs/amelia/daily-use-acceptance.md"
       ]
     },
     {
@@ -22,7 +23,8 @@
       "state": "unverified",
       "provider": "xdg-desktop-portal-gtk",
       "evidence": [
-        "third_party/xdg-desktop-portal-ash/ash-portals.conf"
+        "third_party/xdg-desktop-portal-ash/ash-portals.conf",
+        "docs/amelia/daily-use-acceptance.md"
       ]
     },
     {
@@ -41,7 +43,8 @@
         "third_party/xdg-desktop-portal-ash/ash.portal",
         "third_party/xdg-desktop-portal-ash/ash-portals.conf",
         "tests/portals/test_routing.py",
-        "docs/amelia/screenshare-acceptance.md"
+        "docs/amelia/screenshare-acceptance.md",
+        "docs/amelia/daily-use-acceptance.md"
       ]
     },
     {
@@ -74,7 +77,8 @@
       "provider": "Ash lock screen",
       "evidence": [
         "ash",
-        "docs/amelia/lock-power-acceptance.md"
+        "docs/amelia/lock-power-acceptance.md",
+        "docs/amelia/daily-use-acceptance.md"
       ]
     },
     {
@@ -83,7 +87,8 @@
       "provider": "systemd-logind",
       "evidence": [
         "README.md",
-        "docs/amelia/lock-power-acceptance.md"
+        "docs/amelia/lock-power-acceptance.md",
+        "docs/amelia/daily-use-acceptance.md"
       ]
     },
     {
@@ -91,7 +96,8 @@
       "state": "unverified",
       "provider": "PipeWire with PulseAudio compatibility",
       "evidence": [
-        "README.md"
+        "README.md",
+        "docs/amelia/daily-use-acceptance.md"
       ]
     },
     {
@@ -99,7 +105,8 @@
       "state": "unverified",
       "provider": "NetworkManager",
       "evidence": [
-        "README.md"
+        "README.md",
+        "docs/amelia/daily-use-acceptance.md"
       ]
     },
     {
@@ -107,7 +114,8 @@
       "state": "unverified",
       "provider": "Fcitx5",
       "evidence": [
-        "README.md"
+        "README.md",
+        "docs/amelia/daily-use-acceptance.md"
       ]
     },
     {
@@ -115,7 +123,8 @@
       "state": "unverified",
       "provider": "Exo",
       "evidence": [
-        "README.md"
+        "README.md",
+        "docs/amelia/daily-use-acceptance.md"
       ]
     },
     {
@@ -123,7 +132,8 @@
       "state": "unverified",
       "provider": "Xwayland",
       "evidence": [
-        "README.md"
+        "README.md",
+        "docs/amelia/daily-use-acceptance.md"
       ]
     },
     {
@@ -131,7 +141,8 @@
       "state": "unverified",
       "provider": "Exo",
       "evidence": [
-        "README.md"
+        "README.md",
+        "docs/amelia/daily-use-acceptance.md"
       ]
     },
     {
@@ -139,7 +150,8 @@
       "state": "unverified",
       "provider": "Ash launcher and D-Bus activation",
       "evidence": [
-        "README.md"
+        "README.md",
+        "docs/amelia/daily-use-acceptance.md"
       ]
     },
     {
@@ -147,7 +159,8 @@
       "state": "unverified",
       "provider": "freedesktop notifications adapter",
       "evidence": [
-        "README.md"
+        "README.md",
+        "docs/amelia/daily-use-acceptance.md"
       ]
     },
     {
@@ -155,7 +168,8 @@
       "state": "unverified",
       "provider": "session lifecycle",
       "evidence": [
-        "README.md"
+        "README.md",
+        "docs/amelia/daily-use-acceptance.md"
       ]
     },
     {
@@ -165,7 +179,8 @@
       "evidence": [
         "docs/amelia/rendering-decision.md",
         "scripts/collect-rendering-report.py",
-        "ash/amelia_shell/amelia_context_factory.cc"
+        "ash/amelia_shell/amelia_context_factory.cc",
+        "docs/amelia/daily-use-acceptance.md"
       ]
     },
     {
@@ -173,7 +188,8 @@
       "state": "unavailable",
       "provider": null,
       "evidence": [
-        "docs/amelia/rendering-decision.md"
+        "docs/amelia/rendering-decision.md",
+        "docs/amelia/daily-use-acceptance.md"
       ]
     }
   ]

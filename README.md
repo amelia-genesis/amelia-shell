@@ -13,7 +13,7 @@ Standalone desktop shell & Wayland compositor for **common Linux distributions o
 
 ## Installing & Adding to the Debian Login Screen
 
-The recommended way to run Amelia Shell on Debian Testing (`amd64`) is via the `.deb` package (either downloaded from the [Nightly GitHub Release](https://github.com/amelia-genesis/amelia-shell/releases/tag/nightly) or built locally below):
+The recommended way to run Amelia Shell on Debian Testing (`amd64`) is via the `.deb` package (either downloaded from the [Nightly GitHub Release](https://github.com/amelia-genesis/amelia-shell/releases/tag/nightly) or built locally below). The nightly release contains automated CI build artifacts, not certified reference-machine daily-use builds:
 
 ```bash
 sudo apt install ./amelia-shell_*_amd64.deb
@@ -141,10 +141,24 @@ audio, Wi-Fi, screenshot, screen lock, suspend/resume, and logout still require
 acceptance evidence before a usable-desktop claim. This change establishes the
 capability contract, not that acceptance run.
 
+Automated CI builds are development artifacts, not certified reference-machine
+builds. The nightly release and uploaded package are labeled as build artifacts;
+a certified build requires an exact-commit daily-use acceptance report validated
+by `scripts/validate-hardware-report.py --kind daily-use`, binding the commit,
+package SHA256, environment snapshot, 10 session starts/exits, an uninterrupted
+two-hour work session, and per-scenario logs for every R5 workflow plus screen
+capture and rendering. No such acceptance report has been recorded; all desktop
+runtime capabilities remain unverified. Absent Vietnamese input, suspend/resume,
+or working screen-capture evidence prevents the corresponding support claim.
+See [daily-use acceptance](docs/amelia/daily-use-acceptance.md).
+
 [Upstream baseline](docs/amelia/upstream-baseline.json) records Chromium
 160.0.8177.0 and the extraction commit. The original upstream revision is
 unresolved; a matching version tag alone does not establish extraction provenance.
 Imports are blocked until provenance is resolved; local checks remain available.
+The maintenance checklist for immutable upstream comparison, vulnerability
+intake, dependency/license review, minimal imports, and omitted-dependency
+rationale is in [upstream maintenance](docs/amelia/upstream-maintenance.md).
 Run `python3 scripts/verify-desktop-contract.py` and
 `python3 -m unittest discover -s tests/desktop -p test_contract.py -v` to check the
 contract. The integration test requires g++, pkg-config, libdbus development
