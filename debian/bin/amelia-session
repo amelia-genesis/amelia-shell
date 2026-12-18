@@ -52,7 +52,13 @@ if [[ "${1:-}" == "--restore-gnome" ]]; then
     [[ -f "$file" ]] || return 0
     local tmp
     tmp="$(mktemp "${file}.amelia.XXXXXX")"
-    grep -Ev '^[[:space:]]*@import.*amelia-md3\.css' "$file" > "$tmp" || true
+    local status=0
+    grep -Ev '^[[:space:]]*@import.*amelia-md3\.css' "$file" > "$tmp" || status=$?
+    if (( status > 1 )); then
+      rm -f "$tmp"
+      echo "amelia-session: cannot filter ${file} (grep exit ${status}); leaving it unchanged" >&2
+      return 0
+    fi
     if grep -q '[^[:space:]]' "$tmp"; then
       chmod --reference="$file" "$tmp" 2>/dev/null || true
       mv -f "$tmp" "$file"
@@ -66,7 +72,13 @@ if [[ "${1:-}" == "--restore-gnome" ]]; then
     [[ -f "$file" ]] || return 0
     local tmp
     tmp="$(mktemp "${file}.amelia.XXXXXX")"
-    grep -Ev '^[[:space:]]*(gtk-theme-name[[:space:]]*=[[:space:]]*Amelia-MD3|gtk-icon-theme-name[[:space:]]*=[[:space:]]*Amelia-Icons(-Dark)?|gtk-font-name[[:space:]]*=[[:space:]]*Roboto 10)[[:space:]]*$' "$file" > "$tmp" || true
+    local status=0
+    grep -Ev '^[[:space:]]*(gtk-theme-name[[:space:]]*=[[:space:]]*Amelia-MD3|gtk-icon-theme-name[[:space:]]*=[[:space:]]*Amelia-Icons(-Dark)?|gtk-font-name[[:space:]]*=[[:space:]]*Roboto 10)[[:space:]]*$' "$file" > "$tmp" || status=$?
+    if (( status > 1 )); then
+      rm -f "$tmp"
+      echo "amelia-session: cannot filter ${file} (grep exit ${status}); leaving it unchanged" >&2
+      return 0
+    fi
     if grep -q '[^[:space:]]' "$tmp"; then
       chmod --reference="$file" "$tmp" 2>/dev/null || true
       mv -f "$tmp" "$file"
@@ -80,7 +92,13 @@ if [[ "${1:-}" == "--restore-gnome" ]]; then
     [[ -f "$file" ]] || return 0
     local tmp
     tmp="$(mktemp "${file}.amelia.XXXXXX")"
-    grep -Ev '^[[:space:]]*include[[:space:]]*=.*amelia-colors\.ini[[:space:]]*$' "$file" > "$tmp" || true
+    local status=0
+    grep -Ev '^[[:space:]]*include[[:space:]]*=.*amelia-colors\.ini[[:space:]]*$' "$file" > "$tmp" || status=$?
+    if (( status > 1 )); then
+      rm -f "$tmp"
+      echo "amelia-session: cannot filter ${file} (grep exit ${status}); leaving it unchanged" >&2
+      return 0
+    fi
     if grep -q '[^[:space:]]' "$tmp"; then
       chmod --reference="$file" "$tmp" 2>/dev/null || true
       mv -f "$tmp" "$file"

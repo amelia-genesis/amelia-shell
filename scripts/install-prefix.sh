@@ -25,6 +25,7 @@ ROOT="${DESTDIR}${PREFIX}"
 LIB_ROOT="${DESTDIR}${LIBDIR}"
 LIBEXEC_ROOT="${DESTDIR}${LIBEXECDIR}"
 PAM_STAGED=0
+INSTALLED_PATHS=()
 
 require_staged_path() {
   local label="$1"
@@ -38,6 +39,27 @@ require_staged_path() {
     echo "install-prefix: ${label} resolves to ${resolved}, outside DESTDIR ${STAGE_ROOT}" >&2
     return 1
   fi
+}
+
+record_installed_path() {
+  INSTALLED_PATHS+=("$1")
+}
+
+install_tracked() {
+  install "$@"
+  local target="${@: -1}"
+  record_installed_path "${target}"
+}
+
+copy_tree() {
+  local src="$1"
+  local dest_dir="$2"
+  install -d "${dest_dir}"
+  cp -a "${src}/." "${dest_dir}/"
+  local rel
+  while IFS= read -r -d '' rel; do
+    record_installed_path "${dest_dir}/${rel}"
+  done < <(cd "${src}" && find . -mindepth 1 \( -type f -o -type l \) -printf '%P\0')
 }
 
 install_pam_policy() {
@@ -62,7 +84,7 @@ install_pam_policy() {
     return 0
   fi
   install -d "${DESTDIR}/etc/pam.d"
-  install -m 0644 debian/pam/amelia-shell "${target}"
+  install_tracked -m 0644 debian/pam/amelia-shell "${target}"
   PAM_STAGED=1
 }
 
@@ -83,14 +105,24 @@ write_install_manifest() {
     return 1
   fi
   local -a entries=()
+  local path
   local rel
-  while IFS= read -r rel; do
-    entries+=("${prefix_rel:+${prefix_rel}/}${rel}")
-  done < <(find "${ROOT}" -mindepth 1 \( -type f -o -type l \) -printf '%P\n')
-  entries+=("${prefix_rel:+${prefix_rel}/}share/amelia-shell/install-manifest.txt")
-  if [[ "${PAM_STAGED}" == "1" ]]; then
-    entries+=("etc/pam.d/amelia-shell")
-  fi
+  for path in "${INSTALLED_PATHS[@]}" "${manifest}"; do
+    if [[ "${path}" == "${ROOT}/"* ]]; then
+      rel="${path#"${ROOT}/"}"
+      entries+=("${prefix_rel:+${prefix_rel}/}${rel}")
+    elif [[ -n "${STAGE_ROOT}" ]]; then
+      rel="$(realpath -ms --relative-to="${STAGE_ROOT}" -- "${path}")"
+      if [[ "${rel}" == ".." || "${rel}" == "../"* || "${rel}" == /* ]]; then
+        echo "install-prefix: cannot record installed path outside staged roots: ${path}" >&2
+        return 1
+      fi
+      entries+=("${rel}")
+    else
+      echo "install-prefix: cannot record installed path outside staged roots: ${path}" >&2
+      return 1
+    fi
+  done
   local -a sorted_entries=()
   mapfile -t sorted_entries < <(printf '%s\n' "${entries[@]}" | LC_ALL=C sort -u)
   install -d "${manifest_dir}"
@@ -166,63 +198,76 @@ else
   BIN_REL="${LIBDIR}/amelia-shell"
 fi
 
-install -m 0755 "${OUT_DIR}/amelia-shell" "${LIB_ROOT}/amelia-shell/amelia-shell"
+install_tracked -m 0755 "${OUT_DIR}/amelia-shell" "${LIB_ROOT}/amelia-shell/amelia-shell"
 ln -sfn "${BIN_REL}/amelia-shell" "${ROOT}/bin/amelia-shell"
+record_installed_path "${ROOT}/bin/amelia-shell"
 
-install -m 0755 "${OUT_DIR}/amelia-store-ui" "${LIB_ROOT}/amelia-shell/amelia-store-ui"
+install_tracked -m 0755 "${OUT_DIR}/amelia-store-ui" "${LIB_ROOT}/amelia-shell/amelia-store-ui"
 ln -sfn "${BIN_REL}/amelia-store-ui" "${ROOT}/bin/amelia-store-ui"
+record_installed_path "${ROOT}/bin/amelia-store-ui"
 
-install -m 0755 debian/bin/amelia-session "${ROOT}/bin/amelia-session"
-install -m 0755 debian/bin/amelia-shell-ctl "${ROOT}/bin/amelia-shell-ctl"
-install -m 0755 debian/bin/amelia-wallpaper "${ROOT}/bin/amelia-wallpaper"
+install_tracked -m 0755 debian/bin/amelia-session "${ROOT}/bin/amelia-session"
+install_tracked -m 0755 debian/bin/amelia-shell-ctl "${ROOT}/bin/amelia-shell-ctl"
+install_tracked -m 0755 debian/bin/amelia-wallpaper "${ROOT}/bin/amelia-wallpaper"
 
-install -m 0755 "${OUT_DIR}/helpers/sommelier" "${ROOT}/bin/sommelier"
-install -m 0755 "${OUT_DIR}/helpers/xdg-desktop-portal-ash" \
+install_tracked -m 0755 "${OUT_DIR}/helpers/sommelier" "${ROOT}/bin/sommelier"
+install_tracked -m 0755 "${OUT_DIR}/helpers/xdg-desktop-portal-ash" \
   "${LIBEXEC_ROOT}/xdg-desktop-portal-ash"
 
-install -m 0644 debian/amelia-shell.desktop \
+install_tracked -m 0644 debian/amelia-shell.desktop \
   "${ROOT}/share/wayland-sessions/amelia-shell.desktop"
-install -m 0644 debian/amelia-settings.desktop \
+install_tracked -m 0644 debian/amelia-settings.desktop \
   "${ROOT}/share/applications/amelia-settings.desktop"
-install -m 0644 debian/amelia-store.desktop \
+install_tracked -m 0644 debian/amelia-store.desktop \
   "${ROOT}/share/applications/amelia-store.desktop"
-install -m 0644 debian/amelia-wallpaper.desktop \
+install_tracked -m 0644 debian/amelia-wallpaper.desktop \
   "${ROOT}/share/applications/amelia-wallpaper.desktop"
 
-install -m 0644 debian/icons/Amelia-Icons/index.theme \
+install_tracked -m 0644 debian/icons/Amelia-Icons/index.theme \
   "${ROOT}/share/icons/Amelia-Icons/index.theme"
-install -m 0644 debian/icons/Amelia-Icons-Dark/index.theme \
+install_tracked -m 0644 debian/icons/Amelia-Icons-Dark/index.theme \
   "${ROOT}/share/icons/Amelia-Icons-Dark/index.theme"
-cp -a debian/icons/Amelia-Icons/192x192 "${ROOT}/share/icons/Amelia-Icons/"
-cp -a debian/icons/Amelia-Icons/scalable "${ROOT}/share/icons/Amelia-Icons/"
-cp -a debian/icons/Amelia-Icons/192x192 "${ROOT}/share/icons/Amelia-Icons-Dark/"
-cp -a debian/icons/Amelia-Icons/scalable "${ROOT}/share/icons/Amelia-Icons-Dark/"
-cp -a debian/icons/Amelia-Icons-Dark/scalable/. \
-  "${ROOT}/share/icons/Amelia-Icons-Dark/scalable/"
+copy_tree debian/icons/Amelia-Icons/192x192 \
+  "${ROOT}/share/icons/Amelia-Icons/192x192"
+copy_tree debian/icons/Amelia-Icons/scalable \
+  "${ROOT}/share/icons/Amelia-Icons/scalable"
+copy_tree debian/icons/Amelia-Icons/192x192 \
+  "${ROOT}/share/icons/Amelia-Icons-Dark/192x192"
+copy_tree debian/icons/Amelia-Icons/scalable \
+  "${ROOT}/share/icons/Amelia-Icons-Dark/scalable"
+copy_tree debian/icons/Amelia-Icons-Dark/scalable \
+  "${ROOT}/share/icons/Amelia-Icons-Dark/scalable"
 
-install -m 0644 third_party/xdg-desktop-portal-ash/ash.portal \
+install_tracked -m 0644 third_party/xdg-desktop-portal-ash/ash.portal \
   "${ROOT}/share/xdg-desktop-portal/portals/ash.portal"
-install -m 0644 third_party/xdg-desktop-portal-ash/ash-portals.conf \
+install_tracked -m 0644 third_party/xdg-desktop-portal-ash/ash-portals.conf \
   "${ROOT}/share/xdg-desktop-portal/ash-portals.conf"
 
 sed "s|/usr/libexec/xdg-desktop-portal-ash|${LIBEXECDIR}/xdg-desktop-portal-ash|g" \
   third_party/xdg-desktop-portal-ash/xdg-desktop-portal-ash.service \
   > "${ROOT}/lib/systemd/user/xdg-desktop-portal-ash.service"
 chmod 0644 "${ROOT}/lib/systemd/user/xdg-desktop-portal-ash.service"
+record_installed_path "${ROOT}/lib/systemd/user/xdg-desktop-portal-ash.service"
 
 sed "s|/usr/libexec/xdg-desktop-portal-ash|${LIBEXECDIR}/xdg-desktop-portal-ash|g" \
   third_party/xdg-desktop-portal-ash/org.freedesktop.impl.portal.desktop.ash.service \
   > "${ROOT}/share/dbus-1/services/org.freedesktop.impl.portal.desktop.ash.service"
 chmod 0644 \
   "${ROOT}/share/dbus-1/services/org.freedesktop.impl.portal.desktop.ash.service"
+record_installed_path \
+  "${ROOT}/share/dbus-1/services/org.freedesktop.impl.portal.desktop.ash.service"
 
-find "${OUT_DIR}" -maxdepth 1 \( -name '*.so' -o -name '*.so.*' \) \
-  ! -name '*.TOC' ! -name '*.unstripped' \
-  -exec cp -a --no-preserve=ownership -t "${LIB_ROOT}/amelia-shell" {} +
+while IFS= read -r -d '' artifact; do
+  cp -a --no-preserve=ownership -t "${LIB_ROOT}/amelia-shell" "${artifact}"
+  record_installed_path "${LIB_ROOT}/amelia-shell/$(basename "${artifact}")"
+done < <(find "${OUT_DIR}" -maxdepth 1 \( -name '*.so' -o -name '*.so.*' \) \
+  ! -name '*.TOC' ! -name '*.unstripped' -print0)
 
-find "${OUT_DIR}" -maxdepth 1 \
-  \( -name 'icudtl.dat' -o -name '*.pak' -o -name 'vk_swiftshader_icd.json' \) \
-  -exec cp -a --no-preserve=ownership -t "${LIB_ROOT}/amelia-shell" {} +
+while IFS= read -r -d '' artifact; do
+  cp -a --no-preserve=ownership -t "${LIB_ROOT}/amelia-shell" "${artifact}"
+  record_installed_path "${LIB_ROOT}/amelia-shell/$(basename "${artifact}")"
+done < <(find "${OUT_DIR}" -maxdepth 1 \
+  \( -name 'icudtl.dat' -o -name '*.pak' -o -name 'vk_swiftshader_icd.json' \) -print0)
 
 install_pam_policy
 write_install_manifest

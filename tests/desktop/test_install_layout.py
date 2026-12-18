@@ -1,6 +1,7 @@
 import os
 import pathlib
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -402,3 +403,86 @@ class InstallLayoutTest(unittest.TestCase):
         self.assertTrue((self.config_home / "amelia-shell/settings-state.json").is_file())
         self.assertTrue((self.data_home / "amelia-shell/themes/Amelia-MD3/index.theme").is_file())
         self.assertTrue((self.state_home / "amelia-shell/amelia-shell.log").is_file())
+
+    def test_restore_preserves_file_when_filter_fails(self):
+        gtk3 = self.config_home / "gtk-3.0"
+        gtk3.mkdir(parents=True)
+        sentinel = self.write_sentinel(
+            gtk3 / "gtk.css",
+            '@import url("amelia-md3.css");\n'
+            "window { background: #123456; }\n",
+        )
+        fake_bin = self.base / "fake bin with space"
+        fake_bin.mkdir()
+        real_grep = shutil.which("grep")
+        self.assertIsNotNone(real_grep)
+        fake_grep = fake_bin / "grep"
+        fake_grep.write_text(
+            "#!/bin/sh\n"
+            'for arg in "$@"; do\n'
+            '  if [ "$arg" = "$FAIL_GREP_FILE" ]; then exit 2; fi\n'
+            "done\n"
+            f'exec {shlex.quote(real_grep)} "$@"\n'
+        )
+        fake_grep.chmod(0o755)
+        fake_gsettings = fake_bin / "gsettings"
+        fake_gsettings.write_text("#!/bin/sh\nexit 1\n")
+        fake_gsettings.chmod(0o755)
+        env = self.base_env(
+            {
+                "PATH": str(fake_bin) + os.pathsep + os.environ.get("PATH", ""),
+                "FAIL_GREP_FILE": str(gtk3 / "gtk.css"),
+            }
+        )
+        result = subprocess.run(
+            [str(SESSION), "--restore-gnome"],
+            cwd=ROOT,
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue((gtk3 / "gtk.css").is_file())
+        self.assertEqual((gtk3 / "gtk.css").read_text(), sentinel)
+        self.assertIn("leaving it unchanged", result.stderr)
+        self.assertEqual(list(gtk3.glob("gtk.css.amelia.*")), [])
+
+    def test_manifest_excludes_preexisting_prefix_files_without_destdir(self):
+        prefix = self.base / "live prefix with space"
+        preexisting = prefix / "share/amelia-shell/pre-existing-user-file.txt"
+        preexisting_text = self.write_sentinel(preexisting, "keep\n")
+        env = self.base_env(
+            {
+                "PREFIX": str(prefix),
+                "LIBEXECDIR": str(prefix / "libexec"),
+                "OUT_DIR": str(self.out_dir),
+                "AMELIA_STAGE_PAM": "0",
+            }
+        )
+        env.pop("DESTDIR", None)
+        env.pop("LIBDIR", None)
+        result = subprocess.run(
+            ["bash", str(INSTALL)],
+            cwd=ROOT,
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=120,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        manifest = prefix / "share/amelia-shell/install-manifest.txt"
+        self.assertTrue(manifest.is_file())
+        lines = manifest.read_text().splitlines()
+        prefix_root = str(prefix).lstrip("/")
+        self.assertIn(f"prefix={prefix}", lines)
+        self.assertIn(f"package_version={PACKAGE_VERSION}", lines)
+        self.assertNotIn("pre-existing-user-file.txt", "\n".join(lines))
+        self.assertNotIn(
+            str(preexisting).lstrip("/"),
+            lines,
+        )
+        self.assertIn(f"{prefix_root}/bin/amelia-shell", lines)
+        self.assertIn(f"{prefix_root}/share/amelia-shell/install-manifest.txt", lines)
+        self.assertTrue((prefix / "bin/amelia-shell").is_symlink())
+        self.assertEqual(preexisting.read_text(), preexisting_text)
