@@ -48,6 +48,7 @@ void RunBoundedCommand(const std::vector<std::string>& argv,
                        CommandCallback callback);
 
 ProviderState ProviderStateFromCommandResult(const CommandResult& result);
+ProviderState ProviderStateFromNmcliResult(const CommandResult& result);
 ProviderState ProviderStateFromCommandResult(int exit_code,
                                              std::string_view output,
                                              bool timed_out);
@@ -55,6 +56,7 @@ ProviderState ProviderStateFromErrorText(std::string_view error_text);
 ProviderState ProviderStateFromDBusError(std::string_view error_name);
 
 std::string ProviderStateLabel(ProviderKind kind, ProviderState state);
+std::string AudioProbeFailureLabel(const CommandResult& result);
 
 std::vector<std::string> SplitNmcliTerseFields(std::string_view line);
 

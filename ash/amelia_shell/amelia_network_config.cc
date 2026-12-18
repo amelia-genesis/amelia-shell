@@ -325,11 +325,7 @@ bool RunNmcli(const std::vector<std::string>& args,
                       : GetBoundedCommandDeadline();
   CommandResult result =
       RunBoundedCommandBlocking(argv, deadline, include_stderr);
-  ProviderState state = ProviderStateFromCommandResult(result);
-  if (state == kFailed && !result.timed_out && result.exit_code > 0) {
-    state = kReady;
-  }
-  SetProviderState(kNetwork, state);
+  SetProviderState(kNetwork, ProviderStateFromNmcliResult(result));
   if (output) {
     *output = std::move(result.output);
   }

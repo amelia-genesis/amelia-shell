@@ -995,10 +995,9 @@ SystemSnapshot AmeliaSettingsClient::CollectSystemSnapshot(
                 : std::vector<std::string>{"pactl", "info"};
   CommandResult audio_probe = RunBoundedCommandBlocking(
       audio_probe_argv, GetBoundedCommandDeadline(), true);
-  const ProviderState audio_state =
-      ProviderStateFromCommandResult(audio_probe);
-  SetProviderState(kAudio, audio_state);
-  if (audio_state == kReady) {
+  const bool audio_probe_ok =
+      !audio_probe.timed_out && audio_probe.exit_code == 0;
+  if (audio_probe_ok) {
     if (has_wpctl) {
       out = std::string(
           base::TrimWhitespaceASCII(audio_probe.output, base::TRIM_ALL));
@@ -1040,7 +1039,7 @@ SystemSnapshot AmeliaSettingsClient::CollectSystemSnapshot(
       }
     }
   } else {
-    snap.audio_volume = ProviderStateLabel(kAudio, audio_state);
+    snap.audio_volume = AudioProbeFailureLabel(audio_probe);
     snap.audio_volume_percent = -1;
     snap.audio_muted = false;
     snap.mic_muted = false;

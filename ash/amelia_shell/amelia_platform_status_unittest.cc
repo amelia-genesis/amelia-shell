@@ -229,4 +229,69 @@ TEST_F(AmeliaPlatformStatusTest, MalformedCommandOutputIsRejected) {
   EXPECT_TRUE(networks[0].active);
 }
 
+TEST_F(AmeliaPlatformStatusTest, NmcliOperationalErrorsDoNotHideFailures) {
+  CommandResult ready;
+  ready.exit_code = 0;
+  EXPECT_EQ(ProviderStateFromNmcliResult(ready), kReady);
+
+  CommandResult missing;
+  missing.exit_code = 127;
+  EXPECT_EQ(ProviderStateFromNmcliResult(missing), kUnavailable);
+
+  CommandResult denied;
+  denied.exit_code = 126;
+  EXPECT_EQ(ProviderStateFromNmcliResult(denied), kPermissionDenied);
+
+  CommandResult timed_out;
+  timed_out.timed_out = true;
+  timed_out.exit_code = -1;
+  EXPECT_EQ(ProviderStateFromNmcliResult(timed_out), kFailed);
+
+  for (int code : {2, 4, 5, 6, 7, 9, 10}) {
+    CommandResult operational;
+    operational.exit_code = code;
+    operational.output = "Error: operation failed";
+    EXPECT_EQ(ProviderStateFromNmcliResult(operational), kReady) << code;
+  }
+
+  CommandResult nm_down;
+  nm_down.exit_code = 8;
+  nm_down.output = "Error: NetworkManager is not running.";
+  EXPECT_EQ(ProviderStateFromNmcliResult(nm_down), kUnavailable);
+
+  CommandResult denied_text;
+  denied_text.exit_code = 4;
+  denied_text.output = "Error: Access denied";
+  EXPECT_EQ(ProviderStateFromNmcliResult(denied_text), kPermissionDenied);
+
+  CommandResult unknown;
+  unknown.exit_code = 1;
+  unknown.output = "Error: unexpected internal failure";
+  EXPECT_EQ(ProviderStateFromNmcliResult(unknown), kFailed);
+
+  CommandResult unlisted;
+  unlisted.exit_code = 8;
+  EXPECT_EQ(ProviderStateFromNmcliResult(unlisted), kFailed);
+}
+
+TEST_F(AmeliaPlatformStatusTest,
+       AudioProbeFailureLabelStaysDistinctFromProviderState) {
+  CommandResult missing;
+  missing.exit_code = 127;
+  CommandResult denied;
+  denied.exit_code = 126;
+  CommandResult timed_out;
+  timed_out.timed_out = true;
+  timed_out.exit_code = -1;
+  CommandResult failed;
+  failed.exit_code = 1;
+  EXPECT_EQ(AudioProbeFailureLabel(missing), "Volume helper not installed");
+  EXPECT_EQ(AudioProbeFailureLabel(denied),
+            "Volume helper permission denied");
+  EXPECT_EQ(AudioProbeFailureLabel(timed_out), "Volume status timed out");
+  EXPECT_EQ(AudioProbeFailureLabel(failed), "Volume status unavailable");
+  EXPECT_NE(AudioProbeFailureLabel(missing),
+            ProviderStateLabel(kAudio, kUnavailable));
+}
+
 }

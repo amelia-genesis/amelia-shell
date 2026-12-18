@@ -406,6 +406,44 @@ ProviderState ProviderStateFromCommandResult(const CommandResult& result) {
                                         result.timed_out);
 }
 
+ProviderState ProviderStateFromNmcliResult(const CommandResult& result) {
+  ProviderState state = ProviderStateFromCommandResult(result);
+  if (state != kFailed) {
+    return state;
+  }
+  if (result.timed_out || result.exit_code <= 0) {
+    return kFailed;
+  }
+  switch (result.exit_code) {
+    case 2:
+    case 4:
+    case 5:
+    case 6:
+    case 7:
+    case 9:
+    case 10:
+      return kReady;
+    default:
+      break;
+  }
+  const std::string lower = ToLowerAscii(result.output);
+  if (ContainsAny(lower, {"error: invalid user input",
+                          "invalid user input",
+                          "wrong nmcli invocation",
+                          "connection activation failed",
+                          "connection deactivation failed",
+                          "disconnecting device failed",
+                          "connection deletion failed",
+                          "does not exist",
+                          "unknown connection",
+                          "no such connection",
+                          "no such device",
+                          "no such access point"})) {
+    return kReady;
+  }
+  return kFailed;
+}
+
 ProviderState ProviderStateFromDBusError(std::string_view error_name) {
   const std::string lower = ToLowerAscii(error_name);
   if (ContainsAny(lower, {"accessdenied", "permission", "notauthorized",
@@ -449,6 +487,19 @@ std::string ProviderStateLabel(ProviderKind kind, ProviderState state) {
       return "Power service failed";
   }
   return "Unknown";
+}
+
+std::string AudioProbeFailureLabel(const CommandResult& result) {
+  if (result.timed_out) {
+    return "Volume status timed out";
+  }
+  if (result.exit_code == 127) {
+    return "Volume helper not installed";
+  }
+  if (result.exit_code == 126) {
+    return "Volume helper permission denied";
+  }
+  return "Volume status unavailable";
 }
 
 std::vector<std::string> SplitNmcliTerseFields(std::string_view line) {
