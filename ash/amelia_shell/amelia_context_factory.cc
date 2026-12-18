@@ -788,16 +788,16 @@ class AmeliaContextFactory::PresentationRecorder {
       if (delta > budget_) {
         ++missed_deadlines_;
       }
-      TRACE_EVENT_INSTANT2("amelia,rendering", "AmeliaPresentedFrame",
+      TRACE_EVENT_INSTANT2("viz", "AmeliaPresentedFrame",
                            TRACE_EVENT_SCOPE_THREAD, "frame_time_ms",
                            delta.InMillisecondsF(), "frame_token", frame_token);
     }
     last_frame_ = now;
     has_last_frame_ = true;
     ++presented_frames_;
-    TRACE_COUNTER1("amelia,rendering", "AmeliaPresentedFrames",
+    TRACE_COUNTER1("viz", "AmeliaPresentedFrames",
                    presented_frames_);
-    TRACE_COUNTER1("amelia,rendering", "AmeliaMissedDeadlines",
+    TRACE_COUNTER1("viz", "AmeliaMissedDeadlines",
                    missed_deadlines_);
   }
 
