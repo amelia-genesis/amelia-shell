@@ -130,9 +130,9 @@ per-window sharing remains unavailable. Manual browser screen-sharing acceptance
 has not been run. Settings, Screenshot, GlobalShortcuts, Inhibit, Wallpaper, and
 Ash AppChooser remain unadvertised and unavailable; the former Settings
 implementation does not match the portal ReadAll contract and remains disabled.
-GTK FileChooser and AppChooser routing is retained and exercised by private-bus
-routing tests, but their real desktop runtime behavior has not been verified
-here.
+GTK FileChooser routing is retained and exercised by private-bus routing tests;
+AppChooser routing is retained and static-checked only, and neither has been
+verified in the real desktop runtime here.
 
 [Capability records](docs/amelia/capabilities.json) distinguish unavailable and
 unverified features. Native Wayland and Xwayland applications, Vietnamese input,

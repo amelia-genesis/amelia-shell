@@ -365,6 +365,64 @@ def png_bytes(width, height, rgb):
     )
 
 
+def terminate_process(process):
+    if process is None or process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=2)
+
+
+def close_connection(connection):
+    try:
+        connection.close()
+    except Exception:
+        pass
+
+
+def pump_main_context(context, seconds=0.05):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        while context.pending():
+            context.iteration(False)
+        time.sleep(0.005)
+
+
+def wait_until_condition(test, context, condition, timeout, message):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        pump_main_context(context)
+        if condition():
+            return
+        time.sleep(0.01)
+    pump_main_context(context)
+    if not condition():
+        test.fail(message)
+
+
+def pw_dump_objects(env, fail, require_success=True):
+    result = subprocess.run(
+        ["pw-dump"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    if result.returncode != 0:
+        if require_success:
+            fail(f"pw-dump failed: {result.stderr}")
+        return None
+    try:
+        return json.loads(result.stdout)
+    except Exception as error:
+        if require_success:
+            fail(f"pw-dump returned invalid JSON: {error}")
+        return None
+
+
 class PeerConnection:
     def __init__(self, connection):
         self.connection = connection
@@ -651,20 +709,10 @@ class ScreencastTest(unittest.TestCase):
         self.bus_address = None
 
     def terminate(self, process):
-        if process is None or process.poll() is not None:
-            return
-        process.terminate()
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=2)
+        terminate_process(process)
 
     def close_connection(self, connection):
-        try:
-            connection.close()
-        except Exception:
-            pass
+        close_connection(connection)
 
     def start_harness(self, timeout_ms=5000):
         bus_path = self.base / "bus"
@@ -796,23 +844,16 @@ class ScreencastTest(unittest.TestCase):
             return ""
 
     def pump(self, seconds=0.05):
-        context = self.GLib.MainContext.default()
-        end = time.monotonic() + seconds
-        while time.monotonic() < end:
-            while context.pending():
-                context.iteration(False)
-            time.sleep(0.005)
+        pump_main_context(self.GLib.MainContext.default(), seconds)
 
     def wait_until(self, condition, timeout, message):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            self.pump()
-            if condition():
-                return
-            time.sleep(0.01)
-        self.pump()
-        if not condition():
-            self.fail(message)
+        wait_until_condition(
+            self,
+            self.GLib.MainContext.default(),
+            condition,
+            timeout,
+            message,
+        )
 
     def open_connection(self):
         connection = self.dbus.bus.BusConnection(
@@ -948,23 +989,7 @@ class ScreencastTest(unittest.TestCase):
         return events
 
     def pw_dump(self, require_success=True):
-        result = subprocess.run(
-            ["pw-dump"],
-            env=self.env,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        if result.returncode != 0:
-            if require_success:
-                self.fail(f"pw-dump failed: {result.stderr}")
-            return None
-        try:
-            return json.loads(result.stdout)
-        except Exception as error:
-            if require_success:
-                self.fail(f"pw-dump returned invalid JSON: {error}")
-            return None
+        return pw_dump_objects(self.env, self.fail, require_success)
 
     def portal_node_names(self):
         objects = self.pw_dump()

@@ -13,8 +13,13 @@ from test_screencast import (
     CapturePeer,
     PrerequisiteError,
     build_portal_daemon,
+    close_connection,
+    pump_main_context,
+    pw_dump_objects,
     require_tool,
     short_temp_dir,
+    terminate_process,
+    wait_until_condition,
 )
 
 FRONTEND_CANDIDATES = (
@@ -135,33 +140,19 @@ class PortalRoutingTest(unittest.TestCase):
         self.start_private_bus()
 
     def terminate(self, process):
-        if process is None or process.poll() is not None:
-            return
-        process.terminate()
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=2)
+        terminate_process(process)
 
     def pump(self, seconds=0.05):
-        context = self.GLib.MainContext.default()
-        end = time.monotonic() + seconds
-        while time.monotonic() < end:
-            while context.pending():
-                context.iteration(False)
-            time.sleep(0.005)
+        pump_main_context(self.GLib.MainContext.default(), seconds)
 
     def wait_until(self, condition, timeout, message):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            self.pump()
-            if condition():
-                return
-            time.sleep(0.01)
-        self.pump()
-        if not condition():
-            self.fail(message)
+        wait_until_condition(
+            self,
+            self.GLib.MainContext.default(),
+            condition,
+            timeout,
+            message,
+        )
 
     def start_private_bus(self):
         bus_path = self.base / "bus"
@@ -301,10 +292,7 @@ class PortalRoutingTest(unittest.TestCase):
         return connection
 
     def close_connection(self, connection):
-        try:
-            connection.close()
-        except Exception:
-            pass
+        close_connection(connection)
 
     def install_portal_config(self):
         shutil.copy2(PORTAL_DIR / "ash.portal", self.portals_dir / "ash.portal")
@@ -477,25 +465,7 @@ class PortalRoutingTest(unittest.TestCase):
         return responses["result"]
 
     def pw_dump(self, require_success=True):
-        result = subprocess.run(
-            ["pw-dump"],
-            env=self.env,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        if result.returncode != 0:
-            if require_success:
-                self.fail(f"pw-dump failed: {result.stderr}")
-            return None
-        try:
-            import json
-
-            return json.loads(result.stdout)
-        except Exception as error:
-            if require_success:
-                self.fail(f"pw-dump returned invalid JSON: {error}")
-            return None
+        return pw_dump_objects(self.env, self.fail, require_success)
 
     def test_file_chooser_uses_gtk(self):
         self.start_capture_peer()
@@ -662,12 +632,11 @@ class PortalRoutingTest(unittest.TestCase):
             ),
         )
         self.wait_until(
-            lambda: create_state["done"] or "result" in create_responses,
+            lambda: "error" in create_state or "result" in create_responses,
             10,
             "missing backend call neither failed nor completed:\n"
             + self.frontend_log()[-3000:],
         )
-        self.pump(0.2)
         if "result" in create_responses:
             response, results = create_responses["result"]
             self.assertNotEqual(response, 0, results)
