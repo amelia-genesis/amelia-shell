@@ -50,8 +50,9 @@ consent states that frames are shared continuously with the requesting
 application until it stops sharing, disconnects, the session locks, or the user
 cancels. There is no persistent shell indicator while sharing is active yet;
 that visibility gap is a known limitation and remains part of the manual
-acceptance gate. Frames are CPU-copied BGRA buffers at the negotiated size; this baseline does
-not claim zero-copy. The portal publishes one PipeWire video producer node per
+acceptance gate. Frames are CPU-copied BGRA buffers at the negotiated size;
+this baseline does not claim zero-copy. The portal publishes one PipeWire video
+producer node per
 started session using system `libpipewire-0.3` and SPA headers, and the node
 exists in the registry before `Start` replies.
 

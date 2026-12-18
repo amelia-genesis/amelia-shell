@@ -1352,6 +1352,7 @@ class AmeliaCaptureConsentView final : public views::WidgetDelegate,
                  u"the requesting application is connected."
                : u"A portal requested a screenshot of your screen."));
     title->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+    title->SetMultiLine(true);
     title->SetEnabledColor(cros_tokens::kCrosSysOnSurface);
     auto* detail = AddChildView(std::make_unique<views::Label>(
         stream ? u"Frames will be shared with the requesting application until "
@@ -1360,6 +1361,7 @@ class AmeliaCaptureConsentView final : public views::WidgetDelegate,
                : u"The image will be shared only with the requesting "
                  u"application."));
     detail->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+    detail->SetMultiLine(true);
     detail->SetEnabledColor(cros_tokens::kCrosSysOnSurfaceVariant);
     auto* buttons = AddChildView(std::make_unique<views::View>());
     auto* button_layout =
@@ -1438,7 +1440,9 @@ uint64_t ShowAmeliaCaptureConsentDialog(
     work_area = screen->GetPrimaryDisplay().work_area();
   }
   const int width = 460;
-  const int height = 220;
+  const bool stream_capture =
+      kind == ash::amelia::AmeliaCaptureTransport::CaptureKind::kStream;
+  const int height = stream_capture ? 300 : 220;
   gfx::Rect bounds(work_area.x() + (work_area.width() - width) / 2,
                    work_area.y() + (work_area.height() - height) / 2, width,
                    height);

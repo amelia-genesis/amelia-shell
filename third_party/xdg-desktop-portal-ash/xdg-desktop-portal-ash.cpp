@@ -46,7 +46,7 @@ int RunSelfTest() {
       xml_ok = false;
     }
   }
-  std::printf("Introspection XML: %zu bytes; ScreenCast, Session and Request only: %s\n",
+  std::printf("Introspection XML: %zu bytes; ScreenCast contract intact: %s\n",
               xml.size(), xml_ok ? "yes" : "no");
   if (!xml_ok) {
     return 1;
