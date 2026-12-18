@@ -87,11 +87,15 @@ Depends:
  libpam-modules,
  libpam-runtime,
  libpulse0,
+ network-manager,
  pipewire,
+ pipewire-pulse,
  librsvg2-common,
  libseat1,
  python3,
  seatd | systemd,
+ systemd,
+ upower,
  xdg-desktop-portal,
  xdg-utils,
  xwayland
@@ -116,9 +120,7 @@ Recommends:
  network-manager-applet,
  packagekit,
  pavucontrol,
- pipewire-pulse,
  ptyxis,
- upower,
  wireplumber
 Description: Standalone ChromiumOS Ash + Exo Wayland shell for Linux distributions outside ChromiumOS
  Extracted and decoupled from ChromiumOS Ash and Exo without the Chromium

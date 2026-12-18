@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "ash/amelia_shell/amelia_personalization_store.h"
+#include "ash/amelia_shell/amelia_platform_status.h"
 #include "ash/constants/ash_pref_names.h"
 #include "ash/public/cpp/shelf_prefs.h"
 #include "ash/public/cpp/shelf_types.h"
@@ -43,6 +44,23 @@ int64_t GetPrimaryDisplayId() {
     return screen->GetPrimaryDisplay().id();
   }
   return 1;
+}
+
+void AddPlatformServicesCard(views::View* content_box) {
+  const PlatformStatus status = GetPlatformStatus();
+  auto* services_card = AddSettingsCard(content_box, u"Platform Services");
+  AddInfoRow(services_card, u"NetworkManager",
+             base::UTF8ToUTF16(
+                 ProviderStateLabel(kNetwork, status.Get(kNetwork))),
+             false);
+  AddInfoRow(services_card, u"Audio server",
+             base::UTF8ToUTF16(
+                 ProviderStateLabel(kAudio, status.Get(kAudio))),
+             true);
+  AddInfoRow(services_card, u"Power service",
+             base::UTF8ToUTF16(
+                 ProviderStateLabel(kPower, status.Get(kPower))),
+             true);
 }
 
 }
@@ -181,6 +199,13 @@ void BuildSoundPeripheralsPanel(views::View* content_box,
   base::WeakPtr<SettingsHostDelegate> weak_host = host->GetWeakDelegate();
 
   auto* audio_card = AddSettingsCard(content_box, u"Sound");
+  const ProviderState audio_provider = GetProviderState(kAudio);
+  if (audio_provider != kReady) {
+    AddInfoRow(audio_card, u"Audio service",
+               base::UTF8ToUTF16(
+                   ProviderStateLabel(kAudio, audio_provider)),
+               false);
+  }
   if (!snapshot.audio_sinks.empty()) {
     std::vector<std::u16string> sink_names;
     std::vector<std::string> sink_ids;
@@ -353,6 +378,7 @@ void BuildSoundPeripheralsPanel(views::View* content_box,
         SetAmeliaBoolSetting("ash.keyboard.auto_repeat", on);
       }),
       false);
+  AddPlatformServicesCard(content_box);
 }
 
 void BuildPowerSettingsPanel(views::View* content_box,
@@ -362,6 +388,11 @@ void BuildPowerSettingsPanel(views::View* content_box,
   base::WeakPtr<SettingsHostDelegate> weak_host = host->GetWeakDelegate();
 
   auto* power_card = AddSettingsCard(content_box, u"Battery & Power");
+  const ProviderState power_provider = GetProviderState(kPower);
+  AddInfoRow(power_card, u"Power service",
+             base::UTF8ToUTF16(
+                 ProviderStateLabel(kPower, power_provider)),
+             false);
   if (snapshot.battery.present) {
     std::string bat_str =
         std::to_string(snapshot.battery.capacity_percent) + "%";
@@ -421,6 +452,7 @@ void BuildPowerSettingsPanel(views::View* content_box,
             ? ash::PillButton::Type::kPrimaryWithoutIcon
             : ash::PillButton::Type::kSecondaryWithoutIcon));
   }
+  AddPlatformServicesCard(content_box);
 }
 
 void BuildAppsSettingsPanel(views::View* content_box,

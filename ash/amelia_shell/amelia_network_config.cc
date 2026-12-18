@@ -1,4 +1,5 @@
 #include "ash/amelia_shell/amelia_network_config.h"
+#include "ash/amelia_shell/amelia_platform_status.h"
 
 #include <fcntl.h>
 #include <stdlib.h>
@@ -253,37 +254,21 @@ NetworkSnapshot PollNetworkManagerBlocking(bool rescan_wifi) {
              &wifi_out, rescan_wifi ? 15 : 5);
     std::map<std::string, NetworkSnapshot::WifiAp> by_ssid;
 
-    for (const std::string& line :
-         base::SplitString(wifi_out, "\n", base::TRIM_WHITESPACE,
-                           base::SPLIT_WANT_NONEMPTY)) {
-      auto fields = SplitNmcliTerseLine(line);
-      if (fields.size() < 7) {
-        continue;
-      }
-      const std::string& ssid = fields[1];
-      if (ssid.empty()) {
-        continue;
-      }
+    for (const NmcliWifiNetwork& net : ParseNmcliWifiList(wifi_out)) {
       NetworkSnapshot::WifiAp ap;
-      ap.active = (fields[0] == "yes");
-      ap.ssid = ssid;
-      base::StringToInt(fields[2], &ap.signal);
-      ap.signal = std::clamp(ap.signal, 0, 100);
-      ap.security = fields[3];
-      ap.bssid = fields[4];
-      std::string freq_str = fields[5];
-      size_t space = freq_str.find(' ');
-      if (space != std::string::npos) {
-        freq_str = freq_str.substr(0, space);
-      }
-      base::StringToInt(freq_str, &ap.frequency);
-      ap.device = fields[6];
-      ap.saved = saved_wifi.count(ssid) > 0;
+      ap.active = net.active;
+      ap.ssid = net.ssid;
+      ap.signal = net.signal;
+      ap.security = net.security;
+      ap.bssid = net.bssid;
+      ap.frequency = net.frequency;
+      ap.device = net.device;
+      ap.saved = saved_wifi.count(net.ssid) > 0;
 
-      auto it = by_ssid.find(ssid);
+      auto it = by_ssid.find(net.ssid);
       if (it == by_ssid.end() || (ap.active && !it->second.active) ||
           (ap.active == it->second.active && ap.signal > it->second.signal)) {
-        by_ssid[ssid] = std::move(ap);
+        by_ssid[net.ssid] = std::move(ap);
       }
     }
 
@@ -322,24 +307,7 @@ NetworkSnapshot PollNetworkManagerBlocking(bool rescan_wifi) {
 }
 
 std::vector<std::string> SplitNmcliTerseLine(const std::string& line) {
-  std::vector<std::string> fields;
-  std::string current;
-  bool escaped = false;
-  for (char c : line) {
-    if (escaped) {
-      current.push_back(c);
-      escaped = false;
-    } else if (c == '\\') {
-      escaped = true;
-    } else if (c == ':') {
-      fields.push_back(current);
-      current.clear();
-    } else {
-      current.push_back(c);
-    }
-  }
-  fields.push_back(current);
-  return fields;
+  return SplitNmcliTerseFields(line);
 }
 
 bool RunNmcli(const std::vector<std::string>& args,
@@ -352,14 +320,20 @@ bool RunNmcli(const std::vector<std::string>& args,
     argv.push_back(base::NumberToString(timeout_sec));
   }
   argv.insert(argv.end(), args.begin(), args.end());
-  std::string local_output;
-  bool ok = include_stderr
-                ? base::GetAppOutputAndError(argv, &local_output)
-                : base::GetAppOutput(argv, &local_output);
-  if (output) {
-    *output = std::move(local_output);
+  const base::TimeDelta deadline =
+      timeout_sec > 0 ? base::Seconds(timeout_sec)
+                      : GetBoundedCommandDeadline();
+  CommandResult result =
+      RunBoundedCommandBlocking(argv, deadline, include_stderr);
+  ProviderState state = ProviderStateFromCommandResult(result);
+  if (state == kFailed && !result.timed_out && result.exit_code > 0) {
+    state = kReady;
   }
-  return ok;
+  SetProviderState(kNetwork, state);
+  if (output) {
+    *output = std::move(result.output);
+  }
+  return !result.timed_out && result.exit_code == 0;
 }
 
 bool ConnectWifiBlocking(const std::string& ssid,
