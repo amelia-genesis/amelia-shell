@@ -124,11 +124,15 @@ Amelia Shell inherits the `neo-lacros/aur-chromium-ash-de` Linux adaptation patc
 
 ## Desktop capability status
 
-The desktop overhaul is under validation. The Ash portal currently advertises no
-backend interfaces: Settings, Screenshot, ScreenCast, GlobalShortcuts, Inhibit,
-and Wallpaper are unavailable. The former Settings implementation does not match
-the portal ReadAll contract and remains disabled. GTK FileChooser and AppChooser
-routing is retained, but their runtime behavior has not been verified here.
+The desktop overhaul is under validation. The Ash portal advertises ScreenCast
+for whole-monitor PipeWire sharing with explicit portal-frontend routing;
+per-window sharing remains unavailable. Manual browser screen-sharing acceptance
+has not been run. Settings, Screenshot, GlobalShortcuts, Inhibit, Wallpaper, and
+Ash AppChooser remain unadvertised and unavailable; the former Settings
+implementation does not match the portal ReadAll contract and remains disabled.
+GTK FileChooser and AppChooser routing is retained and exercised by private-bus
+routing tests, but their real desktop runtime behavior has not been verified
+here.
 
 [Capability records](docs/amelia/capabilities.json) distinguish unavailable and
 unverified features. Native Wayland and Xwayland applications, Vietnamese input,

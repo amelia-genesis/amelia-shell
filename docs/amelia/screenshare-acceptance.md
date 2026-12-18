@@ -1,8 +1,8 @@
 # Amelia screen share acceptance
 
 This document records how real PipeWire monitor sharing from
-`third_party/xdg-desktop-portal-ash` is verified. Per-window sharing is not
-implemented in this baseline; only whole-monitor sharing is offered.
+`third_party/xdg-desktop-portal-ash` is verified. Per-window sharing is
+unavailable in this baseline; only whole-monitor sharing is offered.
 
 ## Protocol and source contract
 
@@ -58,9 +58,32 @@ registry, capture peer disconnect or `ERR failed` while `Started`, or caller
 disconnect also closes the session and revokes the source. Repeated `Close`
 calls fail after the first without leaking descriptors.
 
-Restricted PipeWire remote access is not advertised. `ash.portal` keeps
-`Interfaces=` unadvertised in this task; routing and browser advertisement are
-handled by the portal routing task after the private-bus checks pass.
+## Routing and advertisement
+
+`ash.portal` advertises only `org.freedesktop.impl.portal.ScreenCast`.
+`ash-portals.conf` keeps `default=gtk`, routes FileChooser and AppChooser to GTK,
+and explicitly routes `org.freedesktop.impl.portal.ScreenCast` to Ash. Settings,
+GlobalShortcuts, Inhibit, Wallpaper, PickColor, AppChooser on Ash, and per-window
+sharing remain unadvertised or unavailable. Screenshot stays unadvertised in
+`ash.portal` and its capability remains unavailable.
+
+Before enabling the ScreenCast advertisement, the installed frontend
+xdg-desktop-portal 1.22.1+ds-1 was audited for restricted PipeWire remote
+access. The installed package matches its packaged files (`dpkg -V
+xdg-desktop-portal` is clean); its source in `src/screen-cast.c`
+(`open_pipewire_screen_cast_remote`) and `src/pipewire.c`
+(`pipewire_remote_new_sync`) shows that `OpenPipeWireRemote` creates a
+dedicated PipeWire core connection in the portal process with
+`module.rt=false`, sets `pipewire.access.portal.app_id` to the session app id
+and `pipewire.access.portal.media_roles` to an empty value, and updates the
+client permissions with RWX on `PW_ID_CORE` and each session stream node,
+read-only on the node factory, and a terminating deny entry for `PW_ID_ANY`
+before returning the stolen core fd (`pw_core_steal_fd`). The calling
+application therefore receives a restricted connection. OpenPipeWireRemote fd
+delivery through the frontend and end-to-end app-side denial of unrelated
+PipeWire objects were not separately exercised in this environment; only the
+frontend routing to the Ash session and a real registry node were exercised
+by `tests/portals/test_routing.py`.
 
 ## Automated acceptance
 
@@ -76,6 +99,7 @@ Run from the repository root:
 
 ```
 python3 -m py_compile tests/portals/test_screencast.py
+python3 -m unittest discover -s tests/portals -p test_routing.py -v
 python3 -m unittest discover -s tests/portals -p test_screencast.py -v
 ```
 
@@ -88,7 +112,18 @@ loudly; tests are not skipped or mocked into a pass. These tests use a fake
 capture peer with the real private PipeWire daemon; real shell-to-portal
 streaming was not run in this environment and remains a manual gate.
 
-Required behavioral tests:
+Required routing tests use the real `/usr/libexec/xdg-desktop-portal` frontend,
+xdg-desktop-portal 1.22.1+ds-1, on a private bus with private PipeWire and
+temporary config directories:
+
+- `test_file_chooser_uses_gtk`: FileChooser routes to GTK and does not reach Ash.
+- `test_screen_cast_uses_verified_ash`: ScreenCast routes to Ash, reaches the
+  Ash capture peer, completes `Start`, and produces a real node in the private
+  PipeWire registry while GTK receives no call.
+- `test_missing_backend_returns_error`: with the Ash backend absent, ScreenCast
+  fails instead of succeeding while FileChooser still routes to GTK.
+
+Required screencast behavioral tests:
 
 - `test_start_requires_consent`: `Start` stays pending and no producer node
   exists until the capture peer supplies a consented frame.
@@ -120,10 +155,20 @@ and `test_repeated_close_without_leaks`.
 
 ## Manual acceptance
 
-Until the portal routing task lands, manual browser sharing is recorded in the
-routing task and is not claimed here. Real shell-to-portal streaming, real
-compositor output removal, and the consent dialog were not executed in this
-environment. When manually checking this baseline in a real session:
+Manual browser screen-sharing acceptance is NOT RUN for this task. Recorded
+identity and versions:
+
+- Base commit: `a0c14adf220411a62c51264e2fd7543abf7c4bea` (commit title `portal
+  routing and application acceptance`; the resulting commit hash is stored in
+  the task report rather than embedded in source).
+- Installed browsers: `firefox` 153.8.0esr and `google-chrome` 159.0.8154.107.
+- Portal stack: xdg-desktop-portal 1.22.1+ds-1, xdg-desktop-portal-gtk
+  1.15.3-2, pipewire 1.6.12.
+
+Manual browser screen selection, changing frames, cancellation, and ending a
+share were not executed. Real shell-to-portal streaming, real compositor output
+removal, and the consent dialog also remain NOT RUN gates in this environment.
+When manually checking this baseline in a real session:
 
 1. Start the shell session with a running PipeWire session and
    `AMELIA_SESSION_DIR` pointing at the session directory containing

@@ -35,10 +35,13 @@
     },
     {
       "id": "portal.screencast",
-      "state": "unavailable",
-      "provider": null,
+      "state": "unverified",
+      "provider": "xdg-desktop-portal-ash",
       "evidence": [
-        "third_party/xdg-desktop-portal-ash/ash.portal"
+        "third_party/xdg-desktop-portal-ash/ash.portal",
+        "third_party/xdg-desktop-portal-ash/ash-portals.conf",
+        "tests/portals/test_routing.py",
+        "docs/amelia/screenshare-acceptance.md"
       ]
     },
     {

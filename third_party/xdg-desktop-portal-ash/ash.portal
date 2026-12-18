@@ -1,4 +1,4 @@
 [portal]
 DBusName=org.freedesktop.impl.portal.desktop.ash
-Interfaces=
+Interfaces=org.freedesktop.impl.portal.ScreenCast;
 UseIn=Ash

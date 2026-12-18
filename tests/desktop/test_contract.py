@@ -116,19 +116,44 @@ time.sleep(30)
                 sentinel.kill()
                 sentinel.wait(timeout=1)
 
-    def test_placeholder_interfaces_are_not_advertised(self):
+    def test_portal_advertisement_and_fallback_routes(self):
         portal = (ROOT / "third_party/xdg-desktop-portal-ash/ash.portal").read_text()
         interfaces = portal.split("Interfaces=", 1)[1].splitlines()[0].rstrip(";").split(";")
-        self.assertEqual(interfaces, [""])
+        self.assertEqual(interfaces, ["org.freedesktop.impl.portal.ScreenCast"])
         routes = (ROOT / "third_party/xdg-desktop-portal-ash/ash-portals.conf").read_text()
         self.assertIn("default=gtk", routes)
         self.assertIn("org.freedesktop.impl.portal.FileChooser=gtk", routes)
         self.assertIn("org.freedesktop.impl.portal.AppChooser=gtk", routes)
+        self.assertIn("org.freedesktop.impl.portal.ScreenCast=ash", routes)
+        for unsupported_route in (
+            "org.freedesktop.impl.portal.Settings=",
+            "org.freedesktop.impl.portal.Screenshot=",
+            "org.freedesktop.impl.portal.GlobalShortcuts=",
+            "org.freedesktop.impl.portal.Inhibit=",
+            "org.freedesktop.impl.portal.Wallpaper=",
+            "org.freedesktop.impl.portal.AppChooser=ash",
+        ):
+            self.assertNotIn(unsupported_route, routes)
         settings = json.loads((ROOT / "docs/amelia/capabilities.json").read_text())
         self.assertEqual(settings["schema_version"], 1)
-        for capability_id in ("portal.settings", "portal.screenshot", "portal.screencast", "portal.global-shortcuts", "portal.inhibit", "portal.wallpaper"):
+        expected_states = {
+            "portal.settings": "unavailable",
+            "portal.screenshot": "unavailable",
+            "portal.screencast": "unverified",
+            "portal.global-shortcuts": "unavailable",
+            "portal.inhibit": "unavailable",
+            "portal.wallpaper": "unavailable",
+            "portal.file-chooser": "unverified",
+            "portal.app-chooser": "unverified",
+        }
+        for capability_id, state in expected_states.items():
             entry = next(item for item in settings["capabilities"] if item["id"] == capability_id)
-            self.assertEqual(entry["state"], "unavailable")
+            self.assertEqual(entry["state"], state)
+        screencast = next(item for item in settings["capabilities"] if item["id"] == "portal.screencast")
+        self.assertTrue(screencast["provider"])
+        self.assertTrue(screencast["evidence"])
+        for path in screencast["evidence"]:
+            self.assertTrue((ROOT / path).exists(), path)
 
     def test_provenance_is_not_guessed(self):
         baseline = json.loads((ROOT / "docs/amelia/upstream-baseline.json").read_text())
