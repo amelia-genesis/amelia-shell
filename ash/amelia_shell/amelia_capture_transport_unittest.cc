@@ -70,7 +70,7 @@ TEST_F(AmeliaCaptureTransportTest, LockCancelsPendingCapture) {
   AmeliaCaptureTransport transport(base::BindRepeating(
       [](std::shared_ptr<std::optional<AmeliaCaptureTransport::ImageCallback>>
              pending,
-         AmeliaCaptureTransport::ImageCallback callback)
+         AmeliaCaptureTransport::ImageCallback callback, bool)
           -> AmeliaCaptureTransport::CancelCallback {
         *pending = std::move(callback);
         return AmeliaCaptureTransport::CancelCallback();
@@ -110,6 +110,54 @@ TEST_F(AmeliaCaptureTransportTest, LockCancelsPendingCapture) {
   Pump();
   char extra[16] = {};
   EXPECT_EQ(recv(client.get(), extra, sizeof(extra), 0), 0);
+}
+
+TEST_F(AmeliaCaptureTransportTest, StreamConsentIsGrantedOncePerClient) {
+  auto calls = std::make_shared<std::vector<bool>>();
+  AmeliaCaptureTransport transport(base::BindRepeating(
+      [](std::shared_ptr<std::vector<bool>> calls,
+         AmeliaCaptureTransport::ImageCallback callback, bool consent_granted)
+          -> AmeliaCaptureTransport::CancelCallback {
+        calls->push_back(consent_granted);
+        std::move(callback)
+            .Run(AmeliaCaptureTransport::CaptureResult::kSuccess, {1, 2, 3},
+                 gfx::Size(1, 1));
+        return AmeliaCaptureTransport::CancelCallback();
+      },
+      calls));
+  ASSERT_TRUE(transport.Start(directory_.GetPath()));
+  const char stream[] = "stream\n";
+  const char capture[] = "capture\n";
+  base::ScopedFD first = Connect();
+  ASSERT_TRUE(first.is_valid());
+  ASSERT_EQ(static_cast<ssize_t>(sizeof(stream) - 1),
+            send(first.get(), stream, sizeof(stream) - 1, 0));
+  Pump();
+  ASSERT_GE(calls->size(), 2u);
+  EXPECT_FALSE((*calls)[0]);
+  for (size_t i = 1; i < calls->size(); ++i) {
+    EXPECT_TRUE((*calls)[i]);
+  }
+  first.reset();
+  Pump();
+  const size_t new_stream_mark = calls->size();
+  base::ScopedFD second = Connect();
+  ASSERT_TRUE(second.is_valid());
+  ASSERT_EQ(static_cast<ssize_t>(sizeof(stream) - 1),
+            send(second.get(), stream, sizeof(stream) - 1, 0));
+  Pump();
+  ASSERT_GT(calls->size(), new_stream_mark);
+  EXPECT_FALSE(calls->at(new_stream_mark));
+  second.reset();
+  Pump();
+  const size_t capture_mark = calls->size();
+  base::ScopedFD third = Connect();
+  ASSERT_TRUE(third.is_valid());
+  ASSERT_EQ(static_cast<ssize_t>(sizeof(capture) - 1),
+            send(third.get(), capture, sizeof(capture) - 1, 0));
+  Pump();
+  ASSERT_GT(calls->size(), capture_mark);
+  EXPECT_FALSE(calls->at(capture_mark));
 }
 
 }

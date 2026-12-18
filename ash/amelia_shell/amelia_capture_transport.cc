@@ -305,9 +305,12 @@ void AmeliaCaptureTransport::HandleCaptureRequest(int fd) {
   uint64_t generation = ++capture_generation_;
   client.capture_generation = generation;
   Client* client_ptr = &client;
-  CancelCallback cancel =
-      source_.Run(base::BindOnce(&AmeliaCaptureTransport::OnCaptureResult,
-                                 weak_factory_.GetWeakPtr(), fd, generation));
+  const bool consent_granted =
+      client.request == "stream\n" && client.stream_consent_granted;
+  CancelCallback cancel = source_.Run(
+      base::BindOnce(&AmeliaCaptureTransport::OnCaptureResult,
+                     weak_factory_.GetWeakPtr(), fd, generation),
+      consent_granted);
   auto still = clients_.find(fd);
   if (still != clients_.end() && still->second.get() == client_ptr &&
       cancel) {
@@ -381,6 +384,7 @@ void AmeliaCaptureTransport::OnCaptureResult(int fd,
     return;
   }
   if (client.request == "stream\n") {
+    client.stream_consent_granted = true;
     client.awaiting_capture = false;
     client.cancel_callback = CancelCallback();
     client.timeout.Start(

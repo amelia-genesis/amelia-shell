@@ -152,15 +152,16 @@ time.sleep(30)
             self.fail("required D-Bus integration tools are missing")
         flags = {}
         for kind in ("--cflags", "--libs"):
-            result = subprocess.run([pkg_config, kind, "dbus-1"], text=True, capture_output=True)
+            result = subprocess.run([pkg_config, kind, "dbus-1", "libpipewire-0.3", "libpng"], text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             flags[kind] = shlex.split(result.stdout)
         with tempfile.TemporaryDirectory() as temp:
             binary = pathlib.Path(temp) / "portal"
-            sources = [ROOT / "third_party/xdg-desktop-portal-ash" / name for name in ("portal.cpp", "daemon.cpp", "xdg-desktop-portal-ash.cpp")]
+            sources = [ROOT / "third_party/xdg-desktop-portal-ash" / name for name in ("portal.cpp", "daemon.cpp", "screencast_session.cpp", "xdg-desktop-portal-ash.cpp")]
             build = subprocess.run([compiler, "-std=c++17", *flags["--cflags"], *(str(path) for path in sources), "-o", str(binary), *flags["--libs"]], text=True, capture_output=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             script = r'''import ast
+import os
 import pathlib
 import subprocess
 import sys
@@ -172,8 +173,11 @@ from test_contract import stop_process
 
 binary = sys.argv[1]
 base = ["gdbus", "call", "--session", "--dest", "org.freedesktop.impl.portal.desktop.ash", "--object-path", "/org/freedesktop/portal/desktop", "--method"]
+env = dict(os.environ)
+env.pop("AMELIA_SESSION_DIR", None)
+env.pop("AMELIA_PORTAL_CAPTURE_SOCKET", None)
 with pathlib.Path(sys.argv[2]).open("w+") as log:
-    daemon = subprocess.Popen([binary], stdout=log, stderr=log)
+    daemon = subprocess.Popen([binary], stdout=log, stderr=log, env=env)
     try:
         for attempt in range(50):
             introspection = subprocess.run(base + ["org.freedesktop.DBus.Introspectable.Introspect"], text=True, capture_output=True, timeout=2)
@@ -184,15 +188,52 @@ with pathlib.Path(sys.argv[2]).open("w+") as log:
             time.sleep(0.05)
         assert introspection.returncode == 0, introspection.stderr
         xml = ET.fromstring(ast.literal_eval(introspection.stdout)[0])
-        assert {item.attrib["name"] for item in xml.findall("interface")} == {"org.freedesktop.DBus.Introspectable"}
+        interfaces = {item.attrib["name"] for item in xml.findall("interface")}
+        assert interfaces == {
+            "org.freedesktop.DBus.Introspectable",
+            "org.freedesktop.impl.portal.ScreenCast",
+            "org.freedesktop.impl.portal.Session",
+            "org.freedesktop.impl.portal.Request",
+        }, interfaces
+        methods = {
+            (iface.attrib["name"], method.attrib["name"])
+            for iface in xml.findall("interface")
+            for method in iface.findall("method")
+        }
+        assert methods == {
+            ("org.freedesktop.DBus.Introspectable", "Introspect"),
+            ("org.freedesktop.impl.portal.ScreenCast", "CreateSession"),
+            ("org.freedesktop.impl.portal.ScreenCast", "SelectSources"),
+            ("org.freedesktop.impl.portal.ScreenCast", "Start"),
+            ("org.freedesktop.impl.portal.Session", "Close"),
+            ("org.freedesktop.impl.portal.Request", "Close"),
+        }, methods
+        for removed in (
+            "org.freedesktop.impl.portal.Settings",
+            "org.freedesktop.impl.portal.Screenshot",
+            "org.freedesktop.impl.portal.Inhibit",
+            "org.freedesktop.impl.portal.Wallpaper",
+            "org.freedesktop.impl.portal.GlobalShortcuts",
+        ):
+            assert removed not in interfaces, removed
+        created = subprocess.run(
+            base + [
+                "org.freedesktop.impl.portal.ScreenCast.CreateSession",
+                "/org/freedesktop/portal/desktop/request/test/create",
+                "/org/freedesktop/portal/desktop/session/test/create",
+                "test.app",
+                "@a{sv} {}",
+            ],
+            text=True,
+            capture_output=True,
+            timeout=2,
+        )
+        assert created.returncode == 0, (created.stdout, created.stderr)
         calls = {
             "Settings.Read": ["org.freedesktop.appearance", "color-scheme"],
             "Settings.ReadAll": ["['org.freedesktop.appearance']"],
             "Screenshot.Screenshot": ["/request", "test.app", "", "{}"],
             "Screenshot.PickColor": ["/request", "test.app", "", "{}"],
-            "ScreenCast.CreateSession": ["/request", "/session", "test.app", "{}"],
-            "ScreenCast.SelectSources": ["/request", "/session", "test.app", "{}"],
-            "ScreenCast.Start": ["/request", "/session", "test.app", "", "{}"],
             "GlobalShortcuts.CreateSession": ["/request", "/session", "test.app", "{}"],
             "GlobalShortcuts.BindShortcuts": ["/request", "/session", "[]", "", "{}"],
             "GlobalShortcuts.ListShortcuts": ["/request", "/session"],

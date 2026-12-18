@@ -1090,6 +1090,57 @@ class ScreencastTest(unittest.TestCase):
     def portal_fd_count(self):
         return len(os.listdir(f"/proc/{self.portal.pid}/fd"))
 
+    def assert_started_session_revoked(
+        self,
+        connection,
+        session_path,
+        peer_connection,
+        consumer,
+        node_id,
+        closed,
+        reason,
+    ):
+        self.wait_until(
+            lambda: len(closed) == 1,
+            5,
+            f"Session Closed signal was not emitted on {reason}",
+        )
+        self.wait_until(
+            lambda: not self.node_present(node_id),
+            5,
+            f"producer node remained after {reason}",
+        )
+        self.wait_until(
+            lambda: peer_connection.closed.is_set(),
+            5,
+            f"capture peer connection remained open after {reason}",
+        )
+        self.wait_until(
+            lambda: f"session {session_path} closed" in self.portal_log(),
+            5,
+            f"portal did not log session close after {reason}",
+        )
+        self.pump(0.1)
+        count = len(consumer.frames())
+        self.pump(0.4)
+        self.assertEqual(
+            len(consumer.frames()),
+            count,
+            f"frames continued after {reason}",
+        )
+        self.assertEqual(
+            len(closed), 1, f"duplicate Session Closed signal after {reason}"
+        )
+        close_state = self.dbus_call(
+            connection, SESSION_INTERFACE, "Close", path=session_path, timeout=5
+        )
+        self.await_error(close_state, 3, f"Session.Close succeeded after {reason}")
+        self.assertEqual(
+            self.portal_log().count(f"session {session_path} closed"), 1
+        )
+        self.assertEqual(self.portal_node_names(), [])
+        self.assertIsNone(self.portal.poll(), self.portal_log())
+
     def test_start_requires_consent(self):
         self.start_harness()
         connection, session_path, app_id = self.create_session()
@@ -1297,6 +1348,28 @@ class ScreencastTest(unittest.TestCase):
         node_id, _, _ = self.parse_stream(results, 64, 48)
         consumer = self.spawn_consumer(node_id)
         self.wait_consumer_frame(consumer, color=(255, 0, 0, 255), width=64, height=48)
+        peer_connection.connection.close()
+        self.assert_started_session_revoked(
+            connection,
+            session_path,
+            peer_connection,
+            consumer,
+            node_id,
+            closed,
+            "capture source revocation for output removal",
+        )
+
+    def test_producer_node_removal_closes_session(self):
+        self.start_harness()
+        connection, session_path, peer_connection, _, results, _ = (
+            self.start_with_frame(
+                name="node_removed", width=64, height=48, rgb=(0, 0, 255)
+            )
+        )
+        closed = self.watch_closed(connection, session_path)
+        node_id, _, _ = self.parse_stream(results, 64, 48)
+        consumer = self.spawn_consumer(node_id)
+        self.wait_consumer_frame(consumer, color=(255, 0, 0, 255), width=64, height=48)
         destroyed = subprocess.run(
             ["pw-cli", "destroy", str(node_id)],
             env=self.env,
@@ -1307,27 +1380,59 @@ class ScreencastTest(unittest.TestCase):
         self.assertEqual(
             destroyed.returncode, 0, destroyed.stdout + destroyed.stderr
         )
-        self.wait_until(
-            lambda: len(closed) == 1,
-            5,
-            "Session Closed signal was not emitted on output removal",
+        self.assert_started_session_revoked(
+            connection,
+            session_path,
+            peer_connection,
+            consumer,
+            node_id,
+            closed,
+            "registry node removal",
         )
-        self.wait_until(
-            lambda: not self.node_present(node_id),
-            5,
-            "removed producer node remained in registry",
+
+    def test_capture_peer_eof_closes_started_session(self):
+        self.start_harness()
+        connection, session_path, peer_connection, _, results, _ = (
+            self.start_with_frame(
+                name="peer_eof", width=64, height=48, rgb=(0, 0, 255)
+            )
         )
-        self.wait_until(
-            lambda: peer_connection.closed.is_set(),
-            5,
-            "capture peer connection remained open after output removal",
+        closed = self.watch_closed(connection, session_path)
+        node_id, _, _ = self.parse_stream(results, 64, 48)
+        consumer = self.spawn_consumer(node_id)
+        self.wait_consumer_frame(consumer, color=(255, 0, 0, 255), width=64, height=48)
+        peer_connection.connection.close()
+        self.assert_started_session_revoked(
+            connection,
+            session_path,
+            peer_connection,
+            consumer,
+            node_id,
+            closed,
+            "capture peer EOF while Started",
         )
-        self.wait_until(
-            lambda: f"session {session_path} closed" in self.portal_log(),
-            5,
-            "portal did not close session after output removal",
+
+    def test_capture_peer_error_closes_started_session(self):
+        self.start_harness()
+        connection, session_path, peer_connection, _, results, _ = (
+            self.start_with_frame(
+                name="peer_error", width=64, height=48, rgb=(0, 0, 255)
+            )
         )
-        self.assertIsNone(self.portal.poll(), self.portal_log())
+        closed = self.watch_closed(connection, session_path)
+        node_id, _, _ = self.parse_stream(results, 64, 48)
+        consumer = self.spawn_consumer(node_id)
+        self.wait_consumer_frame(consumer, color=(255, 0, 0, 255), width=64, height=48)
+        peer_connection.send_error("ERR failed\n")
+        self.assert_started_session_revoked(
+            connection,
+            session_path,
+            peer_connection,
+            consumer,
+            node_id,
+            closed,
+            "capture peer ERR failed while Started",
+        )
 
     def test_resize_renegotiates_frames(self):
         self.start_harness()

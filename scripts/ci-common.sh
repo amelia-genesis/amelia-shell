@@ -26,7 +26,7 @@ install_helper_deps() {
   sudo apt-get update
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     build-essential meson ninja-build pkgconf python3 python3-jinja2 \
-    libdbus-1-dev libdrm-dev libgbm-dev libpixman-1-dev \
+    libdbus-1-dev libdrm-dev libgbm-dev libpipewire-0.3-dev libpng-dev libpixman-1-dev \
     libwayland-bin libwayland-dev wayland-protocols \
     libxcb1-dev libxcb-composite0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
     libxkbcommon-dev
@@ -43,7 +43,7 @@ install_deps() {
     libdrm-dev libevdev-dev libexpat1-dev libffi-dev libfontconfig1-dev \
     libfreetype-dev libgbm-dev libgl-dev libglib2.0-dev libgtk-3-dev \
     libharfbuzz-dev libinput-dev libkrb5-dev libnspr4-dev libnss3-dev \
-    libpam0g-dev libpango1.0-dev libpci-dev libpipewire-0.3-dev libpixman-1-dev libpulse-dev \
+    libpam0g-dev libpango1.0-dev libpci-dev libpipewire-0.3-dev libpng-dev libpixman-1-dev libpulse-dev \
     libseat-dev libsecret-1-dev libspeechd-dev libsystemd-dev libudev-dev \
     libusb-1.0-0-dev libva-dev libvulkan-dev libwayland-bin libwayland-dev wayland-protocols \
     libx11-dev libx11-xcb-dev libxcb-composite0-dev libxcb-dri3-dev libxcb-shape0-dev \
@@ -180,6 +180,7 @@ install_desktop_test_deps() {
   sudo apt-get update
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     cmake dbus dbus-x11 pkgconf python3 xauth xvfb \
+    libdbus-1-dev libpipewire-0.3-dev libpng-dev \
     libwayland-dev libwayland-bin wayland-protocols
 }
 

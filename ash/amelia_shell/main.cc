@@ -1445,6 +1445,63 @@ uint64_t ShowAmeliaCaptureConsentDialog(
   return serial;
 }
 
+void StartAmeliaCaptureRequest(
+    viz::mojom::FrameSinkManager* manager,
+    std::shared_ptr<ash::amelia::AmeliaCaptureTransport::ImageCallback>
+        shared) {
+  using CaptureResult = ash::amelia::AmeliaCaptureTransport::CaptureResult;
+  if (!manager) {
+    std::move(*shared).Run(CaptureResult::kFailed, {}, gfx::Size());
+    return;
+  }
+  aura::Window* root = ash::Shell::GetPrimaryRootWindow();
+  if (!root) {
+    std::move(*shared).Run(CaptureResult::kFailed, {}, gfx::Size());
+    return;
+  }
+  auto request = std::make_unique<viz::CopyOutputRequest>(
+      viz::CopyOutputRequest::ResultFormat::RGBA,
+      viz::CopyOutputRequest::ResultDestination::kSystemMemory,
+      base::BindOnce(
+          [](std::shared_ptr<
+                 ash::amelia::AmeliaCaptureTransport::ImageCallback>
+                 shared,
+             std::unique_ptr<viz::CopyOutputResult> result) {
+            using CaptureResult =
+                ash::amelia::AmeliaCaptureTransport::CaptureResult;
+            if (!result || result->IsEmpty()) {
+              std::move(*shared).Run(CaptureResult::kFailed, {},
+                                     gfx::Size());
+              return;
+            }
+            SkBitmap bitmap =
+                result->ScopedAccessSkBitmap().GetOutScopedBitmap();
+            if (bitmap.empty()) {
+              std::move(*shared).Run(CaptureResult::kFailed, {},
+                                     gfx::Size());
+              return;
+            }
+            sk_sp<SkData> data = SkPngEncoder::Encode(
+                bitmap.pixmap(), SkPngEncoder::Options());
+            if (!data || data->isEmpty()) {
+              std::move(*shared).Run(CaptureResult::kFailed, {},
+                                     gfx::Size());
+              return;
+            }
+            const uint8_t* begin =
+                static_cast<const uint8_t*>(data->data());
+            std::vector<uint8_t> image(begin, begin + data->size());
+            std::move(*shared).Run(
+                CaptureResult::kSuccess, std::move(image),
+                gfx::Size(bitmap.width(), bitmap.height()));
+          },
+          shared));
+  request->set_result_task_runner(
+      base::SequencedTaskRunner::GetCurrentDefault());
+  manager->RequestCopyOfOutput(root->GetSurfaceId(), std::move(request),
+                               false, base::Seconds(5));
+}
+
 }
 
 class AmeliaSessionLockUi final : public ash::amelia::AmeliaSessionLock::LockUi {
@@ -2033,11 +2090,16 @@ int main(int argc, char** argv) {
       (!nested_x11 || cmd->HasSwitch("amelia-allow-nested-lock"));
   auto capture_source = base::BindRepeating(
       [](viz::mojom::FrameSinkManager* manager,
-         ash::amelia::AmeliaCaptureTransport::ImageCallback callback)
+         ash::amelia::AmeliaCaptureTransport::ImageCallback callback,
+         bool consent_granted)
           -> ash::amelia::AmeliaCaptureTransport::CancelCallback {
         auto shared = std::make_shared<
             ash::amelia::AmeliaCaptureTransport::ImageCallback>(
             std::move(callback));
+        if (consent_granted) {
+          StartAmeliaCaptureRequest(manager, std::move(shared));
+          return ash::amelia::AmeliaCaptureTransport::CancelCallback();
+        }
         uint64_t serial = ShowAmeliaCaptureConsentDialog(base::BindOnce(
             [](viz::mojom::FrameSinkManager* manager,
                std::shared_ptr<
@@ -2051,60 +2113,7 @@ int main(int argc, char** argv) {
                                        gfx::Size());
                 return;
               }
-              if (!manager) {
-                std::move(*shared).Run(CaptureResult::kFailed, {},
-                                       gfx::Size());
-                return;
-              }
-              aura::Window* root = ash::Shell::GetPrimaryRootWindow();
-              if (!root) {
-                std::move(*shared).Run(CaptureResult::kFailed, {},
-                                       gfx::Size());
-                return;
-              }
-              auto request = std::make_unique<viz::CopyOutputRequest>(
-                  viz::CopyOutputRequest::ResultFormat::RGBA,
-                  viz::CopyOutputRequest::ResultDestination::kSystemMemory,
-                  base::BindOnce(
-                      [](std::shared_ptr<
-                             ash::amelia::AmeliaCaptureTransport::ImageCallback>
-                             shared,
-                         std::unique_ptr<viz::CopyOutputResult> result) {
-                        using CaptureResult =
-                            ash::amelia::AmeliaCaptureTransport::CaptureResult;
-                        if (!result || result->IsEmpty()) {
-                          std::move(*shared).Run(CaptureResult::kFailed, {},
-                                                 gfx::Size());
-                          return;
-                        }
-                        SkBitmap bitmap =
-                            result->ScopedAccessSkBitmap().GetOutScopedBitmap();
-                        if (bitmap.empty()) {
-                          std::move(*shared).Run(CaptureResult::kFailed, {},
-                                                 gfx::Size());
-                          return;
-                        }
-                        sk_sp<SkData> data = SkPngEncoder::Encode(
-                            bitmap.pixmap(), SkPngEncoder::Options());
-                        if (!data || data->isEmpty()) {
-                          std::move(*shared).Run(CaptureResult::kFailed, {},
-                                                 gfx::Size());
-                          return;
-                        }
-                        const uint8_t* begin =
-                            static_cast<const uint8_t*>(data->data());
-                        std::vector<uint8_t> image(begin,
-                                                   begin + data->size());
-                        std::move(*shared).Run(
-                            CaptureResult::kSuccess, std::move(image),
-                            gfx::Size(bitmap.width(), bitmap.height()));
-                      },
-                      shared));
-              request->set_result_task_runner(
-                  base::SequencedTaskRunner::GetCurrentDefault());
-              manager->RequestCopyOfOutput(root->GetSurfaceId(),
-                                           std::move(request), false,
-                                           base::Seconds(5));
+              StartAmeliaCaptureRequest(manager, std::move(shared));
             },
             manager, shared));
         return base::BindOnce(

@@ -34,7 +34,7 @@ class AmeliaCaptureTransport {
       const gfx::Size& size)>;
   using CancelCallback = base::OnceClosure;
   using CaptureSource =
-      base::RepeatingCallback<CancelCallback(ImageCallback)>;
+      base::RepeatingCallback<CancelCallback(ImageCallback, bool)>;
   using PeerLookup = base::RepeatingCallback<std::optional<uid_t>(int)>;
 
   AmeliaCaptureTransport();
@@ -58,6 +58,7 @@ class AmeliaCaptureTransport {
     base::OneShotTimer timeout;
     std::string request;
     bool awaiting_capture = false;
+    bool stream_consent_granted = false;
     uint64_t capture_generation = 0;
     CancelCallback cancel_callback;
   };

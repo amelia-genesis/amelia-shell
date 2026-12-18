@@ -15,32 +15,48 @@ bus under `org.freedesktop.impl.portal.desktop.ash`:
   `AvailableCursorModes`, and `version`.
 - `org.freedesktop.impl.portal.Session` at the session object path with `Close`
   and the `Closed` signal.
-- `org.freedesktop.impl.portal.Request` at each request handle with `Close`.
+- `org.freedesktop.impl.portal.Request` for pending requests with `Close`.
+  For ScreenCast only `Start` registers its request handle; `CreateSession`
+  and `SelectSources` accept and ignore their request handle. The registered
+  `Start` request handle exists only while `Start` is pending, and
+  `Request.Close` cancels it and closes the session. Screenshot registers its
+  request handle on the screenshot path and `Request.Close` cancels that
+  pending screenshot.
+
+Introspection advertises only dispatched interfaces and methods:
+`org.freedesktop.DBus.Introspectable`, `Screenshot.Screenshot` when the
+capture endpoint is configured, `ScreenCast` (`CreateSession`,
+`SelectSources`, `Start` and its properties), `Session`, and `Request`.
+`Settings`, `Inhibit`, `Wallpaper`, `GlobalShortcuts`, and
+`Screenshot.PickColor` are not advertised and return `UnknownMethod`.
 
 Sessions move through `Created`, `SourcesSelected`, `Started`, and `Closed`.
-`SelectSources` accepts only monitor sources (`types` bit 0) and embedded
-cursor mode (`cursor_mode` 1); other selections return response 2. `Start`
-does not complete until the shell capture source delivers an explicitly
-consented frame. The reply contains the standard `streams` array of
-`(u a{sv})` entries with a real PipeWire node id, `position`, `size`,
-`source_type` 1, `mapping_id`, and `pipewire-serial`; the legacy fabricated
-`pipe_wire_node_id` result is gone.
+`SelectSources` accepts only monitor sources (`types` bit 0) and hidden cursor
+mode (`cursor_mode` 1); other selections, including embedded cursor mode
+(`cursor_mode` 2), return response 2. `Start` does not complete until the shell
+capture source delivers an explicitly consented frame. The reply contains the
+standard `streams` array of `(u a{sv})` entries with a real PipeWire node id,
+`position`, `size`, `source_type` 1, `mapping_id`, and `pipewire-serial`; the
+legacy fabricated `pipe_wire_node_id` result is gone.
 
 The session-side capture transport at `AMELIA_SESSION_DIR/capture.sock` (or
 `AMELIA_PORTAL_CAPTURE_SOCKET`) accepts `capture\n` for one screenshot and
-`stream\n` for continuous monitor frames. Frames are CPU-copied BGRA buffers
-at the negotiated size; this baseline does not claim zero-copy. The portal
-publishes one PipeWire video producer node per started session using system
-`libpipewire-0.3` and SPA headers, and the node exists in the registry before
-`Start` replies.
+`stream\n` for continuous monitor frames. One consent approval covers all
+frames of a single stream until that client disconnects or closes, the session
+locks, or an error occurs; every new stream or capture client is prompted
+again, while single capture keeps the existing per-request consent behavior.
+Frames are CPU-copied BGRA buffers at the negotiated size; this baseline does
+not claim zero-copy. The portal publishes one PipeWire video producer node per
+started session using system `libpipewire-0.3` and SPA headers, and the node
+exists in the registry before `Start` replies.
 
 Source ownership is enforced on the bus: only the caller that created a
 session or request may close it. Lock (`SetLocked` or the portal receiving an
 `ERR locked` frame) stops delivery, removes the producer node, closes the
 capture connection, and emits `Closed`. Removing the producer node from the
-registry, a capture peer disconnect, or caller disconnect also closes the
-session and revokes the source. Repeated `Close` calls fail after the first
-without leaking descriptors.
+registry, capture peer disconnect or `ERR failed` while `Started`, or caller
+disconnect also closes the session and revokes the source. Repeated `Close`
+calls fail after the first without leaking descriptors.
 
 Restricted PipeWire remote access is not advertised. `ash.portal` keeps
 `Interfaces=` unadvertised in this task; routing and browser advertisement are
@@ -68,7 +84,9 @@ temporary directories, starts a private `dbus-daemon` and a private `pipewire`
 instance under a temporary `XDG_RUNTIME_DIR`, and uses a temporary capture
 socket. It never touches the system portal daemon, the system PipeWire daemon,
 or a real display session. A missing prerequisite fails the affected tests
-loudly; tests are not skipped or mocked into a pass.
+loudly; tests are not skipped or mocked into a pass. These tests use a fake
+capture peer with the real private PipeWire daemon; real shell-to-portal
+streaming was not run in this environment and remains a manual gate.
 
 Required behavioral tests:
 
@@ -82,10 +100,19 @@ Required behavioral tests:
   capture connection, stops frames, and rejects a second `Close`.
 - `test_lock_stops_delivery`: an `ERR locked` frame emits `Closed`, removes the
   node, and stops frame delivery.
-- `test_output_removed_closes_session`: destroying the registry node emits
-  `Closed` and closes the capture connection.
+- `test_output_removed_closes_session`: capture-source revocation after
+  `Started` emits one `Closed`, removes the producer node, stops frame
+  delivery, closes the capture connection, and rejects `Session.Close`. Real
+  compositor output removal is not available in this environment and remains
+  a manual Task 3 gate.
+- `test_capture_peer_eof_closes_started_session`: capture peer EOF while
+  `Started` emits exactly one `Closed`, removes the producer node, stops
+  consumer frames, closes the peer connection, and cleans up the session.
+- `test_capture_peer_error_closes_started_session`: `ERR failed` from the
+  capture peer while `Started` produces the same single-close revocation.
 
-Additional coverage: `test_resize_renegotiates_frames`,
+Additional coverage: `test_producer_node_removal_closes_session`,
+`test_resize_renegotiates_frames`,
 `test_producer_backpressure_keeps_delivery_healthy`,
 `test_pending_start_close_and_errors`, `test_unsupported_sources_rejected`,
 `test_caller_disconnect_closes_session`, `test_daemon_shutdown_removes_node`,
@@ -94,7 +121,9 @@ and `test_repeated_close_without_leaks`.
 ## Manual acceptance
 
 Until the portal routing task lands, manual browser sharing is recorded in the
-routing task and is not claimed here. When manually checking this baseline:
+routing task and is not claimed here. Real shell-to-portal streaming, real
+compositor output removal, and the consent dialog were not executed in this
+environment. When manually checking this baseline in a real session:
 
 1. Start the shell session with a running PipeWire session and
    `AMELIA_SESSION_DIR` pointing at the session directory containing

@@ -958,9 +958,7 @@ void PortalDaemon::FinishScreenshotRequest(DBusConnection* connection,
 // ---- ScreenCast ----
 
 std::string PortalDaemon::ScreenCastCreateSession() {
-  char buf[64];
-  std::snprintf(buf, sizeof(buf), "/org/freedesktop/portal/screencast/session/%u", next_screencast_session_id_++);
-  return buf;
+  return "/org/freedesktop/portal/screencast/session/1";
 }
 
 Dict PortalDaemon::ScreenCastSelectSources(const std::string& session_id) {
@@ -1043,41 +1041,24 @@ std::string PortalDaemon::GenerateIntrospectionXML() const {
   xml += "      <arg name=\"xml_data\" type=\"s\" direction=\"out\"/>\n";
   xml += "    </method>\n";
   xml += "  </interface>\n";
-  xml += "  <interface name=\"org.freedesktop.impl.portal.Settings\">\n";
-  xml += "    <method name=\"Read\">\n";
-  xml += "      <arg name=\"namespace\" type=\"s\" direction=\"in\"/>\n";
-  xml += "      <arg name=\"key\" type=\"s\" direction=\"in\"/>\n";
-  xml += "      <arg name=\"value\" type=\"v\" direction=\"out\"/>\n";
-  xml += "    </method>\n";
-  xml += "    <method name=\"ReadAll\">\n";
-  xml += "      <arg name=\"namespace\" type=\"s\" direction=\"in\"/>\n";
-  xml += "      <arg name=\"value\" type=\"a{sv}\" direction=\"out\"/>\n";
-  xml += "    </method>\n";
-  xml += "    <signal name=\"SettingChanged\">\n";
-  xml += "      <arg name=\"namespace\" type=\"s\"/>\n";
-  xml += "      <arg name=\"key\" type=\"s\"/>\n";
-  xml += "      <arg name=\"value\" type=\"v\"/>\n";
-  xml += "    </signal>\n";
-  xml += "  </interface>\n";
-  xml += "  <interface name=\"org.freedesktop.impl.portal.Screenshot\">\n";
-  xml += "    <method name=\"Screenshot\">\n";
-  xml += "      <arg name=\"handle\" type=\"o\" direction=\"in\"/>\n";
-  xml += "      <arg name=\"app_id\" type=\"s\" direction=\"in\"/>\n";
-  xml += "      <arg name=\"parent_window\" type=\"s\" direction=\"in\"/>\n";
-  xml += "      <arg name=\"options\" type=\"a{sv}\" direction=\"in\"/>\n";
-  xml += "      <arg name=\"response\" type=\"u\" direction=\"out\"/>\n";
-  xml += "      <arg name=\"results\" type=\"a{sv}\" direction=\"out\"/>\n";
-  xml += "    </method>\n";
-  xml += "    <method name=\"PickColor\">\n";
-  xml += "      <arg name=\"handle\" type=\"o\" direction=\"in\"/>\n";
-  xml += "      <arg name=\"app_id\" type=\"s\" direction=\"in\"/>\n";
-  xml += "      <arg name=\"parent_window\" type=\"s\" direction=\"in\"/>\n";
-  xml += "      <arg name=\"options\" type=\"a{sv}\" direction=\"in\"/>\n";
-  xml += "      <arg name=\"response\" type=\"u\" direction=\"out\"/>\n";
-  xml += "      <arg name=\"results\" type=\"a{sv}\" direction=\"out\"/>\n";
-  xml += "    </method>\n";
-  xml += "  </interface>\n";
-  xml += "  <interface name=\"org.freedesktop.impl.portal.ScreenCast\">\n";
+  const std::string impl_name = "org.freedesktop.impl.portal.";
+  if (!CaptureSocketPath().empty()) {
+    xml += "  <interface name=\"";
+    xml += kInterfaceScreenshot;
+    xml += "\">\n";
+    xml += "    <method name=\"Screenshot\">\n";
+    xml += "      <arg name=\"handle\" type=\"o\" direction=\"in\"/>\n";
+    xml += "      <arg name=\"app_id\" type=\"s\" direction=\"in\"/>\n";
+    xml += "      <arg name=\"parent_window\" type=\"s\" direction=\"in\"/>\n";
+    xml += "      <arg name=\"options\" type=\"a{sv}\" direction=\"in\"/>\n";
+    xml += "      <arg name=\"response\" type=\"u\" direction=\"out\"/>\n";
+    xml += "      <arg name=\"results\" type=\"a{sv}\" direction=\"out\"/>\n";
+    xml += "    </method>\n";
+    xml += "  </interface>\n";
+  }
+  xml += "  <interface name=\"";
+  xml += kInterfaceScreenCast;
+  xml += "\">\n";
   xml += "    <method name=\"CreateSession\">\n";
   xml += "      <arg name=\"handle\" type=\"o\" direction=\"in\"/>\n";
   xml += "      <arg name=\"session_handle\" type=\"o\" direction=\"in\"/>\n";
@@ -1107,37 +1088,16 @@ std::string PortalDaemon::GenerateIntrospectionXML() const {
   xml += "    <property name=\"AvailableCursorModes\" type=\"u\" access=\"read\"/>\n";
   xml += "    <property name=\"version\" type=\"u\" access=\"read\"/>\n";
   xml += "  </interface>\n";
-  xml += "  <interface name=\"org.freedesktop.impl.portal.Inhibit\">\n";
-  xml += "    <method name=\"Inhibit\">\n";
-  xml += "      <arg name=\"app_id\" type=\"s\" direction=\"in\"/>\n";
-  xml += "      <arg name=\"reason\" type=\"s\" direction=\"in\"/>\n";
-  xml += "      <arg name=\"options\" type=\"a{sv}\" direction=\"in\"/>\n";
-  xml += "      <arg name=\"inhibit_id\" type=\"u\" direction=\"out\"/>\n";
-  xml += "    </method>\n";
-  xml += "  </interface>\n";
-  xml += "  <interface name=\"org.freedesktop.impl.portal.Wallpaper\">\n";
-  xml += "    <method name=\"SetWallpaperURI\">\n";
-  xml += "      <arg name=\"parent_window\" type=\"s\" direction=\"in\"/>\n";
-  xml += "      <arg name=\"uri\" type=\"s\" direction=\"in\"/>\n";
-  xml += "      <arg name=\"options\" type=\"a{sv}\" direction=\"in\"/>\n";
-  xml += "    </method>\n";
-  xml += "  </interface>\n";
-  xml += "  <interface name=\"org.freedesktop.impl.portal.GlobalShortcuts\">\n";
-  xml += "    <method name=\"CreateSession\">\n";
-  xml += "      <arg name=\"handle\" type=\"o\" direction=\"in\"/>\n";
-  xml += "      <arg name=\"session_handle\" type=\"o\" direction=\"in\"/>\n";
-  xml += "      <arg name=\"app_id\" type=\"s\" direction=\"in\"/>\n";
-  xml += "      <arg name=\"options\" type=\"a{sv}\" direction=\"in\"/>\n";
-  xml += "      <arg name=\"response\" type=\"u\" direction=\"out\"/>\n";
-  xml += "      <arg name=\"results\" type=\"a{sv}\" direction=\"out\"/>\n";
-  xml += "    </method>\n";
-  xml += "  </interface>\n";
-  xml += "  <interface name=\"org.freedesktop.impl.portal.Session\">\n";
+  xml += "  <interface name=\"";
+  xml += impl_name + "Session";
+  xml += "\">\n";
   xml += "    <method name=\"Close\"/>\n";
   xml += "    <signal name=\"Closed\"/>\n";
   xml += "    <property name=\"version\" type=\"u\" access=\"read\"/>\n";
   xml += "  </interface>\n";
-  xml += "  <interface name=\"org.freedesktop.impl.portal.Request\">\n";
+  xml += "  <interface name=\"";
+  xml += impl_name + "Request";
+  xml += "\">\n";
   xml += "    <method name=\"Close\"/>\n";
   xml += "  </interface>\n";
   xml += "</node>\n";

@@ -174,8 +174,6 @@ class PortalDaemon {
   std::string accent_color_ = "blue";
   int contrast_ = 0;                 // 0 = none, 1 = high, 2 = low
 
-  dbus_uint32_t next_screencast_session_id_ = 1;
-  dbus_uint32_t next_pipe_wire_node_id_ = 100;
   dbus_uint32_t next_inhibit_id_ = 1;
   dbus_uint32_t next_globalshortcuts_session_id_ = 1;
   dbus_uint32_t active_inhibitors_ = 0;
