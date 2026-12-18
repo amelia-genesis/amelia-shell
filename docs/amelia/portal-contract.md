@@ -36,9 +36,11 @@ argument types are also rejected with `InvalidArgs`.
 (`<dir>/capture.sock`). Without either variable the daemon returns
 `org.freedesktop.DBus.Error.UnknownMethod`, preserving the existing contract
 when no capture session is running. `third_party/xdg-desktop-portal-ash/ash.portal`
-leaves `Interfaces=` empty, so Screenshot and the other backend interfaces are
-left unadvertised; `docs/amelia/capabilities.json` marks `portal.screenshot`
-unavailable, and no advertisement change is made here. Advertisement should
+advertises only `org.freedesktop.impl.portal.ScreenCast` and deliberately omits
+Screenshot and the other backend interfaces, so Screenshot stays unadvertised;
+`docs/amelia/capabilities.json` marks `portal.screenshot` unavailable, and no
+advertisement change is made here. See `docs/amelia/screenshare-acceptance.md`
+for the screencast contract. Advertisement should
 only be enabled after the private-bus and real screenshot integration checks
 have passed; see the evidence section below.
 

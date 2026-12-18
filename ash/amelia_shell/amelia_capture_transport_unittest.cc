@@ -26,6 +26,9 @@
 namespace ash::amelia {
 namespace {
 
+using ConsentCall =
+    std::pair<bool, AmeliaCaptureTransport::CaptureKind>;
+
 class AmeliaCaptureTransportTest : public testing::Test {
  protected:
   void SetUp() override {
@@ -70,7 +73,8 @@ TEST_F(AmeliaCaptureTransportTest, LockCancelsPendingCapture) {
   AmeliaCaptureTransport transport(base::BindRepeating(
       [](std::shared_ptr<std::optional<AmeliaCaptureTransport::ImageCallback>>
              pending,
-         AmeliaCaptureTransport::ImageCallback callback, bool)
+         AmeliaCaptureTransport::ImageCallback callback, bool,
+         AmeliaCaptureTransport::CaptureKind)
           -> AmeliaCaptureTransport::CancelCallback {
         *pending = std::move(callback);
         return AmeliaCaptureTransport::CancelCallback();
@@ -113,12 +117,13 @@ TEST_F(AmeliaCaptureTransportTest, LockCancelsPendingCapture) {
 }
 
 TEST_F(AmeliaCaptureTransportTest, StreamConsentIsGrantedOncePerClient) {
-  auto calls = std::make_shared<std::vector<bool>>();
+  auto calls = std::make_shared<std::vector<ConsentCall>>();
   AmeliaCaptureTransport transport(base::BindRepeating(
-      [](std::shared_ptr<std::vector<bool>> calls,
-         AmeliaCaptureTransport::ImageCallback callback, bool consent_granted)
+      [](std::shared_ptr<std::vector<ConsentCall>> calls,
+         AmeliaCaptureTransport::ImageCallback callback, bool consent_granted,
+         AmeliaCaptureTransport::CaptureKind kind)
           -> AmeliaCaptureTransport::CancelCallback {
-        calls->push_back(consent_granted);
+        calls->emplace_back(consent_granted, kind);
         std::move(callback)
             .Run(AmeliaCaptureTransport::CaptureResult::kSuccess, {1, 2, 3},
                  gfx::Size(1, 1));
@@ -134,9 +139,12 @@ TEST_F(AmeliaCaptureTransportTest, StreamConsentIsGrantedOncePerClient) {
             send(first.get(), stream, sizeof(stream) - 1, 0));
   Pump();
   ASSERT_GE(calls->size(), 2u);
-  EXPECT_FALSE((*calls)[0]);
+  EXPECT_FALSE(calls->at(0).first);
+  EXPECT_EQ(calls->at(0).second, AmeliaCaptureTransport::CaptureKind::kStream);
   for (size_t i = 1; i < calls->size(); ++i) {
-    EXPECT_TRUE((*calls)[i]);
+    EXPECT_TRUE(calls->at(i).first);
+    EXPECT_EQ(calls->at(i).second,
+              AmeliaCaptureTransport::CaptureKind::kStream);
   }
   first.reset();
   Pump();
@@ -147,7 +155,9 @@ TEST_F(AmeliaCaptureTransportTest, StreamConsentIsGrantedOncePerClient) {
             send(second.get(), stream, sizeof(stream) - 1, 0));
   Pump();
   ASSERT_GT(calls->size(), new_stream_mark);
-  EXPECT_FALSE(calls->at(new_stream_mark));
+  EXPECT_FALSE(calls->at(new_stream_mark).first);
+  EXPECT_EQ(calls->at(new_stream_mark).second,
+            AmeliaCaptureTransport::CaptureKind::kStream);
   second.reset();
   Pump();
   const size_t capture_mark = calls->size();
@@ -157,7 +167,9 @@ TEST_F(AmeliaCaptureTransportTest, StreamConsentIsGrantedOncePerClient) {
             send(third.get(), capture, sizeof(capture) - 1, 0));
   Pump();
   ASSERT_GT(calls->size(), capture_mark);
-  EXPECT_FALSE(calls->at(capture_mark));
+  EXPECT_FALSE(calls->at(capture_mark).first);
+  EXPECT_EQ(calls->at(capture_mark).second,
+            AmeliaCaptureTransport::CaptureKind::kSnapshot);
 }
 
 }

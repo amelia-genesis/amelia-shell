@@ -305,12 +305,14 @@ void AmeliaCaptureTransport::HandleCaptureRequest(int fd) {
   uint64_t generation = ++capture_generation_;
   client.capture_generation = generation;
   Client* client_ptr = &client;
+  const bool is_stream = client.request == "stream\n";
   const bool consent_granted =
-      client.request == "stream\n" && client.stream_consent_granted;
+      is_stream && client.stream_consent_granted;
   CancelCallback cancel = source_.Run(
       base::BindOnce(&AmeliaCaptureTransport::OnCaptureResult,
                      weak_factory_.GetWeakPtr(), fd, generation),
-      consent_granted);
+      consent_granted,
+      is_stream ? CaptureKind::kStream : CaptureKind::kSnapshot);
   auto still = clients_.find(fd);
   if (still != clients_.end() && still->second.get() == client_ptr &&
       cancel) {

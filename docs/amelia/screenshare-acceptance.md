@@ -45,7 +45,12 @@ The session-side capture transport at `AMELIA_SESSION_DIR/capture.sock` (or
 frames of a single stream until that client disconnects or closes, the session
 locks, or an error occurs; every new stream or capture client is prompted
 again, while single capture keeps the existing per-request consent behavior.
-Frames are CPU-copied BGRA buffers at the negotiated size; this baseline does
+The shell consent dialog distinguishes snapshot from stream requests: stream
+consent states that frames are shared continuously with the requesting
+application until it stops sharing, disconnects, the session locks, or the user
+cancels. There is no persistent shell indicator while sharing is active yet;
+that visibility gap is a known limitation and remains part of the manual
+acceptance gate. Frames are CPU-copied BGRA buffers at the negotiated size; this baseline does
 not claim zero-copy. The portal publishes one PipeWire video producer node per
 started session using system `libpipewire-0.3` and SPA headers, and the node
 exists in the registry before `Start` replies.

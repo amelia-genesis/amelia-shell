@@ -1329,9 +1329,13 @@ class AmeliaCaptureConsentView final : public views::WidgetDelegate,
   METADATA_HEADER(AmeliaCaptureConsentView, views::View)
 
  public:
-  explicit AmeliaCaptureConsentView(base::OnceCallback<void(bool)> on_done)
+  AmeliaCaptureConsentView(
+      base::OnceCallback<void(bool)> on_done,
+      ash::amelia::AmeliaCaptureTransport::CaptureKind kind)
       : on_done_(std::move(on_done)) {
-    SetTitle(u"Allow screen capture?");
+    const bool stream =
+        kind == ash::amelia::AmeliaCaptureTransport::CaptureKind::kStream;
+    SetTitle(stream ? u"Allow screen sharing?" : u"Allow screen capture?");
     SetCanResize(false);
     SetCanMaximize(false);
     SetCanMinimize(false);
@@ -1344,11 +1348,17 @@ class AmeliaCaptureConsentView final : public views::WidgetDelegate,
     layout->set_cross_axis_alignment(
         views::BoxLayout::CrossAxisAlignment::kStretch);
     auto* title = AddChildView(std::make_unique<views::Label>(
-        u"A portal requested a screenshot of your screen."));
+        stream ? u"A portal requested to share your screen continuously while "
+                 u"the requesting application is connected."
+               : u"A portal requested a screenshot of your screen."));
     title->SetHorizontalAlignment(gfx::ALIGN_LEFT);
     title->SetEnabledColor(cros_tokens::kCrosSysOnSurface);
     auto* detail = AddChildView(std::make_unique<views::Label>(
-        u"The image will be shared only with the requesting application."));
+        stream ? u"Frames will be shared with the requesting application until "
+                 u"it stops sharing, disconnects, the session locks, or you "
+                 u"cancel."
+               : u"The image will be shared only with the requesting "
+                 u"application."));
     detail->SetHorizontalAlignment(gfx::ALIGN_LEFT);
     detail->SetEnabledColor(cros_tokens::kCrosSysOnSurfaceVariant);
     auto* buttons = AddChildView(std::make_unique<views::View>());
@@ -1415,7 +1425,8 @@ void CancelAmeliaCaptureConsentDialog() {
 }
 
 uint64_t ShowAmeliaCaptureConsentDialog(
-    base::OnceCallback<void(bool)> on_done) {
+    base::OnceCallback<void(bool)> on_done,
+    ash::amelia::AmeliaCaptureTransport::CaptureKind kind) {
   if (!ash::Shell::HasInstance()) {
     std::move(on_done).Run(false);
     return 0;
@@ -1431,7 +1442,7 @@ uint64_t ShowAmeliaCaptureConsentDialog(
   gfx::Rect bounds(work_area.x() + (work_area.width() - width) / 2,
                    work_area.y() + (work_area.height() - height) / 2, width,
                    height);
-  auto* view = new AmeliaCaptureConsentView(std::move(on_done));
+  auto* view = new AmeliaCaptureConsentView(std::move(on_done), kind);
   views::Widget* widget = views::Widget::CreateWindowWithContext(
       view, ash::Shell::GetRootWindowForNewWindows(), bounds);
   g_capture_consent_widget = widget;
@@ -2091,7 +2102,8 @@ int main(int argc, char** argv) {
   auto capture_source = base::BindRepeating(
       [](viz::mojom::FrameSinkManager* manager,
          ash::amelia::AmeliaCaptureTransport::ImageCallback callback,
-         bool consent_granted)
+         bool consent_granted,
+         ash::amelia::AmeliaCaptureTransport::CaptureKind kind)
           -> ash::amelia::AmeliaCaptureTransport::CancelCallback {
         auto shared = std::make_shared<
             ash::amelia::AmeliaCaptureTransport::ImageCallback>(
@@ -2100,22 +2112,24 @@ int main(int argc, char** argv) {
           StartAmeliaCaptureRequest(manager, std::move(shared));
           return ash::amelia::AmeliaCaptureTransport::CancelCallback();
         }
-        uint64_t serial = ShowAmeliaCaptureConsentDialog(base::BindOnce(
-            [](viz::mojom::FrameSinkManager* manager,
-               std::shared_ptr<
-                   ash::amelia::AmeliaCaptureTransport::ImageCallback>
-                   shared,
-               bool allowed) {
-              using CaptureResult =
-                  ash::amelia::AmeliaCaptureTransport::CaptureResult;
-              if (!allowed) {
-                std::move(*shared).Run(CaptureResult::kCancelled, {},
-                                       gfx::Size());
-                return;
-              }
-              StartAmeliaCaptureRequest(manager, std::move(shared));
-            },
-            manager, shared));
+        uint64_t serial = ShowAmeliaCaptureConsentDialog(
+            base::BindOnce(
+                [](viz::mojom::FrameSinkManager* manager,
+                   std::shared_ptr<
+                       ash::amelia::AmeliaCaptureTransport::ImageCallback>
+                       shared,
+                   bool allowed) {
+                  using CaptureResult =
+                      ash::amelia::AmeliaCaptureTransport::CaptureResult;
+                  if (!allowed) {
+                    std::move(*shared).Run(CaptureResult::kCancelled, {},
+                                           gfx::Size());
+                    return;
+                  }
+                  StartAmeliaCaptureRequest(manager, std::move(shared));
+                },
+                manager, shared),
+            kind);
         return base::BindOnce(
             [](uint64_t serial) {
               if (serial != 0 && serial == g_capture_consent_serial) {

@@ -28,13 +28,17 @@ class AmeliaCaptureTransport {
     kCancelled,
     kFailed,
   };
+  enum class CaptureKind {
+    kSnapshot,
+    kStream,
+  };
   using ImageCallback = base::OnceCallback<void(
       CaptureResult result,
       std::vector<uint8_t> image,
       const gfx::Size& size)>;
   using CancelCallback = base::OnceClosure;
   using CaptureSource =
-      base::RepeatingCallback<CancelCallback(ImageCallback, bool)>;
+      base::RepeatingCallback<CancelCallback(ImageCallback, bool, CaptureKind)>;
   using PeerLookup = base::RepeatingCallback<std::optional<uid_t>(int)>;
 
   AmeliaCaptureTransport();
