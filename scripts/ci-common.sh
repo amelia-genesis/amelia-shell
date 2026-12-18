@@ -179,7 +179,9 @@ package_deb() {
 install_desktop_test_deps() {
   sudo apt-get update
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    cmake dbus dbus-x11 pkgconf python3 xauth xvfb \
+    build-essential cmake dbus dbus-daemon dbus-x11 gir1.2-glib-2.0 pkgconf \
+    pipewire pipewire-bin python3 python3-dbus python3-gi xauth xdotool \
+    xdg-desktop-portal xvfb \
     libdbus-1-dev libpipewire-0.3-dev libpng-dev \
     libwayland-dev libwayland-bin wayland-protocols
 }
@@ -205,6 +207,57 @@ test_desktop_supervision() {
 
 test_desktop_unit() {
   python3 -m unittest discover -s tests/desktop -p 'test_*.py' -v
+}
+
+test_install_layout() {
+  python3 -u -m unittest discover -s tests/desktop -p test_install_layout.py -v
+}
+
+desktop_portal_prerequisites() {
+  local missing=()
+  local tool
+  for tool in make pkg-config dbus-daemon pipewire pw-dump pw-link pw-cli Xvfb xdotool; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      missing+=("$tool")
+    fi
+  done
+  if [[ ! -x /usr/libexec/xdg-desktop-portal && ! -x /usr/lib/xdg-desktop-portal ]] && ! command -v xdg-desktop-portal >/dev/null 2>&1; then
+    missing+=("xdg-desktop-portal")
+  fi
+  if ! command -v c++ >/dev/null 2>&1 && ! command -v g++ >/dev/null 2>&1 && ! command -v clang++ >/dev/null 2>&1; then
+    missing+=("C++ compiler")
+  fi
+  if ! python3 -c 'import dbus, dbus.mainloop.glib; from gi.repository import GLib' >/dev/null 2>&1; then
+    missing+=("python3-dbus/python3-gi")
+  fi
+  if [[ ! -f /usr/share/pipewire/pipewire.conf ]]; then
+    missing+=("/usr/share/pipewire/pipewire.conf")
+  fi
+  local shell="${AMELIA_SHELL_BIN:-}"
+  if [[ -z "$shell" ]]; then
+    local candidate
+    for candidate in "$OUT_DIR/amelia-shell" out/Amelia/amelia-shell out/Default/amelia-shell; do
+      if [[ -x "$candidate" ]]; then
+        shell="$candidate"
+        break
+      fi
+    done
+  fi
+  if [[ -z "$shell" || ! -x "$shell" ]]; then
+    missing+=("amelia-shell binary (set AMELIA_SHELL_BIN or build $OUT_DIR/amelia-shell)")
+  fi
+  if [[ "${#missing[@]}" -gt 0 ]]; then
+    echo "portal test prerequisites missing: ${missing[*]}" >&2
+    return 1
+  fi
+  return 0
+}
+
+test_desktop_portals() {
+  if ! desktop_portal_prerequisites; then
+    return 1
+  fi
+  python3 -u -m unittest discover -s tests/portals -p 'test_*.py' -v
 }
 
 build_desktop_probe() {
@@ -275,11 +328,13 @@ case "$CMD" in
   install-desktop-test-deps) install_desktop_test_deps ;;
   test-desktop-supervision) test_desktop_supervision ;;
   test-desktop-unit) test_desktop_unit ;;
+  test-install-layout) test_install_layout ;;
+  test-desktop-portals) test_desktop_portals ;;
   build-desktop-probe) build_desktop_probe ;;
   test-desktop-session) test_desktop_session "${2:-}" "${3:-}" ;;
   desktop-runtime-verdict) desktop_runtime_verdict "${2:-}" ;;
   *)
-    echo "Usage: $0 {free-disk|install-helper-deps|install-deps|configure-gn|build-obj-shard|build-helpers|build-final|prune-caches|package-deb|install-desktop-test-deps|test-desktop-supervision|test-desktop-unit|build-desktop-probe|test-desktop-session|desktop-runtime-verdict}" >&2
+    echo "Usage: $0 {free-disk|install-helper-deps|install-deps|configure-gn|build-obj-shard|build-helpers|build-final|prune-caches|package-deb|install-desktop-test-deps|test-desktop-supervision|test-desktop-unit|test-install-layout|test-desktop-portals|build-desktop-probe|test-desktop-session|desktop-runtime-verdict}" >&2
     exit 1
     ;;
 esac

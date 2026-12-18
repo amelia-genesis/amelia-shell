@@ -37,34 +37,96 @@ fi
 
 if [[ "${1:-}" == "--restore-gnome" ]]; then
   CFG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+  DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+  AMELIA_CFG="$CFG_HOME/amelia-shell"
+
+  remove_empty_dir() {
+    local dir="$1"
+    if [[ -d "$dir" ]]; then
+      rmdir -- "$dir" 2>/dev/null || true
+    fi
+  }
+
+  strip_gtk_css() {
+    local file="$1"
+    [[ -f "$file" ]] || return 0
+    local tmp
+    tmp="$(mktemp "${file}.amelia.XXXXXX")"
+    grep -Ev '^[[:space:]]*@import.*amelia-md3\.css' "$file" > "$tmp" || true
+    if grep -q '[^[:space:]]' "$tmp"; then
+      chmod --reference="$file" "$tmp" 2>/dev/null || true
+      mv -f "$tmp" "$file"
+    else
+      rm -f "$tmp" "$file"
+    fi
+  }
+
+  strip_gtk_settings() {
+    local file="$1"
+    [[ -f "$file" ]] || return 0
+    local tmp
+    tmp="$(mktemp "${file}.amelia.XXXXXX")"
+    grep -Ev '^[[:space:]]*(gtk-theme-name[[:space:]]*=[[:space:]]*Amelia-MD3|gtk-icon-theme-name[[:space:]]*=[[:space:]]*Amelia-Icons(-Dark)?|gtk-font-name[[:space:]]*=[[:space:]]*Roboto 10)[[:space:]]*$' "$file" > "$tmp" || true
+    if grep -q '[^[:space:]]' "$tmp"; then
+      chmod --reference="$file" "$tmp" 2>/dev/null || true
+      mv -f "$tmp" "$file"
+    else
+      rm -f "$tmp" "$file"
+    fi
+  }
+
+  strip_foot_include() {
+    local file="$1"
+    [[ -f "$file" ]] || return 0
+    local tmp
+    tmp="$(mktemp "${file}.amelia.XXXXXX")"
+    grep -Ev '^[[:space:]]*include[[:space:]]*=.*amelia-colors\.ini[[:space:]]*$' "$file" > "$tmp" || true
+    if grep -q '[^[:space:]]' "$tmp"; then
+      chmod --reference="$file" "$tmp" 2>/dev/null || true
+      mv -f "$tmp" "$file"
+    else
+      rm -f "$tmp" "$file"
+    fi
+  }
+
   for ver in gtk-3.0 gtk-4.0; do
     rm -f "$CFG_HOME/$ver/amelia-md3.css"
-    if [[ -f "$CFG_HOME/$ver/gtk.css" ]] && grep -q 'amelia-md3\.css' "$CFG_HOME/$ver/gtk.css"; then
-      tmp="$(mktemp)"
-      grep -v 'amelia-md3\.css' "$CFG_HOME/$ver/gtk.css" > "$tmp" || true
-      if [[ -s "$tmp" ]]; then
-        mv "$tmp" "$CFG_HOME/$ver/gtk.css"
-      else
-        rm -f "$tmp" "$CFG_HOME/$ver/gtk.css"
-      fi
-    fi
-    if [[ -f "$CFG_HOME/$ver/settings.ini" ]] && grep -q '^gtk-icon-theme-name=Amelia-Icons' "$CFG_HOME/$ver/settings.ini"; then
-      rm -f "$CFG_HOME/$ver/settings.ini"
-    fi
+    strip_gtk_css "$CFG_HOME/$ver/gtk.css"
+    strip_gtk_settings "$CFG_HOME/$ver/settings.ini"
   done
   rm -f "$CFG_HOME/foot/amelia-colors.ini"
-  if [[ -f "$CFG_HOME/foot/foot.ini" ]] && grep -q 'amelia-colors\.ini' "$CFG_HOME/foot/foot.ini"; then
-    rm -f "$CFG_HOME/foot/foot.ini"
-  fi
+  strip_foot_include "$CFG_HOME/foot/foot.ini"
+  rm -f "$AMELIA_CFG/foot/amelia-colors.ini" "$AMELIA_CFG/foot/foot.ini"
+  remove_empty_dir "$AMELIA_CFG/foot"
+  rm -f "$AMELIA_CFG/fontconfig/fonts.conf"
+  remove_empty_dir "$AMELIA_CFG/fontconfig"
+  for version in qt5ct qt6ct; do
+    rm -f "$AMELIA_CFG/$version/$version.conf"
+    rm -f "$AMELIA_CFG/$version/colors/amelia-md3.conf"
+    remove_empty_dir "$AMELIA_CFG/$version/colors"
+    remove_empty_dir "$AMELIA_CFG/$version"
+  done
+  rm -f "$AMELIA_CFG/kdeglobals"
+  rm -rf -- "$DATA_HOME/amelia-shell/themes/Amelia-MD3"
   if command -v gsettings >/dev/null 2>&1; then
-    cur_icon="$(env -u GSETTINGS_BACKEND gsettings get org.gnome.desktop.interface icon-theme 2>/dev/null || true)"
-    if [[ "$cur_icon" == "'Amelia-Icons'" ]] || [[ "$cur_icon" == "'Amelia-Icons-Dark'" ]]; then
-      env -u GSETTINGS_BACKEND gsettings reset org.gnome.desktop.interface icon-theme 2>/dev/null || true
-    fi
-    cur_font="$(env -u GSETTINGS_BACKEND gsettings get org.gnome.desktop.interface font-name 2>/dev/null || true)"
-    if [[ "$cur_font" == "'Roboto 10'" ]]; then
-      env -u GSETTINGS_BACKEND gsettings reset org.gnome.desktop.interface font-name 2>/dev/null || true
-    fi
+    reset_gsettings_if_matching() {
+      local schema="$1"
+      local key="$2"
+      shift 2
+      local cur
+      cur="$(env -u GSETTINGS_BACKEND gsettings get "$schema" "$key" 2>/dev/null || true)"
+      local expected
+      for expected in "$@"; do
+        if [[ "$cur" == "$expected" ]]; then
+          env -u GSETTINGS_BACKEND gsettings reset "$schema" "$key" 2>/dev/null || true
+          return 0
+        fi
+      done
+    }
+    reset_gsettings_if_matching org.gnome.desktop.interface icon-theme "'Amelia-Icons'" "'Amelia-Icons-Dark'"
+    reset_gsettings_if_matching org.gnome.desktop.interface gtk-theme "'Amelia-MD3'"
+    reset_gsettings_if_matching org.gnome.desktop.interface font-name "'Roboto 10'"
+    reset_gsettings_if_matching org.gnome.desktop.interface document-font-name "'Roboto 11'"
   fi
   echo "amelia-session: restored GNOME GTK/gsettings state."
   exit 0

@@ -97,7 +97,9 @@ Depends:
  systemd,
  upower,
  xdg-desktop-portal,
+ xdg-desktop-portal-gtk,
  xdg-utils,
+ wireplumber,
  xwayland
 Recommends:
  adwaita-icon-theme,
@@ -120,8 +122,7 @@ Recommends:
  network-manager-applet,
  packagekit,
  pavucontrol,
- ptyxis,
- wireplumber
+ ptyxis
 Description: Standalone ChromiumOS Ash + Exo Wayland shell for Linux distributions outside ChromiumOS
  Extracted and decoupled from ChromiumOS Ash and Exo without the Chromium
  browser UI, Content layer, or Blink HTML/DOM renderer.
