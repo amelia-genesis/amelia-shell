@@ -13,16 +13,30 @@ MULTIARCH := $(shell $(CXX) -dumpmachine 2>/dev/null)
 DBUS_CFLAGS := $(shell pkg-config --cflags dbus-1 2>/dev/null || echo -I/usr/include/dbus-1.0 -I/usr/lib/$(MULTIARCH)/dbus-1.0/include -I/usr/lib/dbus-1.0/include)
 DBUS_LIBS := $(shell pkg-config --libs dbus-1 2>/dev/null || echo -ldbus-1)
 
-SRCS := portal.cpp daemon.cpp xdg-desktop-portal-ash.cpp
+SCREENCAST_SRCS := $(wildcard screencast_session.cpp)
+SCREENCAST_HDRS := $(wildcard screencast_session.h)
+SRCS := portal.cpp daemon.cpp $(SCREENCAST_SRCS) xdg-desktop-portal-ash.cpp
 OBJS := $(SRCS:.cpp=.o)
+
+ifeq ($(SCREENCAST_SRCS),)
+PIPEWIRE_CFLAGS :=
+PIPEWIRE_LIBS :=
+PNG_CFLAGS :=
+PNG_LIBS :=
+else
+PIPEWIRE_CFLAGS := $(shell pkg-config --cflags libpipewire-0.3 2>/dev/null)
+PIPEWIRE_LIBS := $(shell pkg-config --libs libpipewire-0.3 2>/dev/null || echo -lpipewire-0.3)
+PNG_CFLAGS := $(shell pkg-config --cflags libpng 2>/dev/null || echo -I/usr/include/libpng16)
+PNG_LIBS := $(shell pkg-config --libs libpng 2>/dev/null || echo -lpng16)
+endif
 
 all: $(BIN)
 
 $(BIN): $(OBJS)
-	$(CXX) $(CXXFLAGS) -o $@ $^ $(DBUS_LIBS)
+	$(CXX) $(CXXFLAGS) -o $@ $^ $(DBUS_LIBS) $(PIPEWIRE_LIBS) $(PNG_LIBS)
 
-%.o: %.cpp portal.h daemon.h
-	$(CXX) $(CXXFLAGS) $(DBUS_CFLAGS) -c -o $@ $<
+%.o: %.cpp portal.h daemon.h $(SCREENCAST_HDRS)
+	$(CXX) $(CXXFLAGS) $(DBUS_CFLAGS) $(PIPEWIRE_CFLAGS) $(PNG_CFLAGS) -c -o $@ $<
 
 DESTDIR ?=
 PREFIX ?= /usr

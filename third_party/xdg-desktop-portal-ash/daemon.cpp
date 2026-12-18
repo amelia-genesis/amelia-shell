@@ -1,5 +1,9 @@
 #include "daemon.h"
 
+#if __has_include("screencast_session.h")
+#include "screencast_session.h"
+#endif
+
 #include <csignal>
 #include <cstdio>
 #include <cstring>
@@ -9,6 +13,13 @@
 
 namespace ash {
 namespace {
+
+struct DaemonRuntime {
+  PortalDaemon* daemon = nullptr;
+#if __has_include("screencast_session.h")
+  ScreencastManager* screencast = nullptr;
+#endif
+};
 
 volatile sig_atomic_t g_running = 1;
 
@@ -121,7 +132,8 @@ void ReplyError(DBusConnection* conn, DBusMessage* msg) {
 }
 
 DBusHandlerResult OnMessage(DBusConnection* conn, DBusMessage* msg, void* user_data) {
-  PortalDaemon* daemon = static_cast<PortalDaemon*>(user_data);
+  DaemonRuntime* runtime = static_cast<DaemonRuntime*>(user_data);
+  PortalDaemon* daemon = runtime->daemon;
   const std::string iface = dbus_message_get_interface(msg) ? dbus_message_get_interface(msg) : "";
   const std::string member = dbus_message_get_member(msg) ? dbus_message_get_member(msg) : "";
 
@@ -149,12 +161,20 @@ DBusHandlerResult OnMessage(DBusConnection* conn, DBusMessage* msg, void* user_d
     }
   }
 
+#if __has_include("screencast_session.h")
+  if (runtime->screencast != nullptr &&
+      runtime->screencast->HandleMainPathMessage(conn, msg)) {
+    return DBUS_HANDLER_RESULT_HANDLED;
+  }
+#endif
+
   ReplyError(conn, msg);
   return DBUS_HANDLER_RESULT_HANDLED;
 }
 
 DBusHandlerResult OnSignalFilter(DBusConnection* conn, DBusMessage* msg, void* user_data) {
   (void)conn;
+  DaemonRuntime* runtime = static_cast<DaemonRuntime*>(user_data);
   if (dbus_message_is_signal(msg, "org.freedesktop.DBus", "NameOwnerChanged")) {
     const char* name = nullptr;
     const char* old_owner = nullptr;
@@ -165,7 +185,12 @@ DBusHandlerResult OnSignalFilter(DBusConnection* conn, DBusMessage* msg, void* u
                               DBUS_TYPE_STRING, &new_owner,
                               DBUS_TYPE_INVALID)) {
       if (name != nullptr && new_owner != nullptr) {
-        static_cast<PortalDaemon*>(user_data)->OnNameOwnerChanged(name, new_owner);
+        runtime->daemon->OnNameOwnerChanged(name, new_owner);
+#if __has_include("screencast_session.h")
+        if (runtime->screencast != nullptr) {
+          runtime->screencast->OnNameOwnerChanged(name, new_owner);
+        }
+#endif
       }
     }
   }
@@ -175,6 +200,12 @@ DBusHandlerResult OnSignalFilter(DBusConnection* conn, DBusMessage* msg, void* u
 }  // namespace
 
 int RunDaemon(PortalDaemon* daemon) {
+  DaemonRuntime runtime;
+  runtime.daemon = daemon;
+#if __has_include("screencast_session.h")
+  ScreencastManager screencast;
+  runtime.screencast = &screencast;
+#endif
   DBusError err;
   dbus_error_init(&err);
   DBusConnection* conn = dbus_bus_get_private(DBUS_BUS_SESSION, &err);
@@ -189,7 +220,7 @@ int RunDaemon(PortalDaemon* daemon) {
   DBusObjectPathVTable vtable;
   std::memset(&vtable, 0, sizeof(vtable));
   vtable.message_function = &OnMessage;
-  if (!dbus_connection_register_object_path(conn, PortalDaemon::kObjectPath, &vtable, daemon)) {
+  if (!dbus_connection_register_object_path(conn, PortalDaemon::kObjectPath, &vtable, &runtime)) {
     std::fprintf(stderr, "xdg-desktop-portal-ash: failed to register %s\n", PortalDaemon::kObjectPath);
     dbus_connection_close(conn);
     dbus_connection_unref(conn);
@@ -197,6 +228,9 @@ int RunDaemon(PortalDaemon* daemon) {
     return 1;
   }
   daemon->SetConnection(conn);
+#if __has_include("screencast_session.h")
+  screencast.SetConnection(conn);
+#endif
 
   DBusError name_err;
   dbus_error_init(&name_err);
@@ -221,20 +255,29 @@ int RunDaemon(PortalDaemon* daemon) {
                  match_err.message != nullptr ? match_err.message : "could not watch caller disconnects");
     dbus_error_free(&match_err);
   }
-  dbus_connection_add_filter(conn, &OnSignalFilter, daemon, nullptr);
+  dbus_connection_add_filter(conn, &OnSignalFilter, &runtime, nullptr);
 
   std::signal(SIGTERM, HandleSignal);
   std::signal(SIGINT, HandleSignal);
 
   while (g_running) {
     daemon->Tick(conn);
+#if __has_include("screencast_session.h")
+    screencast.Tick(conn);
+#endif
     dbus_connection_read_write(conn, 20);
     while (dbus_connection_dispatch(conn) == DBUS_DISPATCH_DATA_REMAINS) {
     }
     daemon->Tick(conn);
+#if __has_include("screencast_session.h")
+    screencast.Tick(conn);
+#endif
   }
 
-  dbus_connection_remove_filter(conn, &OnSignalFilter, daemon);
+  dbus_connection_remove_filter(conn, &OnSignalFilter, &runtime);
+#if __has_include("screencast_session.h")
+  screencast.Shutdown();
+#endif
   daemon->Shutdown();
   dbus_bus_remove_match(conn, kNameOwnerMatch, nullptr);
   dbus_bus_release_name(conn, PortalDaemon::kBusName, nullptr);

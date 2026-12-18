@@ -278,8 +278,9 @@ void AmeliaCaptureTransport::OnClientReadable(int fd) {
   if (newline == std::string::npos) {
     return;
   }
+  std::string command = client.request.substr(0, newline);
   if (newline != client.request.size() - 1 ||
-      client.request.substr(0, newline) != "capture") {
+      (command != "capture" && command != "stream")) {
     RespondError(fd, "ERR malformed\n");
     return;
   }
@@ -377,6 +378,15 @@ void AmeliaCaptureTransport::OnCaptureResult(int fd,
   ssize_t sent = sendmsg(fd, &message, MSG_NOSIGNAL);
   if (sent != static_cast<ssize_t>(header.size())) {
     RespondError(fd, "ERR failed\n");
+    return;
+  }
+  if (client.request == "stream\n") {
+    client.awaiting_capture = false;
+    client.cancel_callback = CancelCallback();
+    client.timeout.Start(
+        FROM_HERE, base::Milliseconds(40),
+        base::BindOnce(&AmeliaCaptureTransport::HandleCaptureRequest,
+                       weak_factory_.GetWeakPtr(), fd));
     return;
   }
   clients_.erase(found);
