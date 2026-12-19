@@ -162,7 +162,6 @@
 #include "third_party/skia/include/core/SkCanvas.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "third_party/skia/include/core/SkData.h"
-#include "third_party/skia/include/encode/SkPngEncoder.h"
 #include "ui/accessibility/platform/ax_platform.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
@@ -187,6 +186,7 @@
 #include "ui/display/display.h"
 #include "ui/display/screen.h"
 #include "ui/events/event.h"
+#include "ui/gfx/codec/png_codec.h"
 #include "ui/gfx/geometry/point.h"
 #include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/point_f.h"
@@ -1496,18 +1496,15 @@ void StartAmeliaCaptureRequest(
                                      gfx::Size());
               return;
             }
-            sk_sp<SkData> data = SkPngEncoder::Encode(
-                bitmap.pixmap(), SkPngEncoder::Options());
-            if (!data || data->isEmpty()) {
+            std::optional<std::vector<uint8_t>> image =
+                gfx::PNGCodec::EncodeBGRASkBitmap(bitmap, false);
+            if (!image || image->empty()) {
               std::move(*shared).Run(CaptureResult::kFailed, {},
                                      gfx::Size());
               return;
             }
-            const uint8_t* begin =
-                static_cast<const uint8_t*>(data->data());
-            std::vector<uint8_t> image(begin, begin + data->size());
             std::move(*shared).Run(
-                CaptureResult::kSuccess, std::move(image),
+                CaptureResult::kSuccess, std::move(*image),
                 gfx::Size(bitmap.width(), bitmap.height()));
           },
           shared));
