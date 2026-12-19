@@ -1021,6 +1021,8 @@ void ShellSurface::MaybeMakeTransient() {
 }
 
 void ShellSurface::Configure(bool ends_drag) {
+  if (!root_surface())
+    return;
   // Delay configure callback if |scoped_configure_| is set. But if
   // |widget_| is not set yet then it ignores |scoped_configure_| so that an
   // initial configure can be sent.
