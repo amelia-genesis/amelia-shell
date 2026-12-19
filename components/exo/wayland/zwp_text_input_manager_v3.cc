@@ -496,7 +496,7 @@ class WaylandInputMethodV2 {
 
   void SendDone() {
     pending_serial_ = ++serial_counter_;
-    zwp_input_method_v2_send_done(resource_, *pending_serial_);
+    zwp_input_method_v2_send_done(resource_);
   }
 
   void Commit(uint32_t serial) {

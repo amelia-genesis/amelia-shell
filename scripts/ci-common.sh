@@ -179,8 +179,8 @@ package_deb() {
 install_desktop_test_deps() {
   sudo apt-get update
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    build-essential cmake dbus dbus-daemon dbus-x11 gir1.2-glib-2.0 pkgconf \
-    pipewire pipewire-bin python3 python3-dbus python3-gi xauth xdotool \
+    build-essential cmake dbus dbus-daemon dbus-x11 gir1.2-glib-2.0 libglib2.0-bin pkgconf \
+    pipewire pipewire-bin python3 python3-dbus python3-gi wl-clipboard xauth xclip xdotool \
     xdg-desktop-portal xvfb \
     libdbus-1-dev libpipewire-0.3-dev libpng-dev \
     libwayland-dev libwayland-bin wayland-protocols

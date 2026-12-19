@@ -33,6 +33,9 @@ add_custom_command(
   DEPENDS "${XDG_SHELL_XML}"
   VERBATIM)
 
-add_executable(wayland_probe wayland_probe.cc "${GENERATED_DIR}/xdg-shell-protocol.c")
+add_executable(wayland_probe
+  wayland_probe.cc
+  "${GENERATED_DIR}/xdg-shell-client-protocol.h"
+  "${GENERATED_DIR}/xdg-shell-protocol.c")
 target_include_directories(wayland_probe PRIVATE "${GENERATED_DIR}")
 target_link_libraries(wayland_probe PRIVATE PkgConfig::WAYLAND_CLIENT)

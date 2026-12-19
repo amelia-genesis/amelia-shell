@@ -251,8 +251,9 @@ void PostStoreNotification(const std::string& id,
 
 bool HasOwningSessionDisplay() {
   std::unique_ptr<base::Environment> env = base::Environment::Create();
-  for (const char* name :
-       {"AMELIA_CHILD_WAYLAND_DISPLAY", "AMELIA_CHILD_DISPLAY"}) {
+  constexpr std::array<base::cstring_view, 2> kDisplayVars = {
+      "AMELIA_CHILD_WAYLAND_DISPLAY", "AMELIA_CHILD_DISPLAY"};
+  for (base::cstring_view name : kDisplayVars) {
     if (std::optional<std::string> value = env->GetVar(name);
         value && !value->empty()) {
       return true;
