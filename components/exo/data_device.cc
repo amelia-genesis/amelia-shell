@@ -242,8 +242,15 @@ void DataDevice::SetSelectionToCurrentClipboardData() {
   data_offer->SetClipboardData(
       seat_->data_exchange_delegate(), *ui::Clipboard::GetForCurrentThread(),
       seat_->data_exchange_delegate()->GetDataTransferEndpointType(
-          focused_surface_->get()->window()));
-  delegate_->OnSelection(*data_offer);
+          focused_surface_->get()->window()),
+      base::BindOnce(
+          [](base::WeakPtr<DataDeviceDelegate> delegate,
+             DataOffer* data_offer, bool has_formats) {
+            if (delegate && has_formats) {
+              delegate->OnSelection(*data_offer);
+            }
+          },
+          delegate_, data_offer));
 }
 
 void DataDevice::PerformDropOrExitDrag(

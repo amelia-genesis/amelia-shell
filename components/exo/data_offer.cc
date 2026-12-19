@@ -385,9 +385,11 @@ void DataOffer::SetDropData(DataExchangeDelegate* data_exchange_delegate,
   }
 }
 
-void DataOffer::SetClipboardData(DataExchangeDelegate* data_exchange_delegate,
-                                 const ui::Clipboard& data,
-                                 ui::EndpointType endpoint_type) {
+void DataOffer::SetClipboardData(
+    DataExchangeDelegate* data_exchange_delegate,
+    const ui::Clipboard& data,
+    ui::EndpointType endpoint_type,
+    base::OnceCallback<void(bool)> on_formats_ready) {
   CHECK_EQ(0u, data_callbacks_.size());
   const ui::DataTransferEndpoint data_dst(endpoint_type);
 
@@ -398,6 +400,7 @@ void DataOffer::SetClipboardData(DataExchangeDelegate* data_exchange_delegate,
              DataExchangeDelegate* data_exchange_delegate,
              const ui::DataTransferEndpoint& data_dst,
              ui::EndpointType endpoint_type,
+             base::OnceCallback<void(bool)> on_formats_ready,
              base::flat_set<ui::ClipboardFormatType> formats) {
             if (!data_offer || !data_offer->delegate_) {
               return;
@@ -458,9 +461,13 @@ void DataOffer::SetClipboardData(DataExchangeDelegate* data_exchange_delegate,
                   base::BindOnce(&ReadFilenamesFromClipboard, endpoint_type,
                                  data_offer->delegate_, data_dst));
             }
+            if (on_formats_ready) {
+              std::move(on_formats_ready)
+                  .Run(!data_offer->data_callbacks_.empty());
+            }
           },
           weak_ptr_factory_.GetWeakPtr(), data_exchange_delegate, data_dst,
-          endpoint_type));
+          endpoint_type, std::move(on_formats_ready)));
 }
 
 void DataOffer::OnDataReady(const std::string& mime_type,
