@@ -472,7 +472,17 @@ if [[ "$HAS_SOMMELIER" == "1" ]]; then
 else
   CLIENT_WAYLAND="$EXO_SOCKET"
 fi
-CLIENT_DISPLAY=":$APP_DISPLAY"
+OUTER_DISPLAY="${DISPLAY:-}"
+OUTER_WAYLAND="${WAYLAND_DISPLAY:-}"
+if [[ "$HAS_SOMMELIER" == "1" ]] &&
+   [[ "${AMELIA_ENABLE_XWAYLAND:-1}" != "0" ]] &&
+   command -v Xwayland >/dev/null 2>&1; then
+  CLIENT_DISPLAY=":$APP_DISPLAY"
+elif [[ "$IS_NESTED" == "1" ]] && [[ -n "$OUTER_DISPLAY" ]]; then
+  CLIENT_DISPLAY="$OUTER_DISPLAY"
+else
+  CLIENT_DISPLAY=":$APP_DISPLAY"
+fi
 
 # Provide child display targets to amelia-shell so apps launched from the
 # drawer/shelf connect to Amelia's Wayland/Xwayland sockets (both on bare-metal
@@ -480,8 +490,6 @@ CLIENT_DISPLAY=":$APP_DISPLAY"
 export AMELIA_CHILD_WAYLAND_DISPLAY="$CLIENT_WAYLAND"
 export AMELIA_CHILD_DISPLAY="$CLIENT_DISPLAY"
 
-OUTER_DISPLAY="${DISPLAY:-}"
-OUTER_WAYLAND="${WAYLAND_DISPLAY:-}"
 HAS_OZONE_FLAG=0
 for arg in "$@"; do
   case "$arg" in
