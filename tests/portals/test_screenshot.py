@@ -200,14 +200,18 @@ class X11Clicker:
         if not self.display:
             raise RuntimeError("cannot open the X11 display for input injection")
 
-    def click(self, x, y):
+    def click(self, x, y, display=None):
         if self.xdotool is not None:
+            env = os.environ.copy()
+            if display:
+                env["DISPLAY"] = display
             subprocess.run(
                 [self.xdotool, "mousemove", str(x), str(y), "click", "1"],
                 check=True,
                 timeout=5,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                env=env,
             )
             return
         self.connect()
@@ -602,7 +606,7 @@ class ScreenshotTest(unittest.TestCase):
                         continue
                     clicked.add((x, y))
                     try:
-                        self.clicker.click(x, y)
+                        self.clicker.click(x, y, self.display)
                     except Exception as error:
                         self.fail(f"could not click the consent Allow button: {error}")
                     end = time.monotonic() + 0.12

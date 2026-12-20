@@ -151,7 +151,21 @@ static void on_global(void* data, uint32_t id, uint32_t permissions,
   (void)permissions;
   (void)version;
   Data* d = static_cast<Data*>(data);
-  if (type == nullptr || std::strcmp(type, "PipeWire:Interface:Node") != 0) return;
+  if (type == nullptr) return;
+  if (std::strcmp(type, "PipeWire:Interface:Link") == 0) {
+    if (d->linked || d->own_node == 0 || props == nullptr) return;
+    const char* output_node = spa_dict_lookup(props, "link.output.node");
+    const char* input_node = spa_dict_lookup(props, "link.input.node");
+    if (output_node == nullptr || input_node == nullptr) return;
+    if (std::strtoul(output_node, nullptr, 10) == d->target &&
+        std::strtoul(input_node, nullptr, 10) == d->own_node) {
+      d->linked = true;
+      std::fprintf(stdout, "LINKED %u %u\n", d->target, d->own_node);
+      std::fflush(stdout);
+    }
+    return;
+  }
+  if (std::strcmp(type, "PipeWire:Interface:Node") != 0) return;
   if (d->own_name == nullptr) return;
   const char* node_name =
       props == nullptr ? nullptr : spa_dict_lookup(props, PW_KEY_NODE_NAME);
