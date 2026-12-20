@@ -6,6 +6,7 @@
 #include <unordered_set>
 
 #include "ash/amelia_shell/amelia_desktop_entry.h"
+#include "ash/amelia_shell/amelia_icon_resolver.h"
 #include "ash/public/cpp/amelia_launcher_logo_registry.h"
 #include "base/environment.h"
 #include "base/files/file_enumerator.h"
@@ -177,47 +178,6 @@ std::string SanitizeDirName(const std::string& raw) {
   return out.empty() ? "Custom-Icons" : out;
 }
 
-base::FilePath FindPapirusIconFile(const std::string& icon_name) {
-  if (icon_name.empty()) {
-    return base::FilePath();
-  }
-  base::FilePath direct(icon_name);
-  if (icon_name.find('/') != std::string::npos && base::PathExists(direct)) {
-    return direct;
-  }
-  const std::vector<base::FilePath> roots = {
-      base::FilePath("/usr/share/icons/Papirus"),
-      base::FilePath("/usr/share/icons/Papirus-Dark"),
-      base::FilePath("/usr/share/icons/Papirus-Light"),
-      GetUserIconsDir().Append("Papirus"),
-  };
-  constexpr std::array<const char*, 5> kSizes = {"64x64", "48x48", "32x32",
-                                                 "scalable", "24x24"};
-  constexpr std::array<const char*, 5> kContexts = {
-      "apps", "places", "categories", "emblems", "devices"};
-  constexpr std::array<const char*, 2> kExts = {".svg", ".png"};
-  for (const base::FilePath& root : roots) {
-    if (!base::DirectoryExists(root)) {
-      continue;
-    }
-    for (const char* sz : kSizes) {
-      for (const char* ctx : kContexts) {
-        base::FilePath dir = root.Append(sz).Append(ctx);
-        if (!base::DirectoryExists(dir)) {
-          continue;
-        }
-        for (const char* ext : kExts) {
-          base::FilePath candidate = dir.Append(icon_name + ext);
-          if (base::PathExists(candidate)) {
-            return candidate;
-          }
-        }
-      }
-    }
-  }
-  return base::FilePath();
-}
-
 }
 
 base::FilePath GetAmeliaConfigDir() {
@@ -312,8 +272,11 @@ void ApplyLauncherLogoFromSettings() {
     return;
   }
   base::FilePath icon_path;
-  if (mode == "papirus") {
-    icon_path = FindPapirusIconFile(value);
+  if (mode == "theme_icon" || mode == "papirus") {
+    const std::string active_theme =
+        GetAmeliaStringSetting("ash.personalization.icon_theme", "Amelia-Icons");
+    icon_path =
+        FindThemeIconFile(value, active_theme, GetXdgIconBaseDirs());
   } else if (mode == "custom") {
     base::FilePath candidate(value);
     if (base::PathExists(candidate)) {
@@ -344,13 +307,16 @@ bool SetLauncherLogoAmelia() {
   return true;
 }
 
-bool SetLauncherLogoPapirus(const std::string& icon_name) {
-  base::FilePath resolved = FindPapirusIconFile(icon_name);
+bool SetLauncherLogoThemeIcon(const std::string& icon_name) {
+  const std::string active_theme =
+      GetAmeliaStringSetting("ash.personalization.icon_theme", "Amelia-Icons");
+  base::FilePath resolved =
+      FindThemeIconFile(icon_name, active_theme, GetXdgIconBaseDirs());
   if (resolved.empty()) {
     return false;
   }
   base::DictValue state = LoadAmeliaSettingsState();
-  state.Set("ash.personalization.launcher_logo_mode", "papirus");
+  state.Set("ash.personalization.launcher_logo_mode", "theme_icon");
   state.Set("ash.personalization.launcher_logo_value", icon_name);
   if (!SaveAmeliaSettingsState(state)) {
     return false;
@@ -409,50 +375,56 @@ bool ImportCustomLauncherLogo(const base::FilePath& source_path,
   return true;
 }
 
-std::vector<PapirusIconEntry> ListPapirusIcons(const std::string& query,
-                                               size_t max_results) {
-  std::vector<PapirusIconEntry> results;
+std::vector<ThemeIconEntry> ListThemeIcons(const std::string& query,
+                                           size_t max_results) {
+  std::vector<ThemeIconEntry> results;
   std::unordered_set<std::string> seen;
   const std::string needle = base::ToLowerASCII(query);
-  const std::vector<base::FilePath> roots = {
-      base::FilePath("/usr/share/icons/Papirus"),
-      base::FilePath("/usr/share/icons/Papirus-Dark"),
-      GetUserIconsDir().Append("Papirus"),
-  };
-  constexpr std::array<const char*, 3> kSizes = {"64x64", "48x48", "scalable"};
+  const std::string active_theme =
+      GetAmeliaStringSetting("ash.personalization.icon_theme", "Amelia-Icons");
+  const std::vector<base::FilePath> base_dirs = GetXdgIconBaseDirs();
+  const std::vector<std::string> themes =
+      ResolveIconThemeChain(active_theme, base_dirs);
+  constexpr std::array<const char*, 3> kSizes = {"scalable", "64x64", "48x48"};
   constexpr std::array<const char*, 3> kContexts = {"apps", "places",
                                                     "categories"};
-  for (const base::FilePath& root : roots) {
-    if (!base::DirectoryExists(root)) {
-      continue;
-    }
-    for (const char* sz : kSizes) {
-      for (const char* ctx : kContexts) {
-        base::FilePath dir = root.Append(sz).Append(ctx);
-        if (!base::DirectoryExists(dir)) {
-          continue;
-        }
-        base::FileEnumerator en(dir, false, base::FileEnumerator::FILES);
-        for (base::FilePath f = en.Next(); !f.empty(); f = en.Next()) {
-          std::string ext = base::ToLowerASCII(f.Extension());
-          if (ext != ".svg" && ext != ".png") {
+  for (const std::string& theme : themes) {
+    for (const base::FilePath& base_dir : base_dirs) {
+      base::FilePath root = base_dir.Append(theme);
+      if (!base::DirectoryExists(root)) {
+        continue;
+      }
+      for (const char* sz : kSizes) {
+        for (const char* ctx : kContexts) {
+          base::FilePath dir = root.Append(sz).Append(ctx);
+          if (!base::DirectoryExists(dir)) {
             continue;
           }
-          std::string stem = f.BaseName().RemoveExtension().value();
-          if (stem.empty() || !seen.insert(stem).second) {
-            continue;
+          base::FileEnumerator en(dir, false, base::FileEnumerator::FILES);
+          for (base::FilePath f = en.Next(); !f.empty(); f = en.Next()) {
+            if (!base::PathExists(f)) {
+              continue;
+            }
+            std::string ext = base::ToLowerASCII(f.Extension());
+            if (ext != ".svg" && ext != ".png") {
+              continue;
+            }
+            std::string stem = f.BaseName().RemoveExtension().value();
+            if (stem.empty() || !seen.insert(stem).second) {
+              continue;
+            }
+            if (!needle.empty() &&
+                base::ToLowerASCII(stem).find(needle) == std::string::npos) {
+              continue;
+            }
+            results.push_back({stem, f, theme});
           }
-          if (!needle.empty() &&
-              base::ToLowerASCII(stem).find(needle) == std::string::npos) {
-            continue;
-          }
-          results.push_back({stem, f});
         }
       }
     }
   }
   std::sort(results.begin(), results.end(),
-            [](const PapirusIconEntry& a, const PapirusIconEntry& b) {
+            [](const ThemeIconEntry& a, const ThemeIconEntry& b) {
               return base::ToLowerASCII(a.name) < base::ToLowerASCII(b.name);
             });
   if (results.size() > max_results) {

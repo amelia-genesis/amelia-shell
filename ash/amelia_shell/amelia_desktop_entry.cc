@@ -4,6 +4,8 @@
 
 #include "ash/amelia_shell/amelia_desktop_entry.h"
 
+#include "ash/amelia_shell/amelia_icon_resolver.h"
+
 #if defined(AMELIA_USE_GDK_PIXBUF)
 #include <gdk-pixbuf/gdk-pixbuf.h>
 #endif
@@ -45,14 +47,13 @@ constexpr std::array<std::string_view, 9> kTerminalCandidates = {
     "xfce4-terminal", "konsole",        "xterm",
 };
 
-constexpr std::array<std::string_view, 10> kIconSizes = {
-    "scalable", "128x128", "96x96", "64x64", "48x48",
-    "256x256",  "512x512", "32x32", "24x24", "16x16",
+constexpr std::array<std::string_view, 11> kIconSizes = {
+    "scalable", "192x192", "128x128", "96x96", "64x64", "48x48",
+    "256x256",  "512x512", "32x32",   "24x24", "16x16",
 };
 
-constexpr std::array<std::string_view, 7> kIconThemes = {
-    "Amelia-Icons", "Amelia-Icons-Dark", "Papirus", "Papirus-Dark",
-    "Adwaita",      "breeze",            "hicolor",
+constexpr std::array<std::string_view, 5> kIconThemes = {
+    "Amelia-Icons", "Amelia-Icons-Dark", "Adwaita", "breeze", "hicolor",
 };
 
 constexpr std::array<std::string_view, 6> kIconContexts = {
@@ -267,6 +268,17 @@ std::optional<std::string> FindExecutableInPath(std::string_view executable,
     }
   }
   return std::nullopt;
+}
+
+void ResolveProgramForLaunch(std::vector<std::string>* argv,
+                             std::string_view path_env) {
+  if (argv == nullptr || argv->empty()) {
+    return;
+  }
+  if (std::optional<std::string> resolved =
+          FindExecutableInPath((*argv)[0], path_env)) {
+    (*argv)[0] = std::move(*resolved);
+  }
 }
 
 std::string ExpandExecFieldCodes(std::string_view token,
@@ -524,22 +536,26 @@ std::vector<std::string> ParseExecCommand(std::string_view exec,
 std::vector<std::string> BuildLaunchCommand(const DesktopAppEntry& entry,
                                             std::string_view path_env) {
   std::vector<std::string> argv = ParseExecCommand(entry.exec, entry.name);
-  if (argv.empty() || !entry.terminal) {
+  if (argv.empty()) {
     return argv;
   }
-  for (std::string_view term : kTerminalCandidates) {
-    if (FindExecutableInPath(term, path_env)) {
-      std::vector<std::string> wrapped;
-      wrapped.reserve(argv.size() + 2);
-      wrapped.emplace_back(term);
-      wrapped.emplace_back(
-          (term == "gnome-terminal" || term == "ptyxis") ? "--" : "-e");
-      for (std::string& arg : argv) {
-        wrapped.push_back(std::move(arg));
+  if (entry.terminal) {
+    for (std::string_view term : kTerminalCandidates) {
+      if (FindExecutableInPath(term, path_env)) {
+        std::vector<std::string> wrapped;
+        wrapped.reserve(argv.size() + 2);
+        wrapped.emplace_back(term);
+        wrapped.emplace_back(
+            (term == "gnome-terminal" || term == "ptyxis") ? "--" : "-e");
+        for (std::string& arg : argv) {
+          wrapped.push_back(std::move(arg));
+        }
+        argv = std::move(wrapped);
+        break;
       }
-      return wrapped;
     }
   }
+  ResolveProgramForLaunch(&argv, path_env);
   return argv;
 }
 
@@ -559,17 +575,10 @@ std::vector<base::FilePath> GetXdgApplicationDirs() {
 
 std::vector<base::FilePath> GetXdgIconSearchDirs() {
   std::unique_ptr<base::Environment> env = base::Environment::Create();
-  std::vector<base::FilePath> icon_roots;
-  if (std::optional<std::string> home = env->GetVar("HOME");
-      home && !home->empty()) {
-    icon_roots.push_back(base::FilePath(*home).Append(".icons"));
-  }
+  std::vector<base::FilePath> icon_roots = GetXdgIconBaseDirs();
   std::vector<std::string> data_dirs = GetXdgDataDirs(env.get());
-  for (const std::string& data_dir : data_dirs) {
-    icon_roots.push_back(base::FilePath(data_dir).Append("icons"));
-  }
 
-  std::vector<std::string> ordered_themes;
+  std::string start_theme = "Amelia-Icons";
   std::string cfg_home = GetEnvOr(env.get(), "XDG_CONFIG_HOME", "");
   if (cfg_home.empty()) {
     std::string home = GetEnvOr(env.get(), "HOME", "");
@@ -589,11 +598,13 @@ std::vector<base::FilePath> GetXdgIconSearchDirs() {
         if (const std::string* theme =
                 dict->FindString("ash.personalization.icon_theme");
             theme && !theme->empty()) {
-          ordered_themes.push_back(*theme);
+          start_theme = *theme;
         }
       }
     }
   }
+  std::vector<std::string> ordered_themes =
+      ResolveIconThemeChain(start_theme, icon_roots);
   for (std::string_view theme : kIconThemes) {
     if (std::find(ordered_themes.begin(), ordered_themes.end(), theme) ==
         ordered_themes.end()) {

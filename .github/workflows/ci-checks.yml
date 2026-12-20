@@ -28,6 +28,9 @@ jobs:
           bash -n scripts/fetch-toolchains.sh
           python3 -m py_compile debian/bin/amelia-shell-ctl
 
+      - name: Run desktop session supervision tests
+        run: bash scripts/ci-common.sh test-desktop-supervision
+
       - name: Validate workflows, strings XML, and desktop files
         run: |
           if ! python3 -c "import yaml" >/dev/null 2>&1; then

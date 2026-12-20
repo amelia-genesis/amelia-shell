@@ -5,6 +5,7 @@
 import("//build/config/linux/pkg_config.gni")
 import("//build/config/ozone.gni")
 import("//build/config/ui.gni")
+import("//testing/test.gni")
 import("//tools/grit/repack.gni")
 
 assert(is_chromeos)
@@ -61,6 +62,57 @@ repack("amelia_shell_100_percent") {
   ]
 }
 
+source_set("amelia_icon_resolver") {
+  sources = [
+    "amelia_icon_resolver.cc",
+    "amelia_icon_resolver.h",
+  ]
+
+  deps = [ "//base" ]
+}
+
+test("amelia_shell_unittests") {
+  sources = [
+    "amelia_capture_transport.cc",
+    "amelia_capture_transport.h",
+    "amelia_capture_transport_unittest.cc",
+    "amelia_icon_resolver_unittest.cc",
+    "amelia_shell_ipc.cc",
+    "amelia_shell_ipc.h",
+    "amelia_shell_ipc_unittest.cc",
+    "amelia_input_method_bridge.cc",
+    "amelia_input_method_bridge.h",
+    "amelia_input_method_bridge_unittest.cc",
+    "amelia_lock_authenticator.cc",
+    "amelia_lock_authenticator.h",
+    "amelia_lock_authenticator_unittest.cc",
+    "amelia_pam_backend.cc",
+    "amelia_pam_backend.h",
+    "amelia_pam_backend_unittest.cc",
+    "amelia_platform_status.cc",
+    "amelia_platform_status.h",
+    "amelia_platform_status_unittest.cc",
+    "amelia_session_lock.cc",
+    "amelia_session_lock.h",
+    "amelia_session_lock_unittest.cc",
+  ]
+
+  deps = [
+    ":amelia_icon_resolver",
+    "//ash",
+    "//base",
+    "//base/test:run_all_unittests",
+    "//base/test:test_support",
+    "//components/exo",
+    "//testing/gtest",
+    "//ui/aura",
+    "//ui/gfx",
+    "//ui/base/ime",
+  ]
+
+  libs = [ "pam" ]
+}
+
 executable("amelia_shell") {
   output_name = "amelia-shell"
 
@@ -69,18 +121,28 @@ executable("amelia_shell") {
     "amelia_app_list_client.h",
     "amelia_audio_client.cc",
     "amelia_audio_client.h",
+    "amelia_capture_transport.cc",
+    "amelia_capture_transport.h",
     "amelia_context_factory.cc",
     "amelia_context_factory.h",
     "amelia_desktop_entry.cc",
     "amelia_desktop_entry.h",
     "amelia_file_picker.cc",
     "amelia_file_picker.h",
+    "amelia_input_method_bridge.cc",
+    "amelia_input_method_bridge.h",
+    "amelia_lock_authenticator.cc",
+    "amelia_lock_authenticator.h",
     "amelia_network_config.cc",
     "amelia_network_config.h",
+    "amelia_pam_backend.cc",
+    "amelia_pam_backend.h",
     "amelia_personalization_store.cc",
     "amelia_personalization_store.h",
     "amelia_personalization_window.cc",
     "amelia_personalization_window.h",
+    "amelia_platform_status.cc",
+    "amelia_platform_status.h",
     "amelia_power_client.cc",
     "amelia_power_client.h",
     "amelia_settings_client.cc",
@@ -89,16 +151,8 @@ executable("amelia_shell") {
     "amelia_settings_parsers.h",
     "amelia_settings_window.cc",
     "amelia_settings_window.h",
-    "settings/about_panel.cc",
-    "settings/about_panel.h",
-    "settings/device_apps_panels.cc",
-    "settings/device_apps_panels.h",
-    "settings/privacy_panel.cc",
-    "settings/privacy_panel.h",
-    "settings/settings_ui_helpers.cc",
-    "settings/settings_ui_helpers.h",
-    "settings/system_panel.cc",
-    "settings/system_panel.h",
+    "amelia_session_lock.cc",
+    "amelia_session_lock.h",
     "amelia_shelf_controller.cc",
     "amelia_shelf_controller.h",
     "amelia_shell_delegate.cc",
@@ -112,9 +166,20 @@ executable("amelia_shell") {
     "amelia_wifi_dialog.cc",
     "amelia_wifi_dialog.h",
     "main.cc",
+    "settings/about_panel.cc",
+    "settings/about_panel.h",
+    "settings/device_apps_panels.cc",
+    "settings/device_apps_panels.h",
+    "settings/privacy_panel.cc",
+    "settings/privacy_panel.h",
+    "settings/settings_ui_helpers.cc",
+    "settings/settings_ui_helpers.h",
+    "settings/system_panel.cc",
+    "settings/system_panel.h",
   ]
 
   deps = [
+    ":amelia_icon_resolver",
     ":amelia_shell_100_percent",
     "//ash",
     "//ash/amelia_store:amelia_store_views",
@@ -136,6 +201,7 @@ executable("amelia_shell") {
     "//chromeos/ash/components/dbus/rgbkbd",
     "//chromeos/ash/components/dbus/typecd",
     "//chromeos/ash/components/geolocation",
+    "//chromeos/ash/components/login/auth",
     "//chromeos/ash/components/login/login_state",
     "//chromeos/ash/components/signin:identity_manager_provider",
     "//chromeos/ash/components/sync:sync_service_provider",
@@ -180,6 +246,7 @@ executable("amelia_shell") {
     "//ui/aura",
     "//ui/base",
     "//ui/base/clipboard",
+    "//ui/base/ime",
     "//ui/base/ime/ash",
     "//ui/chromeos/styles:cros_tokens_color_mappings",
     "//ui/color",
@@ -201,6 +268,8 @@ executable("amelia_shell") {
   ]
 
   data_deps = [ "//ash/amelia_store:amelia_store_ui" ]
+
+  libs = [ "pam" ]
 
   defines = [ "AMELIA_USE_GDK_PIXBUF=1" ]
   configs += [

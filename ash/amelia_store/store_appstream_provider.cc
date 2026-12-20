@@ -1,5 +1,7 @@
 #include "ash/amelia_store/store_appstream_provider.h"
 
+#include "ash/amelia_shell/amelia_icon_resolver.h"
+
 #include <algorithm>
 #include <array>
 #include <map>
@@ -361,25 +363,31 @@ std::string ResolveLocalPngIconUrl(const std::string& icon_name) {
       icon_name.find("..") != std::string::npos) {
     return "";
   }
-  constexpr std::array<const char*, 12> kIconDirs = {
-      "/usr/share/icons/hicolor/128x128/apps",
-      "/usr/share/icons/hicolor/64x64/apps",
-      "/usr/share/icons/hicolor/48x48/apps",
-      "/usr/share/icons/Papirus/64x64/apps",
-      "/usr/share/icons/Papirus/48x48/apps",
-      "/usr/share/icons/Papirus-Dark/64x64/apps",
-      "/usr/share/pixmaps",
-      "/var/lib/flatpak/exports/share/icons/hicolor/128x128/apps",
-      "/var/lib/flatpak/exports/share/icons/hicolor/64x64/apps",
-      "/usr/share/icons/Adwaita/64x64/apps",
-      "/usr/share/icons/hicolor/256x256/apps",
-      "/usr/share/icons/hicolor/32x32/apps",
-  };
-  for (const char* dir : kIconDirs) {
-    base::FilePath candidate = base::FilePath(dir).Append(icon_name + ".png");
-    if (base::PathExists(candidate)) {
-      return "file://" + candidate.value();
+  std::vector<base::FilePath> base_dirs = ash::amelia::GetXdgIconBaseDirs();
+  base_dirs.push_back(base::FilePath("/var/lib/flatpak/exports/share/icons"));
+  std::vector<std::string> themes =
+      ash::amelia::ResolveIconThemeChain("Amelia-Icons", base_dirs);
+  if (std::find(themes.begin(), themes.end(), "Adwaita") == themes.end()) {
+    themes.emplace_back("Adwaita");
+  }
+  constexpr std::array<const char*, 6> kSizes = {"192x192", "128x128", "64x64",
+                                                 "48x48",   "256x256", "32x32"};
+  for (const std::string& theme : themes) {
+    for (const base::FilePath& root : base_dirs) {
+      for (const char* sz : kSizes) {
+        base::FilePath candidate =
+            root.Append(theme).Append(sz).Append("apps").Append(icon_name +
+                                                                ".png");
+        if (base::PathExists(candidate)) {
+          return "file://" + candidate.value();
+        }
+      }
     }
+  }
+  base::FilePath pixmap =
+      base::FilePath("/usr/share/pixmaps").Append(icon_name + ".png");
+  if (base::PathExists(pixmap)) {
+    return "file://" + pixmap.value();
   }
   return "";
 }
@@ -406,7 +414,7 @@ StoreCatalogResult LoadLocalAppStreamCatalog(bool force_refresh) {
   if (has_flatpak) {
     out.providers.push_back({"flatpak", "Flatpak"});
   }
-  out.providers.push_back({"apt", "Debian APT"});
+  out.providers.push_back({"apt", GetDistroPackageRepoLabel()});
 
   std::unordered_set<std::string> featured_ids;
   for (const char* feat_path :

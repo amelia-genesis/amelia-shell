@@ -5,6 +5,8 @@
 #include "components/exo/input_method_surface.h"
 
 #include "ash/public/cpp/shell_window_ids.h"
+#include "base/check.h"
+#include "base/logging.h"
 #include "components/exo/input_method_surface_manager.h"
 #include "components/exo/wm_helper.h"
 #include "ui/base/class_property.h"
@@ -31,13 +33,19 @@ InputMethodSurface::InputMethodSurface(InputMethodSurfaceManager* manager,
           /*supports_floated_state=*/false),
       manager_(manager),
       input_method_bounds_() {
+  CHECK(manager_);
   host_window()->SetName("ExoInputMethodSurface");
   host_window()->SetProperty(kInputMethodSurface, this);
 }
 
 InputMethodSurface::~InputMethodSurface() {
-  if (added_to_manager_)
-    manager_->RemoveSurface(this);
+  if (added_to_manager_) {
+    if (manager_) {
+      manager_->RemoveSurface(this);
+    } else {
+      LOG(ERROR) << "InputMethodSurface destroyed without a manager";
+    }
+  }
 }
 
 exo::InputMethodSurface* InputMethodSurface::GetInputMethodSurface() {
@@ -50,23 +58,24 @@ exo::InputMethodSurface* InputMethodSurface::GetInputMethodSurface() {
   if (!container)
     return nullptr;
 
-  // Host window of InputMethodSurface is grandchild of the container.
-  if (container->children().empty())
-    return nullptr;
-
-  aura::Window* child = container->children().at(0);
-
-  if (child->children().empty())
-    return nullptr;
-
-  aura::Window* host_window = child->children().at(0);
-  return host_window->GetProperty(kInputMethodSurface);
+  for (aura::Window* child : container->children()) {
+    if (auto* surface = child->GetProperty(kInputMethodSurface)) {
+      return surface;
+    }
+    for (aura::Window* grandchild : child->children()) {
+      if (auto* surface = grandchild->GetProperty(kInputMethodSurface)) {
+        return surface;
+      }
+    }
+  }
+  return nullptr;
 }
 
 void InputMethodSurface::OnSurfaceCommit() {
   ClientControlledShellSurface::OnSurfaceCommit();
 
   if (!added_to_manager_) {
+    CHECK(manager_);
     added_to_manager_ = true;
     manager_->AddSurface(this);
   }

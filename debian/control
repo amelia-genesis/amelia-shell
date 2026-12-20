@@ -41,6 +41,7 @@ Build-Depends:
  libpango1.0-dev,
  libpci-dev,
  libpipewire-0.3-dev,
+ libpng-dev,
  libpixman-1-dev,
  libpulse-dev,
  libseat-dev,
@@ -83,13 +84,22 @@ Depends:
  dbus-user-session,
  fonts-roboto,
  libffi8,
+ libpam-modules,
+ libpam-runtime,
  libpulse0,
+ network-manager,
+ pipewire,
+ pipewire-pulse,
  librsvg2-common,
  libseat1,
  python3,
  seatd | systemd,
+ systemd,
+ upower,
  xdg-desktop-portal,
+ xdg-desktop-portal-gtk,
  xdg-utils,
+ wireplumber,
  xwayland
 Recommends:
  adwaita-icon-theme,
@@ -97,6 +107,12 @@ Recommends:
  appstream,
  blueman,
  desktop-base,
+ fcitx5,
+ fcitx5-frontend-gtk3,
+ fcitx5-frontend-gtk4,
+ fcitx5-frontend-qt5,
+ fcitx5-frontend-qt6,
+ fcitx5-modules,
  flatpak,
  foot,
  gnome-calculator,
@@ -105,12 +121,8 @@ Recommends:
  nautilus,
  network-manager-applet,
  packagekit,
- papirus-icon-theme,
  pavucontrol,
- pipewire-pulse,
- ptyxis,
- upower,
- wireplumber
-Description: Standalone ChromiumOS Ash + Exo Wayland shell for Amelia Linux
+ ptyxis
+Description: Standalone ChromiumOS Ash + Exo Wayland shell for Linux distributions outside ChromiumOS
  Extracted and decoupled from ChromiumOS Ash and Exo without the Chromium
  browser UI, Content layer, or Blink HTML/DOM renderer.

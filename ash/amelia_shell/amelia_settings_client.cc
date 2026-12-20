@@ -17,6 +17,7 @@
 
 #include "ash/amelia_shell/amelia_desktop_entry.h"
 #include "ash/amelia_shell/amelia_network_config.h"
+#include "ash/amelia_shell/amelia_platform_status.h"
 #include "base/command_line.h"
 #include "base/containers/span.h"
 #include "base/environment.h"
@@ -40,14 +41,11 @@ namespace {
 
 base::FilePath GetSettingsDaemonSocketPath() {
   std::unique_ptr<base::Environment> env = base::Environment::Create();
-  if (auto cache = env->GetVar("XDG_CACHE_HOME"); cache && !cache->empty()) {
-    return base::FilePath(*cache).Append("amelia-shell").Append("settings.sock");
+  if (auto session = env->GetVar("AMELIA_SESSION_DIR");
+      session && !session->empty() && base::FilePath(*session).IsAbsolute()) {
+    return base::FilePath(*session).Append("settings.sock");
   }
-  base::FilePath home;
-  if (base::PathService::Get(base::DIR_HOME, &home)) {
-    return home.Append(".cache").Append("amelia-shell").Append("settings.sock");
-  }
-  return base::FilePath("/tmp/amelia-settings.sock");
+  return base::FilePath();
 }
 
 base::FilePath GetHomeDir() {
@@ -59,12 +57,14 @@ base::FilePath GetHomeDir() {
 }
 
 bool RunCommandTrimmed(const std::vector<std::string>& argv, std::string* out) {
-  std::string raw;
-  if (!base::GetAppOutput(argv, &raw)) {
+  CommandResult result =
+      RunBoundedCommandBlocking(argv, GetBoundedCommandDeadline(), false);
+  if (result.timed_out || result.exit_code != 0) {
     return false;
   }
   if (out) {
-    *out = std::string(base::TrimWhitespaceASCII(raw, base::TRIM_ALL));
+    *out =
+        std::string(base::TrimWhitespaceASCII(result.output, base::TRIM_ALL));
   }
   return true;
 }
@@ -74,14 +74,14 @@ bool RunGsettingsCommand(const std::vector<std::string>& args,
   std::vector<std::string> argv = {"env", "GSETTINGS_BACKEND=keyfile",
                                    "gsettings"};
   argv.insert(argv.end(), args.begin(), args.end());
-  std::string raw;
-  int exit_code = -1;
-  if (!base::GetAppOutputWithExitCode(argv, &raw, &exit_code) ||
-      exit_code != 0) {
+  CommandResult result =
+      RunBoundedCommandBlocking(argv, GetBoundedCommandDeadline(), false);
+  if (result.timed_out || result.exit_code != 0) {
     return false;
   }
   if (out) {
-    *out = std::string(base::TrimWhitespaceASCII(raw, base::TRIM_ALL));
+    *out =
+        std::string(base::TrimWhitespaceASCII(result.output, base::TRIM_ALL));
   }
   return true;
 }
@@ -709,14 +709,16 @@ AmeliaSettingsClient::AmeliaSettingsClient() = default;
 AmeliaSettingsClient::~AmeliaSettingsClient() = default;
 
 bool AmeliaSettingsClient::IsDaemonAvailable() const {
-  return base::PathExists(GetSettingsDaemonSocketPath());
+  const auto path = GetSettingsDaemonSocketPath();
+  return !path.empty() && base::PathExists(path);
 }
 
 std::optional<base::Value> AmeliaSettingsClient::RpcCall(
     const std::string& method,
     base::DictValue params) const {
   base::FilePath sock_path = GetSettingsDaemonSocketPath();
-  if (!base::PathExists(sock_path) || sock_path.value().size() >= 107) {
+  if (sock_path.empty() || !base::PathExists(sock_path) ||
+      sock_path.value().size() >= 107) {
     return std::nullopt;
   }
   int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -735,6 +737,14 @@ std::optional<base::Value> AmeliaSettingsClient::RpcCall(
                sizeof(addr.sun_path) - 1);
   if (connect(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) !=
       0) {
+    close(fd);
+    return std::nullopt;
+  }
+
+  struct ucred credentials{};
+  socklen_t credentials_size = sizeof(credentials);
+  if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &credentials,
+                 &credentials_size) != 0 || credentials.uid != getuid()) {
     close(fd);
     return std::nullopt;
   }
@@ -978,44 +988,63 @@ SystemSnapshot AmeliaSettingsClient::CollectSystemSnapshot(
               });
   }
 
-  if (base::PathExists(base::FilePath("/usr/bin/wpctl"))) {
-    if (RunCommandTrimmed({"wpctl", "status"}, &out)) {
+  const bool has_wpctl =
+      base::PathExists(base::FilePath("/usr/bin/wpctl"));
+  const std::vector<std::string> audio_probe_argv =
+      has_wpctl ? std::vector<std::string>{"wpctl", "status"}
+                : std::vector<std::string>{"pactl", "info"};
+  CommandResult audio_probe = RunBoundedCommandBlocking(
+      audio_probe_argv, GetBoundedCommandDeadline(), true);
+  const bool audio_probe_ok =
+      !audio_probe.timed_out && audio_probe.exit_code == 0;
+  if (audio_probe_ok) {
+    if (has_wpctl) {
+      out = std::string(
+          base::TrimWhitespaceASCII(audio_probe.output, base::TRIM_ALL));
       ParseWpctlStatusOutput(out, &snap.audio_sinks, &snap.audio_sources);
-    }
-    if (RunCommandTrimmed({"wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"},
-                          &out)) {
-      int pct = ParseWpctlVolumePercent(out);
-      if (pct >= 0) {
-        snap.audio_volume_percent = pct;
-        snap.audio_volume = std::to_string(pct) + "%";
+      if (RunCommandTrimmed({"wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"},
+                            &out)) {
+        int pct = ParseWpctlVolumePercent(out);
+        if (pct >= 0) {
+          snap.audio_volume_percent = pct;
+          snap.audio_volume = std::to_string(pct) + "%";
+        }
+        snap.audio_muted = (out.find("[MUTED]") != std::string::npos);
       }
-      snap.audio_muted = (out.find("[MUTED]") != std::string::npos);
-    }
-    if (RunCommandTrimmed({"wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@"},
-                          &out)) {
-      snap.mic_muted = (out.find("[MUTED]") != std::string::npos);
+      if (RunCommandTrimmed({"wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@"},
+                            &out)) {
+        snap.mic_muted = (out.find("[MUTED]") != std::string::npos);
+      }
+    } else {
+      if (RunCommandTrimmed({"pactl", "get-sink-volume", "@DEFAULT_SINK@"},
+                            &out)) {
+        size_t pct = out.find('%');
+        if (pct != std::string::npos) {
+          size_t start = pct;
+          while (start > 0 && base::IsAsciiDigit(out[start - 1])) {
+            --start;
+          }
+          snap.audio_volume = out.substr(start, pct - start + 1);
+          base::StringToInt(out.substr(start, pct - start),
+                            &snap.audio_volume_percent);
+        }
+      }
+      if (RunCommandTrimmed({"pactl", "get-sink-mute", "@DEFAULT_SINK@"},
+                            &out)) {
+        snap.audio_muted = (out.find("yes") != std::string::npos);
+      }
+      if (RunCommandTrimmed({"pactl", "get-source-mute", "@DEFAULT_SOURCE@"},
+                            &out)) {
+        snap.mic_muted = (out.find("yes") != std::string::npos);
+      }
     }
   } else {
-    if (RunCommandTrimmed({"pactl", "get-sink-volume", "@DEFAULT_SINK@"},
-                          &out)) {
-      size_t pct = out.find('%');
-      if (pct != std::string::npos) {
-        size_t start = pct;
-        while (start > 0 && base::IsAsciiDigit(out[start - 1])) {
-          --start;
-        }
-        snap.audio_volume = out.substr(start, pct - start + 1);
-        base::StringToInt(out.substr(start, pct - start),
-                          &snap.audio_volume_percent);
-      }
-    }
-    if (RunCommandTrimmed({"pactl", "get-sink-mute", "@DEFAULT_SINK@"}, &out)) {
-      snap.audio_muted = (out.find("yes") != std::string::npos);
-    }
-    if (RunCommandTrimmed({"pactl", "get-source-mute", "@DEFAULT_SOURCE@"},
-                          &out)) {
-      snap.mic_muted = (out.find("yes") != std::string::npos);
-    }
+    snap.audio_volume = AudioProbeFailureLabel(audio_probe);
+    snap.audio_volume_percent = -1;
+    snap.audio_muted = false;
+    snap.mic_muted = false;
+    snap.audio_sinks.clear();
+    snap.audio_sources.clear();
   }
 
   snap.firewall_engine = DetectFirewallBackend();

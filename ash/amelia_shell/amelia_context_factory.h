@@ -14,6 +14,7 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "cc/raster/single_thread_task_graph_runner.h"
+#include "components/viz/common/frame_sinks/copy_output_request.h"
 #include "components/viz/common/quads/compositor_frame.h"
 #include "components/viz/common/resources/resource_id.h"
 #include "components/viz/common/surfaces/frame_sink_id.h"
@@ -98,7 +99,9 @@ class AmeliaContextFactory final : public ui::ContextFactory,
 
   // Renders |frame| onto |canvas| resolving child SurfaceDrawQuads and
   // SharedImages from |shared_image_manager_| and fulfills any CopyOutputRequests.
-  void RenderFrameToCanvas(viz::CompositorFrame& frame, SkCanvas* canvas);
+  void RenderFrameToCanvas(viz::CompositorFrame& frame,
+                           SkCanvas* canvas,
+                           const viz::FrameSinkId& frame_sink_id);
 
   gpu::SharedImageInterfaceInProcess* shared_image_interface() const {
     return shared_image_interface_.get();
@@ -110,6 +113,9 @@ class AmeliaContextFactory final : public ui::ContextFactory,
     return begin_frame_source_.get();
   }
   void FlushGpuWork();
+
+  uint64_t presented_frame_count() const;
+  uint64_t missed_presentation_deadline_count() const;
 
   // ui::ContextFactory:
   void CreateLayerTreeFrameSink(
@@ -130,6 +136,7 @@ class AmeliaContextFactory final : public ui::ContextFactory,
   class SoftwareContextSupport;
   class SoftwareRasterInterface;
   class SyncTaskSequence;
+  class PresentationRecorder;
 
   void InitSharedMainThreadRasterContext();
   sk_sp<SkImage> ResolveResourceImage(const viz::TransferableResource& resource,
@@ -147,6 +154,9 @@ class AmeliaContextFactory final : public ui::ContextFactory,
                                SkCanvas* canvas,
                                const gfx::Vector2d& surface_origin);
   void ScheduleRootRedraws();
+  void AttachPendingCopyRequests(const viz::FrameSinkId& frame_sink_id,
+                                viz::CompositorRenderPass& pass);
+  void FailPendingCopyRequests(const viz::FrameSinkId& frame_sink_id);
 
   struct ChildSurfaceState {
     viz::LocalSurfaceId latest_local_id;
@@ -245,6 +255,7 @@ class AmeliaContextFactory final : public ui::ContextFactory,
   std::unique_ptr<SoftwareContextSupport> software_context_support_;
   std::unique_ptr<SoftwareRasterInterface> software_raster_interface_;
   scoped_refptr<RasterContextProviderImpl> raster_context_provider_;
+  std::unique_ptr<PresentationRecorder> presentation_recorder_;
 
   viz::HostFrameSinkManager host_frame_sink_manager_;
   mojo::Receiver<viz::mojom::FrameSinkManager> manager_receiver_{this};
@@ -260,6 +271,10 @@ class AmeliaContextFactory final : public ui::ContextFactory,
                      FrameSinkIdHash>
       child_sinks_;
   std::unordered_map<ui::Compositor*, raw_ptr<RootFrameSink>> root_sinks_;
+  std::unordered_map<viz::FrameSinkId,
+                     std::vector<std::unique_ptr<viz::CopyOutputRequest>>,
+                     FrameSinkIdHash>
+      pending_copy_requests_;
 
   base::WeakPtrFactory<AmeliaContextFactory> weak_factory_{this};
 };

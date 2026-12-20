@@ -11,7 +11,7 @@ server, sommelier Wayland/Xwayland bridge, and xdg-desktop-portal-ash).
 
 Common modes:
   Display manager (GDM3/SDDM/LightDM):
-    Install the amelia-shell .deb and select "Amelia Shell" at login.
+    Install amelia-shell and select "Amelia Shell" at login.
   Bare-metal TTY (DRM/KMS via libseat):
     amelia-session
   Nested window inside an existing desktop (fully isolated from host DE):
@@ -27,6 +27,7 @@ Environment overrides:
   AMELIA_XWAYLAND_GLAMOR   Set to 0 to disable Glamor acceleration in Xwayland
   AMELIA_START_PORTALS     Set to 0 to skip restarting xdg-desktop-portal
   AMELIA_SESSION_EXEC      Run a command inside the session and exit with its rc
+  AMELIA_ENABLE_FCITX5     Set to 0 to skip starting the Fcitx5 input method
 
 Session logs:
   ${XDG_STATE_HOME:-$HOME/.local/state}/amelia-shell/amelia-shell.log
@@ -36,37 +37,209 @@ fi
 
 if [[ "${1:-}" == "--restore-gnome" ]]; then
   CFG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+  DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+  AMELIA_CFG="$CFG_HOME/amelia-shell"
+
+  remove_empty_dir() {
+    local dir="$1"
+    if [[ -d "$dir" ]]; then
+      rmdir -- "$dir" 2>/dev/null || true
+    fi
+  }
+
+  strip_gtk_css() {
+    local file="$1"
+    [[ -f "$file" ]] || return 0
+    local tmp
+    tmp="$(mktemp "${file}.amelia.XXXXXX")"
+    local status=0
+    grep -Ev '^[[:space:]]*@import.*amelia-md3\.css' "$file" > "$tmp" || status=$?
+    if (( status > 1 )); then
+      rm -f "$tmp"
+      echo "amelia-session: cannot filter ${file} (grep exit ${status}); leaving it unchanged" >&2
+      return 0
+    fi
+    if grep -q '[^[:space:]]' "$tmp"; then
+      chmod --reference="$file" "$tmp" 2>/dev/null || true
+      mv -f "$tmp" "$file"
+    else
+      rm -f "$tmp" "$file"
+    fi
+  }
+
+  strip_gtk_settings() {
+    local file="$1"
+    [[ -f "$file" ]] || return 0
+    local tmp
+    tmp="$(mktemp "${file}.amelia.XXXXXX")"
+    local status=0
+    grep -Ev '^[[:space:]]*(gtk-theme-name[[:space:]]*=[[:space:]]*Amelia-MD3|gtk-icon-theme-name[[:space:]]*=[[:space:]]*Amelia-Icons(-Dark)?|gtk-font-name[[:space:]]*=[[:space:]]*Roboto 10)[[:space:]]*$' "$file" > "$tmp" || status=$?
+    if (( status > 1 )); then
+      rm -f "$tmp"
+      echo "amelia-session: cannot filter ${file} (grep exit ${status}); leaving it unchanged" >&2
+      return 0
+    fi
+    if grep -q '[^[:space:]]' "$tmp"; then
+      chmod --reference="$file" "$tmp" 2>/dev/null || true
+      mv -f "$tmp" "$file"
+    else
+      rm -f "$tmp" "$file"
+    fi
+  }
+
+  strip_foot_include() {
+    local file="$1"
+    [[ -f "$file" ]] || return 0
+    local tmp
+    tmp="$(mktemp "${file}.amelia.XXXXXX")"
+    local status=0
+    grep -Ev '^[[:space:]]*include[[:space:]]*=.*amelia-colors\.ini[[:space:]]*$' "$file" > "$tmp" || status=$?
+    if (( status > 1 )); then
+      rm -f "$tmp"
+      echo "amelia-session: cannot filter ${file} (grep exit ${status}); leaving it unchanged" >&2
+      return 0
+    fi
+    if grep -q '[^[:space:]]' "$tmp"; then
+      chmod --reference="$file" "$tmp" 2>/dev/null || true
+      mv -f "$tmp" "$file"
+    else
+      rm -f "$tmp" "$file"
+    fi
+  }
+
   for ver in gtk-3.0 gtk-4.0; do
     rm -f "$CFG_HOME/$ver/amelia-md3.css"
-    if [[ -f "$CFG_HOME/$ver/gtk.css" ]] && grep -q 'amelia-md3\.css' "$CFG_HOME/$ver/gtk.css"; then
-      tmp="$(mktemp)"
-      grep -v 'amelia-md3\.css' "$CFG_HOME/$ver/gtk.css" > "$tmp" || true
-      if [[ -s "$tmp" ]]; then
-        mv "$tmp" "$CFG_HOME/$ver/gtk.css"
-      else
-        rm -f "$tmp" "$CFG_HOME/$ver/gtk.css"
-      fi
-    fi
-    if [[ -f "$CFG_HOME/$ver/settings.ini" ]] && grep -q '^gtk-icon-theme-name=Amelia-Icons' "$CFG_HOME/$ver/settings.ini"; then
-      rm -f "$CFG_HOME/$ver/settings.ini"
-    fi
+    strip_gtk_css "$CFG_HOME/$ver/gtk.css"
+    strip_gtk_settings "$CFG_HOME/$ver/settings.ini"
   done
   rm -f "$CFG_HOME/foot/amelia-colors.ini"
-  if [[ -f "$CFG_HOME/foot/foot.ini" ]] && grep -q 'amelia-colors\.ini' "$CFG_HOME/foot/foot.ini"; then
-    rm -f "$CFG_HOME/foot/foot.ini"
-  fi
+  strip_foot_include "$CFG_HOME/foot/foot.ini"
+  rm -f "$AMELIA_CFG/foot/amelia-colors.ini" "$AMELIA_CFG/foot/foot.ini"
+  remove_empty_dir "$AMELIA_CFG/foot"
+  rm -f "$AMELIA_CFG/fontconfig/fonts.conf"
+  remove_empty_dir "$AMELIA_CFG/fontconfig"
+  for version in qt5ct qt6ct; do
+    rm -f "$AMELIA_CFG/$version/$version.conf"
+    rm -f "$AMELIA_CFG/$version/colors/amelia-md3.conf"
+    remove_empty_dir "$AMELIA_CFG/$version/colors"
+    remove_empty_dir "$AMELIA_CFG/$version"
+  done
+  rm -f "$AMELIA_CFG/kdeglobals"
+  rm -rf -- "$DATA_HOME/amelia-shell/themes/Amelia-MD3"
   if command -v gsettings >/dev/null 2>&1; then
-    cur_icon="$(env -u GSETTINGS_BACKEND gsettings get org.gnome.desktop.interface icon-theme 2>/dev/null || true)"
-    if [[ "$cur_icon" == "'Amelia-Icons'" ]] || [[ "$cur_icon" == "'Amelia-Icons-Dark'" ]]; then
-      env -u GSETTINGS_BACKEND gsettings reset org.gnome.desktop.interface icon-theme 2>/dev/null || true
-    fi
-    cur_font="$(env -u GSETTINGS_BACKEND gsettings get org.gnome.desktop.interface font-name 2>/dev/null || true)"
-    if [[ "$cur_font" == "'Roboto 10'" ]]; then
-      env -u GSETTINGS_BACKEND gsettings reset org.gnome.desktop.interface font-name 2>/dev/null || true
-    fi
+    reset_gsettings_if_matching() {
+      local schema="$1"
+      local key="$2"
+      shift 2
+      local cur
+      cur="$(env -u GSETTINGS_BACKEND gsettings get "$schema" "$key" 2>/dev/null || true)"
+      local expected
+      for expected in "$@"; do
+        if [[ "$cur" == "$expected" ]]; then
+          env -u GSETTINGS_BACKEND gsettings reset "$schema" "$key" 2>/dev/null || true
+          return 0
+        fi
+      done
+    }
+    reset_gsettings_if_matching org.gnome.desktop.interface icon-theme "'Amelia-Icons'" "'Amelia-Icons-Dark'"
+    reset_gsettings_if_matching org.gnome.desktop.interface gtk-theme "'Amelia-MD3'"
+    reset_gsettings_if_matching org.gnome.desktop.interface font-name "'Roboto 10'"
+    reset_gsettings_if_matching org.gnome.desktop.interface document-font-name "'Roboto 11'"
   fi
   echo "amelia-session: restored GNOME GTK/gsettings state."
   exit 0
+fi
+
+if [[ "${1:-}" == "--amelia-supervised" ]]; then
+  shift
+else
+  exec python3 - "$0" "$@" <<'PYTHON'
+import ctypes
+import os
+import pathlib
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+libc = ctypes.CDLL(None, use_errno=True)
+if libc.prctl(36, 1, 0, 0, 0) != 0:
+    raise OSError(ctypes.get_errno(), "cannot own session descendants")
+stopping = False
+
+def stop(signum, frame):
+    global stopping
+    stopping = True
+
+for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(sig, stop)
+runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+if not runtime or not os.path.isdir(runtime) or os.stat(runtime).st_uid != os.getuid() or not os.access(runtime, os.W_OK):
+    sys.exit("amelia-session: XDG_RUNTIME_DIR must be an existing writable directory owned by this user.")
+session_dir = tempfile.mkdtemp(prefix="amelia-session.", dir=runtime)
+os.environ["AMELIA_SESSION_DIR"] = session_dir
+child = subprocess.Popen([sys.argv[1], "--amelia-supervised", *sys.argv[2:]],
+                         start_new_session=True)
+while child.poll() is None and not stopping:
+    time.sleep(0.02)
+result = child.returncode if child.returncode is not None else 143
+deadline = time.monotonic() + 4
+escalation = time.monotonic() + 1
+while time.monotonic() < deadline:
+    parents = {}
+    for entry in pathlib.Path("/proc").iterdir():
+        if not entry.name.isdecimal():
+            continue
+        try:
+            fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+            parents[int(entry.name)] = (int(fields[1]), fields[19])
+        except (OSError, IndexError, ValueError):
+            pass
+    owned = {os.getpid()}
+    while True:
+        descendants = {pid for pid, (parent, _) in parents.items() if parent in owned}
+        expanded = owned | descendants
+        if expanded == owned:
+            break
+        owned = expanded
+    owned.discard(os.getpid())
+    for pid in owned:
+        descriptor = None
+        try:
+            descriptor = os.pidfd_open(pid)
+            fields = pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+            if fields[19] == parents[pid][1]:
+                signal.pidfd_send_signal(descriptor, signal.SIGKILL if time.monotonic() >= escalation else signal.SIGTERM)
+        except (OSError, ProcessLookupError):
+            pass
+        finally:
+            if descriptor is not None:
+                os.close(descriptor)
+    while True:
+        try:
+            pid, status = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            pid = 0
+        if pid == 0:
+            break
+    if not owned:
+        break
+    time.sleep(0.02)
+else:
+    print("amelia-session: owned processes exceeded cleanup deadline", file=sys.stderr)
+    result = 1
+remover = subprocess.Popen(["rm", "-rf", "--", session_dir])
+try:
+    remover.wait(timeout=max(0.01, deadline - time.monotonic()))
+except subprocess.TimeoutExpired:
+    remover.kill()
+    print("amelia-session: directory cleanup exceeded deadline", file=sys.stderr)
+    result = 1
+if remover.returncode not in (None, 0):
+    result = 1
+sys.exit(result if result >= 0 else 128 - result)
+PYTHON
 fi
 
 IS_NESTED=0
@@ -92,15 +265,23 @@ else
   set --
 fi
 
-if [[ "$AMELIA_DBUS_STARTED" == "0" ]] && { [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]] || [[ "$IS_NESTED" == "1" ]]; }; then
+if [[ "$AMELIA_DBUS_STARTED" == "0" ]]; then
   if command -v dbus-run-session >/dev/null 2>&1; then
-    REEXEC_FLAGS=(--amelia-dbus-started)
+    REEXEC_FLAGS=(--amelia-supervised --amelia-dbus-started)
     if [[ "$IS_NESTED" == "1" ]]; then
       REEXEC_FLAGS+=(--amelia-nested)
     fi
     exec dbus-run-session -- "$0" "${REEXEC_FLAGS[@]}" "$@"
   fi
+  echo "amelia-session: dbus-run-session is required for session isolation." >&2
+  exit 127
 fi
+
+if [[ -z "${XDG_RUNTIME_DIR:-}" ]] || [[ ! -d "$XDG_RUNTIME_DIR" ]] || [[ ! -w "$XDG_RUNTIME_DIR" ]] || [[ ! -O "$XDG_RUNTIME_DIR" ]]; then
+  echo "amelia-session: XDG_RUNTIME_DIR must be an existing writable directory owned by this user." >&2
+  exit 2
+fi
+RUNTIME_DIR="$XDG_RUNTIME_DIR"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." 2>/dev/null && pwd || true)"
@@ -132,7 +313,7 @@ resolve_shell_bin() {
 SHELL_BIN="$(resolve_shell_bin)"
 if [[ ! -x "$SHELL_BIN" ]] && ! command -v "$SHELL_BIN" >/dev/null 2>&1; then
   echo "amelia-session: cannot find executable 'amelia-shell' (tried PATH and local out/{Amelia,Default}/amelia-shell)." >&2
-  echo "amelia-session: install the amelia-shell .deb package or set AMELIA_SHELL_BIN=/path/to/amelia-shell." >&2
+  echo "amelia-session: install amelia-shell or set AMELIA_SHELL_BIN=/path/to/amelia-shell." >&2
   exit 127
 fi
 SHELL_DIR="$(cd "$(dirname "$(command -v "$SHELL_BIN" 2>/dev/null || echo "$SHELL_BIN")")" && pwd)"
@@ -151,6 +332,8 @@ if [[ -n "${AMELIA_PORTAL_BIN:-}" ]]; then
   PORTAL_ASH_BIN="$AMELIA_PORTAL_BIN"
 elif [[ -x /usr/libexec/xdg-desktop-portal-ash ]]; then
   PORTAL_ASH_BIN="/usr/libexec/xdg-desktop-portal-ash"
+elif [[ -x /usr/lib/xdg-desktop-portal-ash ]]; then
+  PORTAL_ASH_BIN="/usr/lib/xdg-desktop-portal-ash"
 elif [[ -x "$SHELL_DIR/helpers/xdg-desktop-portal-ash" ]]; then
   PORTAL_ASH_BIN="$SHELL_DIR/helpers/xdg-desktop-portal-ash"
 else
@@ -164,6 +347,10 @@ export MOZ_ENABLE_WAYLAND="${MOZ_ENABLE_WAYLAND:-1}"
 export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland;xcb}"
 export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-wayland,x11}"
 export CLUTTER_BACKEND="${CLUTTER_BACKEND:-wayland}"
+export GTK_IM_MODULE="${GTK_IM_MODULE:-fcitx}"
+export QT_IM_MODULE="${QT_IM_MODULE:-fcitx}"
+export XMODIFIERS="${XMODIFIERS:-@im=fcitx}"
+export INPUT_METHOD="${INPUT_METHOD:-fcitx}"
 export GTK_ICON_THEME="${GTK_ICON_THEME:-Amelia-Icons}"
 AMELIA_DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/amelia-shell"
 case ":${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:" in
@@ -171,6 +358,27 @@ case ":${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:" in
   *) export XDG_DATA_DIRS="$AMELIA_DATA_DIR:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}" ;;
 esac
 export GTK_THEME="${AMELIA_GTK_THEME:-Amelia-MD3}"
+AMELIA_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/amelia-shell"
+case ":${XDG_CONFIG_DIRS:-/etc/xdg}:" in
+  *":$AMELIA_CONFIG_DIR:"*) ;;
+  *) export XDG_CONFIG_DIRS="$AMELIA_CONFIG_DIR:${XDG_CONFIG_DIRS:-/etc/xdg}" ;;
+esac
+if [[ -z "${QT_QPA_PLATFORMTHEME:-}" ]]; then
+  for plugin in /usr/lib/*/qt6/plugins/platformthemes/libqt6ct.so /usr/lib*/qt6/plugins/platformthemes/libqt6ct.so /usr/lib/qt6/plugins/platformthemes/libqt6ct.so; do
+    if [[ -f "$plugin" ]]; then
+      export QT_QPA_PLATFORMTHEME=qt6ct
+      break
+    fi
+  done
+  if [[ -z "${QT_QPA_PLATFORMTHEME:-}" ]]; then
+    for plugin in /usr/lib/*/qt5/plugins/platformthemes/libqt5ct.so /usr/lib*/qt5/plugins/platformthemes/libqt5ct.so /usr/lib/qt5/plugins/platformthemes/libqt5ct.so; do
+      if [[ -f "$plugin" ]]; then
+        export QT_QPA_PLATFORMTHEME=qt5ct
+        break
+      fi
+    done
+  fi
+fi
 export GSETTINGS_BACKEND="keyfile"
 export GSK_RENDERER="${AMELIA_GSK_RENDERER:-gl}"
 if command -v gsettings >/dev/null 2>&1; then
@@ -214,17 +422,6 @@ STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/amelia-shell"
 mkdir -p "$STATE_DIR"
 SESSION_LOG="$STATE_DIR/amelia-shell.log"
 [[ -f "$SESSION_LOG" ]] && mv -f "$SESSION_LOG" "$SESSION_LOG.old"
-
-if [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
-  RUNTIME_DIR="$XDG_RUNTIME_DIR"
-elif [[ -d "/run/user/$(id -u)" && -w "/run/user/$(id -u)" ]]; then
-  RUNTIME_DIR="/run/user/$(id -u)"
-else
-  RUNTIME_DIR="/tmp/amelia-runtime-$(id -u)"
-fi
-export XDG_RUNTIME_DIR="$RUNTIME_DIR"
-mkdir -p "$RUNTIME_DIR"
-chmod 700 "$RUNTIME_DIR" 2>/dev/null || true
 
 # Find free socket/display slots so bare-metal sessions claim wayland-0 / :0
 # while nested test sessions avoid colliding with an outer compositor.
@@ -275,7 +472,17 @@ if [[ "$HAS_SOMMELIER" == "1" ]]; then
 else
   CLIENT_WAYLAND="$EXO_SOCKET"
 fi
-CLIENT_DISPLAY=":$APP_DISPLAY"
+OUTER_DISPLAY="${DISPLAY:-}"
+OUTER_WAYLAND="${WAYLAND_DISPLAY:-}"
+if [[ "$HAS_SOMMELIER" == "1" ]] &&
+   [[ "${AMELIA_ENABLE_XWAYLAND:-1}" != "0" ]] &&
+   command -v Xwayland >/dev/null 2>&1; then
+  CLIENT_DISPLAY=":$APP_DISPLAY"
+elif [[ "$IS_NESTED" == "1" ]] && [[ -n "$OUTER_DISPLAY" ]]; then
+  CLIENT_DISPLAY="$OUTER_DISPLAY"
+else
+  CLIENT_DISPLAY=":$APP_DISPLAY"
+fi
 
 # Provide child display targets to amelia-shell so apps launched from the
 # drawer/shelf connect to Amelia's Wayland/Xwayland sockets (both on bare-metal
@@ -283,8 +490,6 @@ CLIENT_DISPLAY=":$APP_DISPLAY"
 export AMELIA_CHILD_WAYLAND_DISPLAY="$CLIENT_WAYLAND"
 export AMELIA_CHILD_DISPLAY="$CLIENT_DISPLAY"
 
-OUTER_DISPLAY="${DISPLAY:-}"
-OUTER_WAYLAND="${WAYLAND_DISPLAY:-}"
 HAS_OZONE_FLAG=0
 for arg in "$@"; do
   case "$arg" in
@@ -304,45 +509,168 @@ if [[ "$IS_NESTED" == "0" ]]; then
 fi
 
 PIDS=()
+MANDATORY_PIDS=()
+declare -A HELPER_ROLE=()
+LAST_HELPER_PID=""
+
+log_session() {
+  printf '%s\n' "amelia-session: $*" >&2
+  if [[ -n "${SESSION_LOG:-}" ]]; then
+    printf '%s\n' "amelia-session: $*" >> "$SESSION_LOG" 2>/dev/null || true
+  fi
+}
+
+helper_alive() {
+  kill -0 "$1" 2>/dev/null
+}
+
+start_shell() {
+  "$SHELL_BIN" \
+    "${SHELL_EXTRA_ARGS[@]}" \
+    --ash-enable-wayland-server \
+    --wayland-server-socket="$EXO_SOCKET" \
+    "$@" 2> >(tee -a "$SESSION_LOG" >&2) &
+  SHELL_PID=$!
+  PIDS+=("$SHELL_PID")
+  HELPER_ROLE["$SHELL_PID"]="exo"
+  MANDATORY_PIDS+=("$SHELL_PID")
+  LAST_HELPER_PID="$SHELL_PID"
+}
+
+start_helper() {
+  local role="$1"
+  local mandatory="$2"
+  shift 2
+  setsid "$@" &
+  local pid=$!
+  PIDS+=("$pid")
+  HELPER_ROLE["$pid"]="$role"
+  if [[ "$mandatory" == "1" ]]; then
+    MANDATORY_PIDS+=("$pid")
+  fi
+  LAST_HELPER_PID="$pid"
+}
+
+start_input_method() {
+  if [[ "${AMELIA_ENABLE_FCITX5:-1}" == "0" ]]; then
+    return 0
+  fi
+  local fcitx_bin
+  fcitx_bin="$(command -v fcitx5 2>/dev/null || true)"
+  if [[ -z "$fcitx_bin" ]]; then
+    log_session "degraded: fcitx5 is not installed; input methods fall back to client-side engines"
+    return 0
+  fi
+  if pgrep -x fcitx5 >/dev/null 2>&1; then
+    log_session "fcitx5 already running; reusing the existing input method"
+    return 0
+  fi
+  start_helper fcitx5 0 "$fcitx_bin" --replace
+  return 0
+}
+
+mandatory_helper_down() {
+  local pid
+  for pid in "${MANDATORY_PIDS[@]}"; do
+    if ! helper_alive "$pid"; then
+      log_session "mandatory helper failed: ${HELPER_ROLE[$pid]}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+wait_path() {
+  local kind="$1"
+  local path="$2"
+  local what="$3"
+  while true; do
+    if [[ "$kind" == "socket" && -S "$path" ]]; then
+      return 0
+    fi
+    if [[ "$kind" == "path" && -e "$path" ]]; then
+      return 0
+    fi
+    if mandatory_helper_down; then
+      return 2
+    fi
+    if (( SECONDS >= STARTUP_DEADLINE )); then
+      log_session "timed out waiting for $what"
+      return 1
+    fi
+    sleep 0.05
+  done
+}
+
+notify_helpers_ready() {
+  python3 - "$AMELIA_SESSION_DIR/control.sock" "$AMELIA_SESSION_TOKEN" "$1" <<'PY'
+import socket
+import sys
+
+path, token, value = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+        peer.settimeout(1.0)
+        peer.connect(path)
+        peer.sendall(("internal:helpers-ready:%s:%s\n" % (token, value)).encode())
+        try:
+            peer.recv(64)
+        except OSError:
+            pass
+except OSError:
+    pass
+PY
+  return 0
+}
+
+publish_capabilities() {
+  local env_vars=(
+    AMELIA_SESSION_DIR XDG_RUNTIME_DIR DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP
+    XDG_DATA_DIRS XDG_CONFIG_DIRS GTK_THEME GTK_ICON_THEME GSETTINGS_BACKEND FONTCONFIG_FILE GSK_RENDERER
+    MOZ_ENABLE_WAYLAND QT_QPA_PLATFORM SDL_VIDEODRIVER CLUTTER_BACKEND
+    GTK_IM_MODULE QT_IM_MODULE XMODIFIERS INPUT_METHOD
+    AMELIA_HELPERS_READY AMELIA_X11_READY AMELIA_PORTAL_READY
+  )
+  if [[ -n "${QT_QPA_PLATFORMTHEME:-}" ]]; then
+    env_vars+=(QT_QPA_PLATFORMTHEME)
+  fi
+  if command -v dbus-update-activation-environment >/dev/null 2>&1 && [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
+    dbus-update-activation-environment "${env_vars[@]}" 2>/dev/null || true
+  fi
+  printf 'AMELIA_HELPERS_READY=%s\nAMELIA_X11_READY=%s\nAMELIA_PORTAL_READY=%s\n' \
+    "$AMELIA_HELPERS_READY" "$AMELIA_X11_READY" "$AMELIA_PORTAL_READY" \
+    > "$AMELIA_SESSION_DIR/capabilities.env" 2>/dev/null || true
+}
+
 cleanup() {
   local rc=$?
   set +e
   for pid in "${PIDS[@]}"; do
     if kill -0 "$pid" 2>/dev/null; then
-      kill -TERM "$pid" 2>/dev/null || true
+      kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
     fi
   done
-  wait 2>/dev/null || true
-  rm -f "$RUNTIME_DIR/$EXO_SOCKET" "$RUNTIME_DIR/$EXO_SOCKET.lock" \
-        "$RUNTIME_DIR/$APP_WAYLAND" "$RUNTIME_DIR/$APP_WAYLAND.lock" \
-        "$RUNTIME_DIR/DISPLAY-:$APP_DISPLAY-wl" \
-        "$RUNTIME_DIR/DISPLAY-:$APP_DISPLAY-wl.lock" 2>/dev/null || true
   exit "$rc"
 }
 trap cleanup EXIT INT TERM HUP
 
-"$SHELL_BIN" \
-  "${SHELL_EXTRA_ARGS[@]}" \
-  --ash-enable-wayland-server \
-  --wayland-server-socket="$EXO_SOCKET" \
-  "$@" 2> >(tee -a "$SESSION_LOG" >&2) &
-SHELL_PID=$!
-PIDS+=("$SHELL_PID")
+export AMELIA_SESSION_DIR
+[[ -n "${AMELIA_SESSION_DIR:-}" ]] || exit 2
+chmod 700 "$AMELIA_SESSION_DIR"
+export AMELIA_SESSION_TOKEN
+AMELIA_SESSION_TOKEN="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
 
-for _ in $(seq 1 300); do
-  if [[ -S "$RUNTIME_DIR/$EXO_SOCKET" ]]; then
-    break
-  fi
-  if ! kill -0 "$SHELL_PID" 2>/dev/null; then
-    wait "$SHELL_PID"
-    exit $?
-  fi
-  sleep 0.05
-done
+STARTUP_DEADLINE=$((SECONDS + 16))
 
-if [[ ! -S "$RUNTIME_DIR/$EXO_SOCKET" ]]; then
-  echo "amelia-session: timed out waiting for Exo Wayland socket $RUNTIME_DIR/$EXO_SOCKET" >&2
-  echo "amelia-session: check session log at $SESSION_LOG" >&2
+start_shell "$@"
+
+AMELIA_HELPERS_READY=0
+AMELIA_X11_READY=0
+AMELIA_PORTAL_READY=0
+export AMELIA_HELPERS_READY AMELIA_X11_READY AMELIA_PORTAL_READY
+
+if ! wait_path socket "$RUNTIME_DIR/$EXO_SOCKET" "Exo Wayland socket $RUNTIME_DIR/$EXO_SOCKET"; then
+  log_session "check session log at $SESSION_LOG"
   exit 1
 fi
 
@@ -350,56 +678,52 @@ export WAYLAND_DISPLAY="$CLIENT_WAYLAND"
 export DISPLAY="$CLIENT_DISPLAY"
 
 if [[ "$HAS_SOMMELIER" == "1" ]]; then
-  "$SOMMELIER_BIN" \
+  start_helper sommelier 1 "$SOMMELIER_BIN" \
     --parent \
     --noop-driver \
     --display="$EXO_SOCKET" \
-    --socket="$APP_WAYLAND" &
-  PIDS+=($!)
-
-  for _ in $(seq 1 100); do
-    [[ -S "$RUNTIME_DIR/$APP_WAYLAND" ]] && break
-    sleep 0.05
-  done
+    --socket="$APP_WAYLAND"
+  if ! wait_path socket "$RUNTIME_DIR/$APP_WAYLAND" "sommelier Wayland socket $RUNTIME_DIR/$APP_WAYLAND"; then
+    log_session "check session log at $SESSION_LOG"
+    exit 1
+  fi
 
   if [[ "${AMELIA_ENABLE_XWAYLAND:-1}" != "0" ]] && command -v Xwayland >/dev/null 2>&1; then
     XWAYLAND_ARGS=(-X --noop-driver "--display=$EXO_SOCKET" "--x-display=$APP_DISPLAY" --no-exit-with-child --enable-xshape)
     if [[ -e /dev/dri/renderD128 ]] && [[ "${AMELIA_XWAYLAND_GLAMOR:-1}" != "0" ]]; then
       XWAYLAND_ARGS+=(--glamor)
     fi
-    "$SOMMELIER_BIN" "${XWAYLAND_ARGS[@]}" -- true &
-    PIDS+=($!)
+    start_helper xwayland 0 "$SOMMELIER_BIN" "${XWAYLAND_ARGS[@]}" -- true
+    case "$(wait_path path "/tmp/.X11-unix/X$APP_DISPLAY" "Xwayland display :$APP_DISPLAY")" in
+      0) export AMELIA_X11_READY=1 ;;
+      2) log_session "check session log at $SESSION_LOG"; exit 1 ;;
+      *) export AMELIA_X11_READY=0; log_session "degraded: xwayland :$APP_DISPLAY" ;;
+    esac
   fi
 fi
 
-if command -v dbus-update-activation-environment >/dev/null 2>&1 && [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
-  if [[ "$IS_NESTED" == "1" ]]; then
-    dbus-update-activation-environment \
-      DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP \
-      XDG_DATA_DIRS GTK_THEME GTK_ICON_THEME GSETTINGS_BACKEND FONTCONFIG_FILE GSK_RENDERER \
-      MOZ_ENABLE_WAYLAND QT_QPA_PLATFORM SDL_VIDEODRIVER CLUTTER_BACKEND 2>/dev/null || true
+start_input_method
+
+if ! wait_path socket "$AMELIA_SESSION_DIR/control.sock" "session control socket $AMELIA_SESSION_DIR/control.sock"; then
+  log_session "check session log at $SESSION_LOG"
+  exit 1
+fi
+notify_helpers_ready true
+export AMELIA_HELPERS_READY=1
+
+if [[ "${AMELIA_START_PORTALS:-1}" != "0" ]] && [[ -x "$PORTAL_ASH_BIN" ]] && [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
+  start_helper portal 0 "$PORTAL_ASH_BIN"
+  PORTAL_PID="$LAST_HELPER_PID"
+  sleep 0.2
+  if helper_alive "$PORTAL_PID"; then
+    export AMELIA_PORTAL_READY=1
   else
-    dbus-update-activation-environment --systemd \
-      DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP \
-      XDG_DATA_DIRS GTK_THEME GTK_ICON_THEME GSETTINGS_BACKEND FONTCONFIG_FILE GSK_RENDERER \
-      MOZ_ENABLE_WAYLAND QT_QPA_PLATFORM SDL_VIDEODRIVER CLUTTER_BACKEND 2>/dev/null || \
-    dbus-update-activation-environment \
-      DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP \
-      XDG_DATA_DIRS GTK_THEME GTK_ICON_THEME GSETTINGS_BACKEND FONTCONFIG_FILE GSK_RENDERER \
-      MOZ_ENABLE_WAYLAND QT_QPA_PLATFORM SDL_VIDEODRIVER CLUTTER_BACKEND 2>/dev/null || true
+    export AMELIA_PORTAL_READY=0
+    log_session "degraded: portal"
   fi
 fi
 
-if [[ "$IS_NESTED" == "0" ]] && [[ "${AMELIA_START_PORTALS:-1}" != "0" ]] && [[ -x "$PORTAL_ASH_BIN" ]] && [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
-  if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
-    systemctl --user restart xdg-desktop-portal-ash.service xdg-desktop-portal.service 2>/dev/null || true
-  fi
-fi
-
-if [[ "$IS_NESTED" == "1" ]] && [[ "${AMELIA_START_PORTALS:-1}" != "0" ]] && [[ -x "$PORTAL_ASH_BIN" ]] && [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
-  "$PORTAL_ASH_BIN" &
-  PIDS+=($!)
-fi
+publish_capabilities
 
 if [[ -n "${AMELIA_SESSION_EXEC:-}" ]]; then
   bash -lc "$AMELIA_SESSION_EXEC"
@@ -407,4 +731,30 @@ if [[ -n "${AMELIA_SESSION_EXEC:-}" ]]; then
   exit "$rc"
 fi
 
-wait "$SHELL_PID"
+WATCH_PIDS=("$SHELL_PID")
+for pid in "${MANDATORY_PIDS[@]}"; do
+  if [[ "$pid" != "$SHELL_PID" ]]; then
+    WATCH_PIDS+=("$pid")
+  fi
+done
+
+SESSION_RC=0
+while true; do
+  for pid in "${WATCH_PIDS[@]}"; do
+    if ! helper_alive "$pid"; then
+      if [[ "$pid" == "$SHELL_PID" ]]; then
+        if wait "$SHELL_PID"; then
+          SESSION_RC=0
+        else
+          SESSION_RC=$?
+        fi
+      else
+        log_session "mandatory helper failed: ${HELPER_ROLE[$pid]}"
+        SESSION_RC=1
+      fi
+      break 2
+    fi
+  done
+  sleep 0.05
+done
+exit "$SESSION_RC"

@@ -90,7 +90,8 @@ class DataOffer final : public ui::PropertyHandler {
   // Sets the clipboard data from |data| to the DataOffer object.
   void SetClipboardData(DataExchangeDelegate* data_exchange_delegate,
                         const ui::Clipboard& data,
-                        ui::EndpointType endpoint_type);
+                        ui::EndpointType endpoint_type,
+                        base::OnceCallback<void(bool)> on_formats_ready);
 
   // Sets the drag and drop actions which is offered by data source to the
   // DataOffer object.

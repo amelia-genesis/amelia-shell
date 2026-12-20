@@ -3,6 +3,7 @@
 # found in the LICENSE file.
 
 import("//mojo/public/tools/bindings/mojom.gni")
+import("//services/network/public/cpp/features.gni")
 
 assert(is_chromeos)
 
@@ -31,12 +32,17 @@ mojom("mojom") {
     "nearby_decoder_types.mojom",
     "quick_start_decoder.mojom",
     "quick_start_decoder_types.mojom",
-    "sharing.mojom",
     "tcp_server_socket_port.mojom",
     "tcp_socket_factory.mojom",
-    "webrtc.mojom",
-    "webrtc_signaling_messenger.mojom",
   ]
+
+  if (is_p2p_enabled) {
+    sources += [
+      "sharing.mojom",
+      "webrtc.mojom",
+      "webrtc_signaling_messenger.mojom",
+    ]
+  }
 
   public_deps = [
     ":nearby_share_settings",

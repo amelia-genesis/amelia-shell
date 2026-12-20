@@ -1919,8 +1919,9 @@ void Shell::Init(ShellInitParams init_params) {
   // can register and mount status tray icons.
   sni_tray_host_ = SniTrayHost::Create();
 
-  // Register the Freedesktop Notifications host (org.freedesktop.Notifications).
-  freedesktop_notifications_host_ = FreedesktopNotificationsHost::Create();
+  if (!base::CommandLine::ForCurrentProcess()->HasSwitch("amelia-fake-dbus")) {
+    freedesktop_notifications_host_ = FreedesktopNotificationsHost::Create();
+  }
 
   // Register the Kimpanel host (org.kde.impanel / org.kde.impanel2).
   kimpanel_host_ = KimpanelHost::Create();

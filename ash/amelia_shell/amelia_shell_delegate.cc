@@ -12,6 +12,7 @@
 
 #include "ash/accelerators/accelerator_prefs_delegate.h"
 #include "ash/accessibility/accessibility_delegate.h"
+#include "ash/amelia_shell/amelia_desktop_entry.h"
 #include "ash/api/tasks/tasks_delegate.h"
 #include "ash/capture_mode/capture_mode_types.h"
 #include "ash/clipboard/clipboard_history_controller_delegate.h"
@@ -32,6 +33,8 @@
 #include "base/files/file_util.h"
 #include "base/functional/callback.h"
 #include "base/path_service.h"
+#include "base/process/kill.h"
+#include "base/process/launch.h"
 #include "base/time/time.h"
 #include "chromeos/ash/components/audio/system_sounds_delegate_impl.h"
 #include "chromeos/ash/services/recording/public/mojom/recording_service.mojom.h"
@@ -63,6 +66,38 @@ base::FilePath GetStandaloneDownloadsDir() {
     }
   }
   return base::FilePath("/tmp");
+}
+
+base::FilePath GetScreenshotsDir() {
+  std::unique_ptr<base::Environment> env = base::Environment::Create();
+  base::FilePath pictures;
+  const std::optional<std::string> pictures_dir =
+      env->GetVar("XDG_PICTURES_DIR");
+  if (pictures_dir && !pictures_dir->empty()) {
+    pictures = base::FilePath(*pictures_dir);
+  } else if (base::PathService::Get(base::DIR_HOME, &pictures)) {
+    pictures = pictures.Append("Pictures");
+  }
+  if (!pictures.empty()) {
+    base::FilePath screenshots = pictures.Append("Screenshots");
+    if (base::CreateDirectory(screenshots)) {
+      return screenshots;
+    }
+  }
+  return GetStandaloneDownloadsDir();
+}
+
+void OpenCaptureFile(const base::FilePath& file_path) {
+  if (file_path.empty()) {
+    return;
+  }
+  base::LaunchOptions options;
+  ApplySessionDisplayEnv(&options);
+  base::Process process =
+      base::LaunchProcess({"xdg-open", file_path.value()}, options);
+  if (process.IsValid()) {
+    base::EnsureProcessGetsReaped(std::move(process));
+  }
 }
 
 class AmeliaAccessibilityDelegate final : public AccessibilityDelegate {
@@ -116,10 +151,14 @@ class AmeliaClipboardImageModelFactory final
 class AmeliaCaptureModeDelegate final : public CaptureModeDelegate {
  public:
   base::FilePath GetUserDefaultDownloadsFolder() const override {
-    return GetStandaloneDownloadsDir();
+    return GetScreenshotsDir();
   }
-  void OpenScreenCaptureItem(const base::FilePath& file_path) override {}
-  void OpenScreenshotInImageEditor(const base::FilePath& file_path) override {}
+  void OpenScreenCaptureItem(const base::FilePath& file_path) override {
+    OpenCaptureFile(file_path);
+  }
+  void OpenScreenshotInImageEditor(const base::FilePath& file_path) override {
+    OpenCaptureFile(file_path);
+  }
   bool Uses24HourFormat() const override { return true; }
   void CheckCaptureModeInitRestrictionByDlp(
       bool shutting_down,

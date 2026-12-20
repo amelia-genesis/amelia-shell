@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include "ash/amelia_shell/amelia_audio_client.h"
+#include "ash/amelia_shell/amelia_platform_status.h"
 
 #include <pulse/pulseaudio.h>
 
@@ -27,7 +28,6 @@ namespace {
 
 constexpr uint64_t kSinkIdBase = 0x100000000ULL;
 constexpr uint64_t kSourceIdBase = 0x200000000ULL;
-constexpr int kMaxReconnectAttempts = 6;
 
 std::string ClassifyDeviceType(bool is_input,
                                std::string_view name,
@@ -272,6 +272,7 @@ void OnPulseContextState(pa_context* context, void* userdata) {
   }
   const pa_context_state_t ctx_state = pa_context_get_state(context);
   if (ctx_state == PA_CONTEXT_READY) {
+    SetProviderState(kAudio, kReady);
     pa_context_set_subscribe_callback(context, &OnPulseSubscribeEvent, state);
     pa_operation* sub = pa_context_subscribe(
         context,
@@ -285,6 +286,12 @@ void OnPulseContextState(pa_context* context, void* userdata) {
     StartRefreshOnPulseThread(state);
   } else if (ctx_state == PA_CONTEXT_FAILED ||
              ctx_state == PA_CONTEXT_TERMINATED) {
+    ProviderState state_kind = ProviderStateFromErrorText(
+        pa_strerror(pa_context_errno(context)));
+    if (state_kind == kFailed) {
+      state_kind = kUnavailable;
+    }
+    SetProviderState(kAudio, state_kind);
     state->ui_task_runner->PostTask(
         FROM_HERE, base::BindOnce(&AmeliaCrasAudioClient::OnPulseDisconnected,
                                   state->client));
@@ -520,6 +527,7 @@ void AmeliaCrasAudioClient::TryConnectPulse() {
 
   state->mainloop = pa_threaded_mainloop_new();
   if (!state->mainloop) {
+    SetProviderState(kAudio, kFailed);
     return;
   }
   pa_mainloop_api* api = pa_threaded_mainloop_get_api(state->mainloop);
@@ -527,6 +535,7 @@ void AmeliaCrasAudioClient::TryConnectPulse() {
   if (!state->context) {
     pa_threaded_mainloop_free(state->mainloop);
     state->mainloop = nullptr;
+    SetProviderState(kAudio, kFailed);
     return;
   }
 
@@ -535,8 +544,14 @@ void AmeliaCrasAudioClient::TryConnectPulse() {
 
   if (pa_context_connect(state->context, nullptr, PA_CONTEXT_NOAUTOSPAWN,
                          nullptr) < 0) {
-    VLOG(1) << "PulseAudio/pipewire-pulse not available yet: "
-            << pa_strerror(pa_context_errno(state->context));
+    const char* error_text =
+        pa_strerror(pa_context_errno(state->context));
+    VLOG(1) << "PulseAudio/pipewire-pulse not available yet: " << error_text;
+    ProviderState connect_state = ProviderStateFromErrorText(error_text);
+    if (connect_state == kFailed) {
+      connect_state = kUnavailable;
+    }
+    SetProviderState(kAudio, connect_state);
     pa_context_set_state_callback(state->context, nullptr, nullptr);
     pa_context_unref(state->context);
     pa_threaded_mainloop_free(state->mainloop);
@@ -545,6 +560,7 @@ void AmeliaCrasAudioClient::TryConnectPulse() {
   }
 
   if (pa_threaded_mainloop_start(state->mainloop) < 0) {
+    SetProviderState(kAudio, kFailed);
     pa_context_set_state_callback(state->context, nullptr, nullptr);
     pa_context_disconnect(state->context);
     pa_context_unref(state->context);
@@ -578,16 +594,18 @@ void AmeliaCrasAudioClient::ShutdownPulse() {
 }
 
 void AmeliaCrasAudioClient::ScheduleReconnect() {
-  if (reconnect_attempts_ >= kMaxReconnectAttempts) {
-    return;
+  const base::TimeDelta delay =
+      AudioReconnectPolicy::DelayForAttempt(reconnect_attempts_);
+  if (reconnect_attempts_ < 1000) {
+    ++reconnect_attempts_;
   }
-  ++reconnect_attempts_;
-  reconnect_timer_.Start(FROM_HERE, base::Seconds(reconnect_attempts_ * 2),
+  reconnect_timer_.Start(FROM_HERE, delay,
                          base::BindOnce(&AmeliaCrasAudioClient::TryConnectPulse,
                                         weak_ptr_factory_.GetWeakPtr()));
 }
 
 void AmeliaCrasAudioClient::ApplyPulseSnapshot(PulseSnapshot snapshot) {
+  SetProviderState(kAudio, kReady);
   reconnect_attempts_ = 0;
   if (snapshot.nodes.empty()) {
     return;
@@ -690,6 +708,9 @@ void AmeliaCrasAudioClient::ApplyPulseSnapshot(PulseSnapshot snapshot) {
 
 void AmeliaCrasAudioClient::OnPulseDisconnected() {
   ShutdownPulse();
+  if (GetProviderState(kAudio) == kReady) {
+    SetProviderState(kAudio, kUnavailable);
+  }
   ScheduleReconnect();
 }
 

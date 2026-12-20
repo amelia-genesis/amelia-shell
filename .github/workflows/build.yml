@@ -21,6 +21,21 @@ on:
           - "6"
           - "8"
         default: "6"
+      certify_release:
+        description: Validate exact-commit daily-use acceptance evidence for release certification
+        required: false
+        type: boolean
+        default: false
+      acceptance_report:
+        description: Repository-relative path to the daily-use acceptance report JSON
+        required: false
+        type: string
+        default: ""
+      acceptance_package_sha256:
+        description: Expected SHA256 of the certified .deb package
+        required: false
+        type: string
+        default: ""
 
 concurrency:
   group: amelia-deb-${{ github.ref }}
@@ -171,35 +186,86 @@ jobs:
           SKIP_HELPERS=1 bash scripts/ci-common.sh build-final
 
       - name: Save ccache main v2
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@v4
         with:
           path: /tmp/ccache
           key: amelia-ccache-v2-main-${{ github.run_id }}
 
       - name: Prune old ccaches
-        if: success() && github.event_name != 'pull_request'
+        if: success() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash scripts/ci-common.sh prune-caches "amelia-ccache-v2-main-${{ github.run_id }}"
 
-      - name: Build .deb package
-        run: bash scripts/ci-common.sh package-deb
+      - name: Install desktop runtime test dependencies
+        run: bash scripts/ci-common.sh install-desktop-test-deps
 
-      - name: Publish rolling .deb release
-        if: github.event_name != 'pull_request'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release upload nightly dist/*.deb --clobber || \
-            gh release create nightly dist/*.deb --target "${{ github.sha }}" --title "Amelia Shell Nightly (.deb)" --notes "Automated CI build from ${{ github.sha }}" --prerelease
+      - name: Run desktop unit tests
+        run: bash scripts/ci-common.sh test-desktop-unit
 
-      - name: Upload .deb artifact
+      - name: Run install layout tests
+        run: bash scripts/ci-common.sh test-install-layout
+
+      - name: Run desktop portal tests
+        run: bash scripts/ci-common.sh test-desktop-portals
+
+      - name: Build Wayland protocol probe
+        run: bash scripts/ci-common.sh build-desktop-probe
+
+      - name: Run nested desktop runtime gate
+        id: desktop-runtime
+        continue-on-error: true
+        run: bash scripts/ci-common.sh test-desktop-session
+
+      - name: Mark desktop runtime verdict
+        run: bash scripts/ci-common.sh desktop-runtime-verdict "${{ steps.desktop-runtime.outcome }}"
+
+      - name: Upload desktop runtime report
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: amelia-shell-deb
-          path: dist/*.deb
+          name: amelia-desktop-smoke-${{ github.run_id }}
+          path: |
+            out/desktop-smoke.json
+            out/desktop-session.log
+            dist/UNVERIFIED-DESKTOP-RUNTIME.txt
+          retention-days: 7
+
+      - name: Build .deb package
+        run: bash scripts/ci-common.sh package-deb
+
+      - name: Label automated build artifact as uncertified
+        run: |
+          mkdir -p dist
+          if [[ "${{ steps.desktop-runtime.outcome }}" == "success" ]]; then
+            runtime_state="nested desktop runtime gate passed; not a reference-machine daily-use acceptance"
+          else
+            runtime_state="nested desktop runtime gate ${{ steps.desktop-runtime.outcome }}; unverified"
+          fi
+          {
+            echo "AUTOMATED CI BUILD ARTIFACT"
+            echo "Not a certified reference-machine daily-use build."
+            echo "Exact-commit acceptance evidence was not evaluated by this build."
+            echo "Certification requires scripts/validate-hardware-report.py --kind daily-use with matching commit and package sha256."
+            echo "Nested desktop runtime state: ${runtime_state}"
+          } > dist/BUILD-ARTIFACT.txt
+
+      - name: Publish rolling nightly build artifact release
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && steps.desktop-runtime.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          NOTES="Automated CI build artifact from ${{ github.sha }}. Nested desktop runtime gate passed. Not a certified reference-machine daily-use build."
+          gh release upload nightly dist/*.deb --clobber || \
+            gh release create nightly dist/*.deb --target "${{ github.sha }}" --title "Amelia Shell Nightly build artifact (.deb)" --notes "$NOTES" --prerelease
+
+      - name: Upload build artifact
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: amelia-shell-deb-build-artifact${{ steps.desktop-runtime.outcome == 'success' && '-nested-runtime-passed' || '-unverified' }}
+          path: dist/*
           retention-days: 7
 
   fanout-shards:
@@ -385,33 +451,105 @@ jobs:
           SKIP_HELPERS=1 bash scripts/ci-common.sh build-final
 
       - name: Save unified ccache main v2
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@v4
         with:
           path: /tmp/ccache
           key: amelia-ccache-v2-main-${{ github.run_id }}
 
       - name: Prune temporary and old ccaches
-        if: success() && github.event_name != 'pull_request'
+        if: success() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash scripts/ci-common.sh prune-caches "amelia-ccache-v2-main-${{ github.run_id }}"
 
-      - name: Build .deb package
-        run: bash scripts/ci-common.sh package-deb
+      - name: Install desktop runtime test dependencies
+        run: bash scripts/ci-common.sh install-desktop-test-deps
 
-      - name: Publish rolling .deb release
-        if: github.event_name != 'pull_request'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release upload nightly dist/*.deb --clobber || \
-            gh release create nightly dist/*.deb --target "${{ github.sha }}" --title "Amelia Shell Nightly (.deb)" --notes "Automated CI build from ${{ github.sha }}" --prerelease
+      - name: Run desktop unit tests
+        run: bash scripts/ci-common.sh test-desktop-unit
 
-      - name: Upload .deb artifact
+      - name: Run install layout tests
+        run: bash scripts/ci-common.sh test-install-layout
+
+      - name: Run desktop portal tests
+        run: bash scripts/ci-common.sh test-desktop-portals
+
+      - name: Build Wayland protocol probe
+        run: bash scripts/ci-common.sh build-desktop-probe
+
+      - name: Run nested desktop runtime gate
+        id: desktop-runtime
+        continue-on-error: true
+        run: bash scripts/ci-common.sh test-desktop-session
+
+      - name: Mark desktop runtime verdict
+        run: bash scripts/ci-common.sh desktop-runtime-verdict "${{ steps.desktop-runtime.outcome }}"
+
+      - name: Upload desktop runtime report
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: amelia-shell-deb
-          path: dist/*.deb
+          name: amelia-desktop-smoke-${{ github.run_id }}
+          path: |
+            out/desktop-smoke.json
+            out/desktop-session.log
+            dist/UNVERIFIED-DESKTOP-RUNTIME.txt
           retention-days: 7
+
+      - name: Build .deb package
+        run: bash scripts/ci-common.sh package-deb
+
+      - name: Label automated build artifact as uncertified
+        run: |
+          mkdir -p dist
+          if [[ "${{ steps.desktop-runtime.outcome }}" == "success" ]]; then
+            runtime_state="nested desktop runtime gate passed; not a reference-machine daily-use acceptance"
+          else
+            runtime_state="nested desktop runtime gate ${{ steps.desktop-runtime.outcome }}; unverified"
+          fi
+          {
+            echo "AUTOMATED CI BUILD ARTIFACT"
+            echo "Not a certified reference-machine daily-use build."
+            echo "Exact-commit acceptance evidence was not evaluated by this build."
+            echo "Certification requires scripts/validate-hardware-report.py --kind daily-use with matching commit and package sha256."
+            echo "Nested desktop runtime state: ${runtime_state}"
+          } > dist/BUILD-ARTIFACT.txt
+
+      - name: Publish rolling nightly build artifact release
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && steps.desktop-runtime.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          NOTES="Automated CI build artifact from ${{ github.sha }}. Nested desktop runtime gate passed. Not a certified reference-machine daily-use build."
+          gh release upload nightly dist/*.deb --clobber || \
+            gh release create nightly dist/*.deb --target "${{ github.sha }}" --title "Amelia Shell Nightly build artifact (.deb)" --notes "$NOTES" --prerelease
+
+      - name: Upload build artifact
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: amelia-shell-deb-build-artifact${{ steps.desktop-runtime.outcome == 'success' && '-nested-runtime-passed' || '-unverified' }}
+          path: dist/*
+          retention-days: 7
+
+  certify-release:
+    if: github.event_name == 'workflow_dispatch' && inputs.certify_release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate exact-commit daily-use acceptance evidence
+        env:
+          ACCEPTANCE_REPORT: ${{ inputs.acceptance_report }}
+          ACCEPTANCE_PACKAGE_SHA256: ${{ inputs.acceptance_package_sha256 }}
+        run: |
+          if [[ -z "$ACCEPTANCE_REPORT" || ! -f "$ACCEPTANCE_REPORT" ]]; then
+            echo "release certification rejected: missing daily-use acceptance report" >&2
+            exit 1
+          fi
+          python3 scripts/validate-hardware-report.py --kind daily-use \
+            --report "$ACCEPTANCE_REPORT" \
+            --commit "${{ github.sha }}" \
+            --package-sha256 "$ACCEPTANCE_PACKAGE_SHA256"

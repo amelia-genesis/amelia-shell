@@ -37,6 +37,7 @@
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/font.h"
 #include "ui/gfx/font_list.h"
+#include "ui/gfx/geometry/point_f.h"
 #include "ui/menus/simple_menu_model.h"
 #include "ui/views/widget/widget.h"
 #include "ui/wm/core/window_util.h"
@@ -98,7 +99,7 @@ gfx::ImageSkia CreateShelfMonogramIcon(const std::string& app_id,
   cc::PaintFlags flags;
   flags.setAntiAlias(true);
   flags.setColor(bg);
-  canvas.DrawRoundRect(gfx::Rect(2, 2, 32, 32), 9, flags);
+  canvas.DrawCircle(gfx::PointF(18.0f, 18.0f), 16.0f, flags);
   canvas.DrawStringRectWithFlags(
       initial,
       gfx::FontList({"Roboto"}, gfx::Font::NORMAL, 16,
@@ -128,10 +129,16 @@ class AmeliaShelfItemDelegate final : public ash::ShelfItemDelegate {
       std::move(callback).Run(ash::SHELF_ACTION_WINDOW_ACTIVATED, {});
       return;
     }
+    const bool known_entry =
+        app_list_client_ &&
+        app_list_client_->FindEntryById(app_id()) != nullptr;
     if (app_list_client_) {
       app_list_client_->LaunchById(app_id());
     }
-    std::move(callback).Run(ash::SHELF_ACTION_NEW_WINDOW_CREATED, {});
+    std::move(callback).Run(
+        known_entry ? ash::SHELF_ACTION_NEW_WINDOW_CREATED
+                    : ash::SHELF_ACTION_NONE,
+        {});
   }
 
   void GetContextMenu(int64_t display_id,

@@ -46,8 +46,10 @@
 #include "ui/gfx/codec/png_codec.h"
 #include "ui/gfx/font.h"
 #include "ui/gfx/font_list.h"
+#include "ui/gfx/geometry/point_f.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/size.h"
+#include "ui/gfx/image/icon_standardizer.h"
 #include "ui/gfx/image/image.h"
 #include "ui/menus/simple_menu_model.h"
 #include "ui/message_center/message_center.h"
@@ -81,11 +83,11 @@ gfx::ImageSkia CreateFallbackAppIcon(const DesktopAppEntry& entry) {
   }
 
   gfx::Canvas canvas(gfx::Size(kAppIconDimension, kAppIconDimension), 1.0f,
-                     /*is_opaque=*/false);
+                     false);
   cc::PaintFlags flags;
   flags.setAntiAlias(true);
   flags.setColor(bg);
-  canvas.DrawRoundRect(gfx::Rect(2, 2, 44, 44), 12, flags);
+  canvas.DrawCircle(gfx::PointF(24.0f, 24.0f), 22.0f, flags);
   canvas.DrawStringRectWithFlags(
       initial,
       gfx::FontList({"Roboto"}, gfx::Font::NORMAL, 20,
@@ -100,10 +102,10 @@ gfx::ImageSkia LoadOrCreateAppIcon(
     const std::vector<base::FilePath>& search_dirs) {
   base::FilePath icon_path = ResolveDesktopIconPath(entry.icon, search_dirs);
   if (!icon_path.empty()) {
-    SkBitmap gdk_bmp =
-        DecodeImageViaGdkPixbuf(icon_path, /*exact_size=*/64, /*max_dimension=*/0);
+    SkBitmap gdk_bmp = DecodeImageViaGdkPixbuf(icon_path, 96, 0);
     if (!gdk_bmp.drawsNothing()) {
-      return gfx::ImageSkia::CreateFrom1xBitmap(gdk_bmp);
+      return gfx::CreateStandardAppIconImage(
+          gfx::ImageSkia::CreateFrom1xBitmap(gdk_bmp));
     }
     if (base::EndsWith(icon_path.value(), ".png",
                        base::CompareCase::INSENSITIVE_ASCII)) {
@@ -111,7 +113,8 @@ gfx::ImageSkia LoadOrCreateAppIcon(
               base::ReadFileToBytes(icon_path)) {
         SkBitmap bmp = gfx::PNGCodec::Decode(*bytes);
         if (!bmp.drawsNothing()) {
-          return gfx::ImageSkia::CreateFrom1xBitmap(bmp);
+          return gfx::CreateStandardAppIconImage(
+              gfx::ImageSkia::CreateFrom1xBitmap(bmp));
         }
       }
     }
@@ -244,6 +247,19 @@ void PostStoreNotification(const std::string& id,
       ash::kDefaultAppIcon,
       message_center::SystemNotificationWarningLevel::NORMAL);
   mc->AddNotification(std::move(notification));
+}
+
+bool HasOwningSessionDisplay() {
+  std::unique_ptr<base::Environment> env = base::Environment::Create();
+  constexpr std::array<base::cstring_view, 2> kDisplayVars = {
+      "AMELIA_CHILD_WAYLAND_DISPLAY", "AMELIA_CHILD_DISPLAY"};
+  for (base::cstring_view name : kDisplayVars) {
+    if (std::optional<std::string> value = env->GetVar(name);
+        value && !value->empty()) {
+      return true;
+    }
+  }
+  return false;
 }
 
 }  // namespace
@@ -524,7 +540,7 @@ void AmeliaAppListClient::ReloadAppsAndIcons() {
 }
 
 void AmeliaAppListClient::OpenInStore(const std::string& store_app_id) {
-  if (native_app_launcher_ &&
+  if (native_app_launcher_ && HasOwningSessionDisplay() &&
       native_app_launcher_.Run("amelia-store.desktop", store_app_id)) {
     if (controller_) {
       controller_->DismissAppList();
@@ -551,7 +567,8 @@ void AmeliaAppListClient::OpenInStore(const std::string& store_app_id) {
 }
 
 void AmeliaAppListClient::LaunchById(const std::string& id, bool force_new) {
-  if (native_app_launcher_ && native_app_launcher_.Run(id, std::string())) {
+  if (native_app_launcher_ && HasOwningSessionDisplay() &&
+      native_app_launcher_.Run(id, std::string())) {
     if (controller_) {
       controller_->DismissAppList();
     }
@@ -729,9 +746,10 @@ gfx::ImageSkia AmeliaAppListClient::LoadFallbackIconForAppId(
     if (path.empty()) {
       continue;
     }
-    SkBitmap gdk_bmp = DecodeImageViaGdkPixbuf(path, 64, 0);
+    SkBitmap gdk_bmp = DecodeImageViaGdkPixbuf(path, 96, 0);
     if (!gdk_bmp.drawsNothing()) {
-      return gfx::ImageSkia::CreateFrom1xBitmap(gdk_bmp);
+      return gfx::CreateStandardAppIconImage(
+          gfx::ImageSkia::CreateFrom1xBitmap(gdk_bmp));
     }
     if (base::EndsWith(path.value(), ".png",
                        base::CompareCase::INSENSITIVE_ASCII)) {
@@ -739,7 +757,8 @@ gfx::ImageSkia AmeliaAppListClient::LoadFallbackIconForAppId(
               base::ReadFileToBytes(path)) {
         SkBitmap bmp = gfx::PNGCodec::Decode(*bytes);
         if (!bmp.drawsNothing()) {
-          return gfx::ImageSkia::CreateFrom1xBitmap(bmp);
+          return gfx::CreateStandardAppIconImage(
+              gfx::ImageSkia::CreateFrom1xBitmap(bmp));
         }
       }
     }

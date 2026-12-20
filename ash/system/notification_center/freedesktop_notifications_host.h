@@ -10,8 +10,10 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
+#include "ash/ash_export.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "chromeos/ash/components/dbus/services/cros_dbus_service.h"
@@ -27,9 +29,9 @@ class MethodCall;
 
 namespace ash {
 
-// Bridges the Freedesktop Notifications API (org.freedesktop.Notifications,
-// the ActionInvoked/NotificationClosed signals) to message_center.
-class FreedesktopNotificationsHost
+ASH_EXPORT std::u16string SanitizeNotificationMarkup(std::string_view raw_body);
+
+class ASH_EXPORT FreedesktopNotificationsHost
     : public message_center::MessageCenterObserver {
  public:
   // Creates and starts the host service. Returns the host instance.
@@ -58,16 +60,15 @@ class FreedesktopNotificationsHost
   explicit FreedesktopNotificationsHost(scoped_refptr<dbus::Bus> bus);
 
   void EmitActionInvoked(uint32_t id, const std::string& action_id);
-  void EmitNotificationClosed(uint32_t id, int32_t reason);
+  void EmitNotificationClosed(uint32_t id, uint32_t reason);
   std::optional<uint32_t> ParseId(const std::string& id);
   uint32_t OnNotify(dbus::MethodCall* call);
 
-  // `bus_` is declared first so it is destroyed after the service that
-  // references it.
   scoped_refptr<dbus::Bus> bus_;
   std::unique_ptr<CrosDBusService> service_;
   scoped_refptr<dbus::ExportedObject> exported_object_;
   std::map<std::string, std::vector<std::string>> actions_by_id_;
+  std::map<std::string, uint32_t> close_reasons_;
   uint32_t next_id_ = 1;
   base::WeakPtrFactory<FreedesktopNotificationsHost> weak_ptr_factory_{this};
 };

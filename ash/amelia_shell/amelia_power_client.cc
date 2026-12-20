@@ -13,6 +13,8 @@
 #include <string_view>
 #include <utility>
 
+#include "ash/amelia_shell/amelia_platform_status.h"
+#include "ash/amelia_shell/amelia_session_lock.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
@@ -21,6 +23,7 @@
 #include "base/message_loop/message_pump_type.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
+#include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "dbus/bus.h"
 #include "dbus/message.h"
@@ -290,6 +293,20 @@ power_manager::PowerSupplyProperties BuildPowerPropertiesFromSysfs() {
 AmeliaPowerManagerClient::AmeliaPowerManagerClient() {
   SyncBacklightFromSysfs();
   RefreshPowerSupply(/*force_notify=*/true);
+  if (EnsureSystemBus()) {
+    dbus::ObjectProxy* proxy = system_bus_->GetObjectProxy(
+        "org.freedesktop.login1",
+        dbus::ObjectPath("/org/freedesktop/login1"));
+    proxy->WaitForServiceToBeAvailable(base::BindOnce(
+        [](base::WeakPtr<AmeliaPowerManagerClient> client, bool available) {
+          if (client) {
+            SetProviderState(kPower, available ? kReady : kUnavailable);
+          }
+        },
+        weak_ptr_factory_.GetWeakPtr()));
+  } else {
+    SetProviderState(kPower, kUnavailable);
+  }
   poll_timer_.Start(FROM_HERE, kPowerPollInterval,
                     base::BindRepeating(
                         &AmeliaPowerManagerClient::RefreshPowerSupply,
@@ -352,7 +369,13 @@ void AmeliaPowerManagerClient::RequestSuspend(
     int32_t duration_secs,
     power_manager::RequestSuspendFlavor flavor) {
   FakePowerManagerClient::RequestSuspend(wakeup_count, duration_secs, flavor);
-  CallLogindManagerMethod("Suspend", /*interactive=*/false);
+  ash::amelia::AmeliaSessionLock* session_lock =
+      ash::amelia::AmeliaSessionLock::GetActiveInstance();
+  if (session_lock && session_lock->host_session()) {
+    session_lock->RequestSuspend();
+    return;
+  }
+  CallLogindManagerMethod("Suspend", false);
 }
 
 void AmeliaPowerManagerClient::RequestRestart(
@@ -370,54 +393,86 @@ void AmeliaPowerManagerClient::RequestShutdown(
 }
 
 void AmeliaPowerManagerClient::RefreshPowerSupply(bool force_notify) {
-  power_manager::PowerSupplyProperties props = BuildPowerPropertiesFromSysfs();
-  std::string serialized;
-  const bool serialized_ok = props.SerializeToString(&serialized);
-  if (force_notify || (serialized_ok && serialized != last_serialized_props_)) {
-    if (serialized_ok) {
-      last_serialized_props_ = std::move(serialized);
-    }
-    UpdatePowerProperties(std::move(props));
-  }
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+      base::BindOnce([]() { return BuildPowerPropertiesFromSysfs(); }),
+      base::BindOnce(
+          [](base::WeakPtr<AmeliaPowerManagerClient> client,
+             bool force_notify,
+             power_manager::PowerSupplyProperties props) {
+            if (!client) {
+              return;
+            }
+            std::string serialized;
+            const bool serialized_ok = props.SerializeToString(&serialized);
+            if (force_notify ||
+                (serialized_ok && serialized != client->last_serialized_props_)) {
+              if (serialized_ok) {
+                client->last_serialized_props_ = std::move(serialized);
+              }
+              client->UpdatePowerProperties(std::move(props));
+            }
+          },
+          weak_ptr_factory_.GetWeakPtr(), force_notify));
 }
 
 void AmeliaPowerManagerClient::SyncBacklightFromSysfs() {
-  if (!base::DirectoryExists(base::FilePath(kBacklightDir))) {
-    set_screen_brightness_percent(current_brightness_percent_);
-    return;
-  }
-
-  int best_priority = -1;
-  base::FileEnumerator enumerator(base::FilePath(kBacklightDir), false,
-                                  base::FileEnumerator::DIRECTORIES);
-  for (base::FilePath dir = enumerator.Next(); !dir.empty();
-       dir = enumerator.Next()) {
-    auto max_val = ReadInt64File(dir.Append("max_brightness"));
-    if (!max_val || *max_val <= 0) {
-      continue;
-    }
-    const std::string type =
-        ReadTrimmedFile(dir.Append("type")).value_or(std::string());
-    const int prio = BacklightPriority(type);
-    if (prio > best_priority) {
-      best_priority = prio;
-      backlight_ = BacklightDevice{dir, dir.BaseName().value(), *max_val};
-    }
-  }
-
-  if (backlight_) {
-    auto cur_val = ReadInt64File(backlight_->dir.Append("actual_brightness"));
-    if (!cur_val) {
-      cur_val = ReadInt64File(backlight_->dir.Append("brightness"));
-    }
-    if (cur_val) {
-      current_brightness_percent_ = std::clamp(
-          (static_cast<double>(*cur_val) * 100.0) /
-              static_cast<double>(backlight_->max_brightness),
-          0.0, 100.0);
-    }
-  }
-  set_screen_brightness_percent(current_brightness_percent_);
+  const double fallback_percent = current_brightness_percent_;
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+      base::BindOnce(
+          [](double fallback_percent) {
+            std::pair<std::optional<BacklightDevice>, double> result{
+                std::nullopt, fallback_percent};
+            if (!base::DirectoryExists(base::FilePath(kBacklightDir))) {
+              return result;
+            }
+            int best_priority = -1;
+            base::FileEnumerator enumerator(
+                base::FilePath(kBacklightDir), false,
+                base::FileEnumerator::DIRECTORIES);
+            for (base::FilePath dir = enumerator.Next(); !dir.empty();
+                 dir = enumerator.Next()) {
+              auto max_val = ReadInt64File(dir.Append("max_brightness"));
+              if (!max_val || *max_val <= 0) {
+                continue;
+              }
+              const std::string type =
+                  ReadTrimmedFile(dir.Append("type")).value_or(std::string());
+              const int prio = BacklightPriority(type);
+              if (prio > best_priority) {
+                best_priority = prio;
+                result.first =
+                    BacklightDevice{dir, dir.BaseName().value(), *max_val};
+              }
+            }
+            if (result.first) {
+              auto cur_val = ReadInt64File(
+                  result.first->dir.Append("actual_brightness"));
+              if (!cur_val) {
+                cur_val = ReadInt64File(result.first->dir.Append("brightness"));
+              }
+              if (cur_val) {
+                result.second = std::clamp(
+                    (static_cast<double>(*cur_val) * 100.0) /
+                        static_cast<double>(result.first->max_brightness),
+                    0.0, 100.0);
+              }
+            }
+            return result;
+          },
+          fallback_percent),
+      base::BindOnce(
+          [](base::WeakPtr<AmeliaPowerManagerClient> client,
+             std::pair<std::optional<BacklightDevice>, double> result) {
+            if (!client) {
+              return;
+            }
+            client->backlight_ = std::move(result.first);
+            client->current_brightness_percent_ = result.second;
+            client->set_screen_brightness_percent(result.second);
+          },
+          weak_ptr_factory_.GetWeakPtr()));
 }
 
 void AmeliaPowerManagerClient::ApplyBacklightPercent(double percent) {
@@ -429,11 +484,26 @@ void AmeliaPowerManagerClient::ApplyBacklightPercent(double percent) {
   if (percent >= 1.0 && raw == 0) {
     raw = 1;
   }
-  const std::string raw_text = base::NumberToString(raw);
-  if (base::WriteFile(backlight_->dir.Append("brightness"), raw_text)) {
-    return;
-  }
-  CallLogindSetBrightness(backlight_->name, static_cast<uint32_t>(raw));
+  base::FilePath brightness_path = backlight_->dir.Append("brightness");
+  std::string raw_text = base::NumberToString(raw);
+  const std::string device_name = backlight_->name;
+  const uint32_t raw_brightness = static_cast<uint32_t>(raw);
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+      base::BindOnce(
+          [](base::FilePath path, std::string text) {
+            return base::WriteFile(path, text);
+          },
+          std::move(brightness_path), std::move(raw_text)),
+      base::BindOnce(
+          [](base::WeakPtr<AmeliaPowerManagerClient> client,
+             std::string name, uint32_t raw, bool written) {
+            if (client && !written) {
+              client->CallLogindSetBrightness(name, raw);
+            }
+          },
+          weak_ptr_factory_.GetWeakPtr(), std::move(device_name),
+          raw_brightness));
 }
 
 bool AmeliaPowerManagerClient::EnsureSystemBus() {
@@ -470,15 +540,29 @@ void AmeliaPowerManagerClient::CallLogindManagerMethod(
   dbus::MethodCall method_call("org.freedesktop.login1.Manager", method_name);
   dbus::MessageWriter writer(&method_call);
   writer.AppendBool(interactive);
-  proxy->CallMethod(
+  proxy->CallMethodWithErrorResponse(
       &method_call, dbus::ObjectProxy::TIMEOUT_USE_DEFAULT,
       base::BindOnce(
-          [](const std::string& method, dbus::Response* response) {
-            if (!response) {
-              LOG(WARNING) << "logind Manager." << method << " failed.";
+          [](base::WeakPtr<AmeliaPowerManagerClient> client,
+             const std::string& method, dbus::Response* response,
+             dbus::ErrorResponse* error) {
+            if (!client) {
+              return;
             }
+            if (response) {
+              SetProviderState(kPower, kReady);
+              return;
+            }
+            if (error) {
+              SetProviderState(
+                  kPower,
+                  ProviderStateFromDBusError(error->GetErrorName()));
+            } else {
+              SetProviderState(kPower, kFailed);
+            }
+            LOG(WARNING) << "logind Manager." << method << " failed.";
           },
-          method_name));
+          weak_ptr_factory_.GetWeakPtr(), method_name));
 }
 
 void AmeliaPowerManagerClient::CallLogindSetBrightness(
@@ -496,13 +580,28 @@ void AmeliaPowerManagerClient::CallLogindSetBrightness(
   writer.AppendString("backlight");
   writer.AppendString(device_name);
   writer.AppendUint32(raw_brightness);
-  proxy->CallMethod(
+  proxy->CallMethodWithErrorResponse(
       &method_call, dbus::ObjectProxy::TIMEOUT_USE_DEFAULT,
-      base::BindOnce([](dbus::Response* response) {
-        if (!response) {
-          VLOG(1) << "logind Session.SetBrightness failed or unavailable.";
-        }
-      }));
+      base::BindOnce(
+          [](base::WeakPtr<AmeliaPowerManagerClient> client,
+             dbus::Response* response, dbus::ErrorResponse* error) {
+            if (!client) {
+              return;
+            }
+            if (response) {
+              SetProviderState(kPower, kReady);
+              return;
+            }
+            if (error) {
+              SetProviderState(
+                  kPower,
+                  ProviderStateFromDBusError(error->GetErrorName()));
+            } else {
+              SetProviderState(kPower, kFailed);
+            }
+            VLOG(1) << "logind Session.SetBrightness failed or unavailable.";
+          },
+          weak_ptr_factory_.GetWeakPtr()));
 }
 
 }  // namespace ash::amelia

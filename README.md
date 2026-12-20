@@ -8,10 +8,12 @@ Standalone desktop shell & Wayland compositor for **common Linux distributions o
 - **Root GN Target**: `//:default` -> `//ash:ash`, `//ash/amelia_shell:amelia_shell`, `//ash/amelia_shell:amelia_shell_100_percent`, `//components/exo/wayland:wayland` (plus helper binaries `sommelier` and `xdg-desktop-portal-ash` built via `scripts/ci-common.sh build-helpers`).
 - **Session Launcher**: `amelia-session` (`debian/bin/amelia-session`) starts `dbus-run-session` if needed, launches `amelia-shell` with the Exo Wayland server, bridges client apps through `sommelier` + `Xwayland`, updates D-Bus/systemd activation environments, and starts `xdg-desktop-portal-ash`.
 - **Excluded binary toolchains** (fetched via `scripts/fetch-toolchains.sh`): Clang/LLD 24, Rust/Crubit, `llvm-libclang`, `node`, `jdk`, `cpython3`, `esbuild`, `tsc`, `closure_compiler`, and Dawn Go.
+- **Lean standalone build graph**: `args.gn.amelia` sets `amelia_standalone = true`, `is_p2p_enabled = false`, and `enable_on_device_translation = false`. This removes `v8`/`gin` and the heavy `components/live_caption` UI from `//:default`; the Exo `text-input-v3`/`input-method-v2` protocol wiring (`0002`) and `libseat` DRM/evdev event loop (`0003`) are active in-tree.
+- **Remaining WebRTC edge**: `//third_party/webrtc_overrides:webrtc_component` is still reachable through `//third_party/blink/public:blink_headers`, `//media/capture`, and `chromeos/ash/components/boca`; disabling P2P removes the `services/network` WebRTC sockets but cannot remove those UI-facing dependencies.
 
 ## Installing & Adding to the Debian Login Screen
 
-The recommended way to run Amelia Shell on Debian Testing (`amd64`) is via the `.deb` package (either downloaded from the [Nightly GitHub Release](https://github.com/amelia-genesis/amelia-shell/releases/tag/nightly) or built locally below):
+The recommended way to run Amelia Shell on Debian Testing (`amd64`) is via the `.deb` package (either downloaded from the [Nightly GitHub Release](https://github.com/amelia-genesis/amelia-shell/releases/tag/nightly) or built locally below). The nightly release contains automated CI build artifacts, not certified reference-machine daily-use builds:
 
 ```bash
 sudo apt install ./amelia-shell_*_amd64.deb
@@ -99,16 +101,66 @@ OUT_DIR=out/Amelia bash scripts/ci-common.sh package-deb
 sudo apt install ./dist/amelia-shell_*.deb
 ```
 
-## Known Upstream Patch Roadmap
+### Non-Debian Distributions (Arch, Fedora, Generic Linux)
 
-Amelia Shell inherits the `neo-lacros/aur-chromium-ash-de` Linux adaptation patches (`0001`–`0012`, dropping `0007`/`0008` browser-only bits):
+`scripts/install-prefix.sh` stages the same layout on any distribution and honors `DESTDIR`, `PREFIX`, `LIBDIR`, `LIBEXECDIR`, and `OUT_DIR`:
 
-1. **Fix `0002` (Exo `text-input-v3` / `input-method-v2`)**: replace the 0-request stub interface definitions with real `wayland-scanner` generated protocol wiring so `cros-imed` / `fcitx5` and text input work reliably.
-2. **Fix `0003` (`libseat` DRM/evdev)**: hook `libseat_get_fd()` + `libseat_dispatch()` into the Ozone event loop and pass the `libseat_open_device` fd cleanly instead of discarding `raw_fd`.
-3. **Sever remaining non-UI heavy subtrees**: decouple transitive deps pulling `v8` (`ui/accessibility/platform -> gin`), `webrtc` (`services/network:cpp_p2p`), and `xnnpack`/`tflite` (`components/live_caption`).
+```bash
+sudo DESTDIR= PREFIX=/usr LIBDIR=/usr/lib LIBEXECDIR=/usr/lib \
+  OUT_DIR=out/Amelia bash scripts/install-prefix.sh
+```
+
+Use `LIBDIR=/usr/lib64` on Fedora and `LIBEXECDIR=/usr/libexec` where the distribution reserves `libexec`. `scripts/ci-common.sh build-helpers` detects the Xwayland DRI directory through `pkg-config --variable=dridriverdir dri`; override it with `AMELIA_DRI_DIR=/usr/lib64/dri` or `AMELIA_DRI_DIR=/usr/lib/dri` when pkg-config is unavailable.
+
+## Upstream Adaptation Status
+
+Amelia Shell inherits the `neo-lacros/aur-chromium-ash-de` Linux adaptation patches (`0001`–`0012`, dropping `0007`/`0008` browser-only bits). `0002` (Exo `text-input-v3` / `input-method-v2` with `wayland-scanner` protocol wiring) and `0003` (`libseat` DRM/evdev event loop) are active in-tree. The remaining heavy dependency edge is WebRTC through `blink_headers`, `media/capture`, and `boca`; `services/network` P2P sockets are disabled in the standalone build.
 
 ## Licensing
 
 - Amelia Shell original additions/packaging: **BSD 3-Clause** ([LICENSE](LICENSE)).
 - Upstream Chromium / ChromiumOS code & `neo-lacros` Linux patches: **BSD 3-Clause** ([LICENSE.chromium](LICENSE.chromium), [NOTICE](NOTICE)).
 - Individual libraries under `third_party/` keep their respective upstream licenses and `README.chromium` files.
+
+## Desktop capability status
+
+The desktop overhaul is under validation. The Ash portal advertises ScreenCast
+for whole-monitor PipeWire sharing with explicit portal-frontend routing;
+per-window sharing remains unavailable. Manual browser screen-sharing acceptance
+has not been run. Settings, Screenshot, GlobalShortcuts, Inhibit, Wallpaper, and
+Ash AppChooser remain unadvertised and unavailable; the former Settings
+implementation does not match the portal ReadAll contract and remains disabled.
+GTK FileChooser routing is retained and exercised by private-bus routing tests;
+AppChooser routing is retained and static-checked only, and neither has been
+verified in the real desktop runtime here.
+
+[Capability records](docs/amelia/capabilities.json) distinguish unavailable and
+unverified features. Native Wayland and Xwayland applications, Vietnamese input,
+clipboard transfer, application launch and D-Bus activation, notifications,
+audio, Wi-Fi, screenshot, screen lock, suspend/resume, and logout still require
+acceptance evidence before a usable-desktop claim. This change establishes the
+capability contract, not that acceptance run.
+
+Automated CI builds are development artifacts, not certified reference-machine
+builds. The nightly release and uploaded package are labeled as build artifacts;
+a certified build requires an exact-commit daily-use acceptance report validated
+by `scripts/validate-hardware-report.py --kind daily-use`, binding the commit,
+package SHA256, environment snapshot, 10 session starts/exits, an uninterrupted
+two-hour work session, and per-scenario logs for every R5 workflow plus screen
+capture and rendering. No such acceptance report has been recorded; all desktop
+runtime capabilities remain unverified. Absent Vietnamese input, suspend/resume,
+or working screen-capture evidence prevents the corresponding support claim.
+See [daily-use acceptance](docs/amelia/daily-use-acceptance.md).
+
+[Upstream baseline](docs/amelia/upstream-baseline.json) records Chromium
+160.0.8177.0 and the extraction commit. The original upstream revision is
+unresolved; a matching version tag alone does not establish extraction provenance.
+Imports are blocked until provenance is resolved; local checks remain available.
+The maintenance checklist for immutable upstream comparison, vulnerability
+intake, dependency/license review, minimal imports, and omitted-dependency
+rationale is in [upstream maintenance](docs/amelia/upstream-maintenance.md).
+Run `python3 scripts/verify-desktop-contract.py` and
+`python3 -m unittest discover -s tests/desktop -p test_contract.py -v` to check the
+contract. The integration test requires g++, pkg-config, libdbus development
+files, dbus-run-session, and gdbus. Non-system development prefixes can be supplied
+through PKG_CONFIG_PATH.

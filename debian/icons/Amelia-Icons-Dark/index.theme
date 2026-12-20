@@ -1,14 +1,28 @@
 [Icon Theme]
 Name=Amelia Icons Dark
-Comment=Material Symbols Rounded (Filled 400) UI symbolic overlay on Papirus Dark
-Inherits=Papirus-Dark,Papirus,Adwaita,hicolor
-Directories=scalable/actions,scalable/places,scalable/status,scalable/ui
+Comment=ChromeOS System Icons and Material Symbolic Dark overlay
+Inherits=Adwaita,hicolor
+Directories=192x192/apps,scalable/actions,scalable/mimetypes,scalable/places,scalable/status,scalable/ui
+
+[192x192/apps]
+Context=Applications
+Size=192
+MinSize=16
+MaxSize=512
+Type=Scalable
 
 [scalable/actions]
 Context=Actions
 Size=24
 MinSize=16
 MaxSize=256
+Type=Scalable
+
+[scalable/mimetypes]
+Context=MimeTypes
+Size=48
+MinSize=16
+MaxSize=512
 Type=Scalable
 
 [scalable/places]

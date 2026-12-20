@@ -1,0 +1,196 @@
+{
+  "schema_version": 1,
+  "capabilities": [
+    {
+      "id": "portal.settings",
+      "state": "unavailable",
+      "provider": null,
+      "evidence": [
+        "third_party/xdg-desktop-portal-ash/ash.portal"
+      ]
+    },
+    {
+      "id": "portal.file-chooser",
+      "state": "unverified",
+      "provider": "xdg-desktop-portal-gtk",
+      "evidence": [
+        "third_party/xdg-desktop-portal-ash/ash-portals.conf",
+        "docs/amelia/daily-use-acceptance.md"
+      ]
+    },
+    {
+      "id": "portal.app-chooser",
+      "state": "unverified",
+      "provider": "xdg-desktop-portal-gtk",
+      "evidence": [
+        "third_party/xdg-desktop-portal-ash/ash-portals.conf",
+        "docs/amelia/daily-use-acceptance.md"
+      ]
+    },
+    {
+      "id": "portal.screenshot",
+      "state": "unavailable",
+      "provider": null,
+      "evidence": [
+        "third_party/xdg-desktop-portal-ash/ash.portal"
+      ]
+    },
+    {
+      "id": "portal.screencast",
+      "state": "unverified",
+      "provider": "xdg-desktop-portal-ash",
+      "evidence": [
+        "third_party/xdg-desktop-portal-ash/ash.portal",
+        "third_party/xdg-desktop-portal-ash/ash-portals.conf",
+        "tests/portals/test_routing.py",
+        "docs/amelia/screenshare-acceptance.md",
+        "docs/amelia/daily-use-acceptance.md"
+      ]
+    },
+    {
+      "id": "portal.global-shortcuts",
+      "state": "unavailable",
+      "provider": null,
+      "evidence": [
+        "third_party/xdg-desktop-portal-ash/ash.portal"
+      ]
+    },
+    {
+      "id": "portal.inhibit",
+      "state": "unavailable",
+      "provider": null,
+      "evidence": [
+        "third_party/xdg-desktop-portal-ash/ash.portal"
+      ]
+    },
+    {
+      "id": "portal.wallpaper",
+      "state": "unavailable",
+      "provider": null,
+      "evidence": [
+        "third_party/xdg-desktop-portal-ash/ash.portal"
+      ]
+    },
+    {
+      "id": "desktop.lock",
+      "state": "unverified",
+      "provider": "Ash lock screen",
+      "evidence": [
+        "ash",
+        "docs/amelia/lock-power-acceptance.md",
+        "docs/amelia/daily-use-acceptance.md"
+      ]
+    },
+    {
+      "id": "desktop.suspend-resume",
+      "state": "unverified",
+      "provider": "systemd-logind",
+      "evidence": [
+        "README.md",
+        "docs/amelia/lock-power-acceptance.md",
+        "docs/amelia/daily-use-acceptance.md"
+      ]
+    },
+    {
+      "id": "desktop.audio",
+      "state": "unverified",
+      "provider": "PipeWire with PulseAudio compatibility",
+      "evidence": [
+        "README.md",
+        "docs/amelia/daily-use-acceptance.md"
+      ]
+    },
+    {
+      "id": "desktop.wifi",
+      "state": "unverified",
+      "provider": "NetworkManager",
+      "evidence": [
+        "README.md",
+        "docs/amelia/daily-use-acceptance.md"
+      ]
+    },
+    {
+      "id": "desktop.vietnamese-input",
+      "state": "unverified",
+      "provider": "Fcitx5",
+      "evidence": [
+        "README.md",
+        "docs/amelia/daily-use-acceptance.md"
+      ]
+    },
+    {
+      "id": "desktop.native-wayland",
+      "state": "unverified",
+      "provider": "Exo",
+      "evidence": [
+        "README.md",
+        "docs/amelia/daily-use-acceptance.md"
+      ]
+    },
+    {
+      "id": "desktop.xwayland",
+      "state": "unverified",
+      "provider": "Xwayland",
+      "evidence": [
+        "README.md",
+        "docs/amelia/daily-use-acceptance.md"
+      ]
+    },
+    {
+      "id": "desktop.clipboard",
+      "state": "unverified",
+      "provider": "Exo",
+      "evidence": [
+        "README.md",
+        "docs/amelia/daily-use-acceptance.md"
+      ]
+    },
+    {
+      "id": "desktop.application-launch",
+      "state": "unverified",
+      "provider": "Ash launcher and D-Bus activation",
+      "evidence": [
+        "README.md",
+        "docs/amelia/daily-use-acceptance.md"
+      ]
+    },
+    {
+      "id": "desktop.notifications",
+      "state": "unverified",
+      "provider": "freedesktop notifications adapter",
+      "evidence": [
+        "README.md",
+        "docs/amelia/daily-use-acceptance.md"
+      ]
+    },
+    {
+      "id": "desktop.logout",
+      "state": "unverified",
+      "provider": "session lifecycle",
+      "evidence": [
+        "README.md",
+        "docs/amelia/daily-use-acceptance.md"
+      ]
+    },
+    {
+      "id": "desktop.rendering",
+      "state": "unverified",
+      "provider": "reduced Ash software compositor (AmeliaContextFactory)",
+      "evidence": [
+        "docs/amelia/rendering-decision.md",
+        "scripts/collect-rendering-report.py",
+        "ash/amelia_shell/amelia_context_factory.cc",
+        "docs/amelia/daily-use-acceptance.md"
+      ]
+    },
+    {
+      "id": "desktop.compositor-trace",
+      "state": "unavailable",
+      "provider": null,
+      "evidence": [
+        "docs/amelia/rendering-decision.md",
+        "docs/amelia/daily-use-acceptance.md"
+      ]
+    }
+  ]
+}

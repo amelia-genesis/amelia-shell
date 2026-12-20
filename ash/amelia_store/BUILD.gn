@@ -21,6 +21,7 @@ source_set("amelia_store_views") {
 
   deps = [
     "//ash",
+    "//ash/amelia_shell:amelia_icon_resolver",
     "//ash/resources/vector_icons",
     "//ash/style",
     "//base",

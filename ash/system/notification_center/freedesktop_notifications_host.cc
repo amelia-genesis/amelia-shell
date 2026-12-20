@@ -13,8 +13,10 @@
 #include "base/functional/bind.h"
 #include "base/containers/span.h"
 #include "base/logging.h"
+#include "base/strings/escape.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
+#include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/files/file_util.h"
 #include "chromeos/ash/components/dbus/services/cros_dbus_service.h"
@@ -106,6 +108,23 @@ std::optional<gfx::Image> LoadAppIcon(const std::string& app_icon) {
 
 }  // namespace
 
+std::u16string SanitizeNotificationMarkup(std::string_view raw_body) {
+  std::string text;
+  text.reserve(raw_body.size());
+  for (size_t i = 0; i < raw_body.size();) {
+    if (raw_body[i] == '<' && i + 1 < raw_body.size() &&
+        (raw_body[i + 1] == '/' || base::IsAsciiAlpha(raw_body[i + 1]))) {
+      const size_t end = raw_body.find('>', i + 1);
+      if (end != std::string_view::npos) {
+        i = end + 1;
+        continue;
+      }
+    }
+    text.push_back(raw_body[i++]);
+  }
+  return base::UnescapeForHTML(base::UTF8ToUTF16(text));
+}
+
 // ---------------------------------------------------------------------------
 // FreedesktopNotificationsHost::FreedesktopNotificationsHostService
 // ---------------------------------------------------------------------------
@@ -159,8 +178,8 @@ class FreedesktopNotificationsHost::FreedesktopNotificationsHostService
                               dbus::ExportedObject::ResponseSender sender) {
     auto response = dbus::Response::FromMethodCall(call);
     dbus::MessageWriter writer(response.get());
-    writer.AppendArrayOfStrings({"actions", "body", "body-hyperlinks",
-                                 "body-images", "icon-theme", "sound"});
+    writer.AppendArrayOfStrings(
+        {"actions", "body", "body-markup", "icon-static", "persistence"});
     std::move(sender).Run(std::move(response));
   }
 
@@ -169,9 +188,9 @@ class FreedesktopNotificationsHost::FreedesktopNotificationsHostService
                                    dbus::ExportedObject::ResponseSender sender) {
     auto response = dbus::Response::FromMethodCall(call);
     dbus::MessageWriter writer(response.get());
-    writer.AppendString("Chrome OS");
-    writer.AppendString("Chromium OS");
-    writer.AppendString("0");
+    writer.AppendString("Amelia Shell");
+    writer.AppendString("Amelia");
+    writer.AppendString("0.1.0");
     writer.AppendString("1.2");
     std::move(sender).Run(std::move(response));
   }
@@ -190,15 +209,20 @@ class FreedesktopNotificationsHost::FreedesktopNotificationsHostService
     std::move(sender).Run(std::move(response));
   }
 
-  static void CloseNotification(base::WeakPtr<FreedesktopNotificationsHost>,
+  static void CloseNotification(base::WeakPtr<FreedesktopNotificationsHost> host,
                                 dbus::MethodCall* call,
                                 dbus::ExportedObject::ResponseSender sender) {
     auto* mc = message_center::MessageCenter::Get();
     uint32_t id = 0;
     dbus::MessageReader reader(call);
     reader.PopUint32(&id);
+    const std::string id_str = std::to_string(id);
+    if (auto* host_ptr = host.get();
+        host_ptr && mc && mc->FindNotificationById(id_str)) {
+      host_ptr->close_reasons_[id_str] = 3;
+    }
     if (mc) {
-      mc->RemoveNotification(std::to_string(id), /*by_user=*/false);
+      mc->RemoveNotification(id_str, false);
     }
     std::move(sender).Run(dbus::Response::FromMethodCall(call));
   }
@@ -246,8 +270,14 @@ void FreedesktopNotificationsHost::OnNotificationRemoved(
     const std::string& notification_id,
     bool by_user) {
   actions_by_id_.erase(notification_id);
+  uint32_t reason = by_user ? 2 : 1;
+  auto close_reason = close_reasons_.find(notification_id);
+  if (close_reason != close_reasons_.end()) {
+    reason = close_reason->second;
+    close_reasons_.erase(close_reason);
+  }
   if (auto id = ParseId(notification_id)) {
-    EmitNotificationClosed(*id, /*reason=*/1);
+    EmitNotificationClosed(*id, reason);
   }
 }
 
@@ -281,14 +311,14 @@ void FreedesktopNotificationsHost::EmitActionInvoked(
 }
 
 void FreedesktopNotificationsHost::EmitNotificationClosed(uint32_t id,
-                                                          int32_t reason) {
+                                                          uint32_t reason) {
   if (!exported_object_) {
     return;
   }
   dbus::Signal signal(kFdNotificationsInterface, "NotificationClosed");
   dbus::MessageWriter writer(&signal);
   writer.AppendUint32(id);
-  writer.AppendInt32(reason);
+  writer.AppendUint32(reason);
   exported_object_->SendSignal(&signal);
 }
 
@@ -348,14 +378,12 @@ uint32_t FreedesktopNotificationsHost::OnNotify(dbus::MethodCall* call) {
         continue;
       }
       if (key == "urgency") {
+        uint8_t ub = 0;
         int32_t u = 0;
-        if (value_reader.PopVariantOfInt32(&u)) {
+        if (value_reader.PopByte(&ub)) {
+          urgency = ub;
+        } else if (value_reader.PopInt32(&u)) {
           urgency = u;
-        } else {
-          uint8_t ub = 0;
-          if (value_reader.PopVariantOfByte(&ub)) {
-            urgency = ub;
-          }
         }
       } else if (key == "image-data") {
         dbus::MessageReader struct_reader(nullptr);
@@ -407,14 +435,16 @@ uint32_t FreedesktopNotificationsHost::OnNotify(dbus::MethodCall* call) {
   }
   reader.PopInt32(&expire_timeout);
 
-  const uint32_t id = replaces_id != 0 ? replaces_id : next_id_++;
+  const bool replace =
+      replaces_id != 0 && mc &&
+      mc->FindNotificationById(std::to_string(replaces_id));
+  const uint32_t id = replace ? replaces_id : next_id_++;
   const std::string id_str = std::to_string(id);
   if (mc) {
     auto notification = std::make_unique<message_center::Notification>(
         message_center::NOTIFICATION_TYPE_SIMPLE, id_str,
-        base::UTF8ToUTF16(summary), base::UTF8ToUTF16(body),
-        ui::ImageModel::FromImage(image), base::UTF8ToUTF16(app_name),
-        GURL(),
+        base::UTF8ToUTF16(summary), SanitizeNotificationMarkup(body),
+        ui::ImageModel::FromImage(image), base::UTF8ToUTF16(app_name), GURL(),
         message_center::NotifierId(message_center::NotifierType::APPLICATION,
                                    app_name),
         message_center::RichNotificationData(), nullptr);
@@ -424,12 +454,15 @@ uint32_t FreedesktopNotificationsHost::OnNotify(dbus::MethodCall* call) {
     if (!image.IsEmpty()) {
       notification->SetImage(image);
     }
-    if (urgency >= kFdUrgencyHigh) {
+    if (urgency == 0) {
+      notification->set_priority(message_center::MIN_PRIORITY);
+    } else if (urgency >= kFdUrgencyHigh) {
+      notification->set_priority(message_center::MAX_PRIORITY);
       notification->SetSystemPriority();
     }
-    notification->set_never_timeout(expire_timeout < 0);
+    notification->set_never_timeout(expire_timeout == 0);
     actions_by_id_[id_str] = action_ids;
-    if (replaces_id != 0) {
+    if (replace) {
       mc->UpdateNotification(id_str, std::move(notification));
     } else {
       mc->AddNotification(std::move(notification));
@@ -438,4 +471,4 @@ uint32_t FreedesktopNotificationsHost::OnNotify(dbus::MethodCall* call) {
   return id;
 }
 
-}  // namespace ash
+}

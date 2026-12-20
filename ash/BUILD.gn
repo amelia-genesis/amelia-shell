@@ -3,6 +3,7 @@
 # found in the LICENSE file.
 
 import("//ash/ambient/resources/resources.gni")
+import("//ash/amelia_shell/buildflags.gni")
 import("//build/config/chrome_build.gni")
 import("//build/config/ui.gni")
 import("//chromeos/ash/components/assistant/ambient.gni")
@@ -121,8 +122,6 @@ component("ash") {
     "accessibility/autoclick/autoclick_ring_handler.h",
     "accessibility/autoclick/autoclick_scroll_position_handler.cc",
     "accessibility/autoclick/autoclick_scroll_position_handler.h",
-    "accessibility/caption_bubble_context_ash.cc",
-    "accessibility/caption_bubble_context_ash.h",
     "accessibility/chromevox/key_accessibility_enabler.cc",
     "accessibility/chromevox/key_accessibility_enabler.h",
     "accessibility/chromevox/spoken_feedback_enabler.cc",
@@ -3237,6 +3236,13 @@ component("ash") {
     "wm/workspace_controller.h",
   ]
 
+  if (!amelia_standalone) {
+    sources += [
+      "accessibility/caption_bubble_context_ash.cc",
+      "accessibility/caption_bubble_context_ash.h",
+    ]
+  }
+
   configs += [ "//build/config:precompiled_headers" ]
   defines = [ "ASH_IMPLEMENTATION" ]
 
@@ -3252,7 +3258,7 @@ component("ash") {
     "//chromeos/ash/components/osauth/public",
     "//chromeos/ash/services/hotspot_config/public/mojom",
     "//chromeos/ash/services/multidevice_setup/public/mojom",
-    "//chromeos/ash/services/nearby/public/mojom",
+    "//chromeos/ash/services/nearby/public/mojom:nearby_share_settings",
     "//chromeos/services/machine_learning/public/mojom",
     "//chromeos/services/network_config/public/cpp",
     "//chromeos/ui/vector_icons",
@@ -3445,7 +3451,6 @@ component("ash") {
     "//components/language/core/common",
     "//components/lens:enterprise_policy",
     "//components/lens:lens_mojo_shared_cpp_sources",
-    "//components/live_caption",
     "//components/live_caption:constants",
     "//components/live_caption:utils",
     "//components/manta",
@@ -3553,6 +3558,12 @@ component("ash") {
     "//ui/wm/public",
     "//url",
   ]
+
+  if (!amelia_standalone) {
+    public_deps += [ "//components/live_caption" ]
+  } else {
+    defines += [ "AMELIA_STANDALONE=1" ]
+  }
 
   data_deps = [ ":dbus_service_files" ]
 
@@ -4265,6 +4276,7 @@ test("ash_unittests") {
     "system/notification_center/metrics_utils_unittest.cc",
     "system/notification_center/notification_center_bubble_unittest.cc",
     "system/notification_center/notification_center_controller_unittest.cc",
+    "system/notification_center/freedesktop_notifications_host_unittest.cc",
     "system/notification_center/notification_center_tray_unittest.cc",
     "system/notification_center/notification_grouping_controller_unittest.cc",
     "system/notification_center/session_state_notification_blocker_unittest.cc",

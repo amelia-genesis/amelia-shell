@@ -14,3 +14,6 @@ use_libseat = true
 use_system_libffi = true
 use_system_minigbm = true
 use_clang_modules = false
+amelia_standalone = true
+is_p2p_enabled = false
+enable_on_device_translation = false
