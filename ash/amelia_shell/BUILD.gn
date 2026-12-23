@@ -195,6 +195,7 @@ executable("amelia_shell") {
     "//base",
     "//base:i18n",
     "//cc",
+    "//cc/paint",
     "//chromeos/ash/components/audio",
     "//chromeos/ash/components/dbus/audio",
     "//chromeos/ash/components/dbus/dlcservice",

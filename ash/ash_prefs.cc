@@ -204,6 +204,7 @@ void RegisterProfilePrefs(PrefRegistrySimple* registry,
   WallpaperPrefManager::RegisterProfilePrefs(registry);
   WindowCycleController::RegisterProfilePrefs(registry);
   growth::CampaignsManager::RegisterProfilePrefs(registry);
+  registry->RegisterBooleanPref(prefs::kUse24HourClock, false);
 
   // Provide prefs registered in the browser for ash_unittests.
   if (for_test) {

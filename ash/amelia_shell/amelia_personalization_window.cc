@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -272,7 +273,9 @@ class AmeliaPersonalizationPanel final
     wallpaper_grid_ = nullptr;
     theme_icon_search_ = nullptr;
     theme_icon_list_ = nullptr;
-    icon_pack_list_ = nullptr;
+    icon_pack_model_ = nullptr;
+    icon_pack_combobox_ = nullptr;
+    remove_icon_pack_button_ = nullptr;
     font_combobox_ = nullptr;
     size_combobox_ = nullptr;
     font_preview_heading_ = nullptr;
@@ -642,18 +645,41 @@ class AmeliaPersonalizationPanel final
         views::BoxLayout::CrossAxisAlignment::kCenter);
     auto* title = header_row->AddChildView(MakeCardTitle(u"Icon Packs"));
     header_row->SetFlexForView(title, 1);
-    header_row->AddChildView(std::make_unique<ash::PillButton>(
-        base::BindRepeating(&AmeliaPersonalizationPanel::OnImportIconPack,
-                            base::Unretained(this)),
-        u"Import Icon Pack...", ash::PillButton::Type::kPrimaryWithoutIcon));
 
     card->AddChildView(MakeCardSubtitle(
         u"Select an installed icon theme or import a folder / .tar.gz / .tar.xz / .zip archive."));
 
-    icon_pack_list_ =
+    auto* pack_row =
         card->AddChildView(std::make_unique<views::BoxLayoutView>());
-    icon_pack_list_->SetOrientation(views::BoxLayout::Orientation::kVertical);
-    icon_pack_list_->SetBetweenChildSpacing(6);
+    pack_row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
+    pack_row->SetCrossAxisAlignment(
+        views::BoxLayout::CrossAxisAlignment::kCenter);
+    pack_row->SetBetweenChildSpacing(8);
+
+    auto pack_model =
+        std::make_unique<ui::SimpleComboboxModel>(
+            std::vector<ui::SimpleComboboxModel::Item>{});
+    icon_pack_model_ = pack_model.get();
+    icon_pack_combobox_ = pack_row->AddChildView(
+        std::make_unique<ash::Combobox>(std::move(pack_model)));
+    icon_pack_combobox_->SetSelectionChangedCallback(base::BindRepeating(
+        &AmeliaPersonalizationPanel::OnIconPackComboboxChanged,
+        base::Unretained(this)));
+    pack_row->SetFlexForView(icon_pack_combobox_, 1);
+
+    pack_row->AddChildView(std::make_unique<ash::PillButton>(
+        base::BindRepeating(&AmeliaPersonalizationPanel::OnImportIconPack,
+                            base::Unretained(this)),
+        u"Import...", ash::PillButton::Type::kSecondaryWithoutIcon));
+
+    auto remove_button = std::make_unique<ash::PillButton>(
+        base::BindRepeating(
+            &AmeliaPersonalizationPanel::OnRemoveSelectedIconPack,
+            base::Unretained(this)),
+        u"Remove", ash::PillButton::Type::kAlertWithoutIcon);
+    remove_button->SetEnabled(false);
+    remove_icon_pack_button_ = pack_row->AddChildView(std::move(remove_button));
+
     RefreshIconPackList();
   }
 
@@ -1061,7 +1087,45 @@ class AmeliaPersonalizationPanel final
             weak_factory_.GetWeakPtr()));
   }
 
+  void OnIconPackComboboxChanged() {
+    if (!icon_pack_combobox_) {
+      return;
+    }
+    UpdateRemoveIconPackButton();
+    const std::optional<size_t> idx = icon_pack_combobox_->GetSelectedIndex();
+    if (!idx || *idx >= icon_packs_.size()) {
+      return;
+    }
+    const std::string& dir_name = icon_packs_[*idx].dir_name;
+    if (dir_name == active_icon_pack_) {
+      return;
+    }
+    OnSelectIconPack(dir_name);
+  }
+
+  void OnRemoveSelectedIconPack() {
+    if (!icon_pack_combobox_) {
+      return;
+    }
+    const std::optional<size_t> idx = icon_pack_combobox_->GetSelectedIndex();
+    if (!idx || *idx >= icon_packs_.size()) {
+      return;
+    }
+    OnRemoveIconPack(icon_packs_[*idx].dir_name);
+  }
+
+  void UpdateRemoveIconPackButton() {
+    if (!remove_icon_pack_button_ || !icon_pack_combobox_) {
+      return;
+    }
+    const std::optional<size_t> idx = icon_pack_combobox_->GetSelectedIndex();
+    const bool can_remove =
+        idx && *idx < icon_packs_.size() && icon_packs_[*idx].is_user_installed;
+    remove_icon_pack_button_->SetEnabled(can_remove);
+  }
+
   void OnSelectIconPack(const std::string& dir_name) {
+    active_icon_pack_ = dir_name;
     SetAmeliaStringSetting("ash.personalization.icon_theme", dir_name);
     NotifyThemeOrFontChanged();
     NotifyIconsChanged();
@@ -1074,6 +1138,7 @@ class AmeliaPersonalizationPanel final
     if (RemoveUserIconPack(dir_name, &err)) {
       if (GetAmeliaStringSetting("ash.personalization.icon_theme", "") ==
           dir_name) {
+        active_icon_pack_ = "Amelia-Icons";
         SetAmeliaStringSetting("ash.personalization.icon_theme",
                                "Amelia-Icons");
         NotifyThemeOrFontChanged();
@@ -1087,12 +1152,10 @@ class AmeliaPersonalizationPanel final
   }
 
   void RefreshIconPackList() {
-    if (!icon_pack_list_) {
+    if (!icon_pack_combobox_ || !icon_pack_model_) {
       return;
     }
     const uint64_t gen = ++icon_pack_generation_;
-    icon_pack_list_->RemoveAllChildViews();
-    icon_pack_list_->AddChildView(MakeCardSubtitle(u"Loading icon packs..."));
     io_runner_->PostTaskAndReplyWithResult(
         FROM_HERE, base::BindOnce(&ListInstalledIconPacks),
         base::BindOnce(&AmeliaPersonalizationPanel::OnIconPacksLoaded,
@@ -1100,52 +1163,34 @@ class AmeliaPersonalizationPanel final
   }
 
   void OnIconPacksLoaded(uint64_t gen, std::vector<IconPackInfo> packs) {
-    if (gen != icon_pack_generation_ || !icon_pack_list_) {
+    if (gen != icon_pack_generation_ || !icon_pack_combobox_ ||
+        !icon_pack_model_) {
       return;
     }
-    icon_pack_list_->RemoveAllChildViews();
-    const std::string active =
-        GetAmeliaStringSetting("ash.personalization.icon_theme", "Amelia-Icons");
-    for (const IconPackInfo& pack : packs) {
-      auto* row = icon_pack_list_->AddChildView(
-          std::make_unique<views::BoxLayoutView>());
-      row->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
-      row->SetBetweenChildSpacing(8);
-      row->SetCrossAxisAlignment(
-          views::BoxLayout::CrossAxisAlignment::kCenter);
-
-      auto* meta = row->AddChildView(std::make_unique<views::BoxLayoutView>());
-      meta->SetOrientation(views::BoxLayout::Orientation::kVertical);
+    icon_packs_ = std::move(packs);
+    const std::string active = GetAmeliaStringSetting(
+        "ash.personalization.icon_theme", "Amelia-Icons");
+    active_icon_pack_ = active;
+    std::vector<ui::SimpleComboboxModel::Item> items;
+    items.reserve(icon_packs_.size());
+    std::optional<size_t> selected_idx;
+    for (size_t i = 0; i < icon_packs_.size(); ++i) {
+      const IconPackInfo& pack = icon_packs_[i];
       std::string title_str = pack.display_name;
       if (pack.is_user_installed) {
         title_str += " (User)";
       }
-      auto* name_lbl = meta->AddChildView(
-          std::make_unique<views::Label>(base::UTF8ToUTF16(title_str)));
-      name_lbl->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-      ash::TypographyProvider::Get()->StyleLabel(
-          ash::TypographyToken::kCrosBody1, *name_lbl);
-      name_lbl->SetEnabledColor(cros_tokens::kCrosSysOnSurface);
-      if (!pack.comment.empty()) {
-        meta->AddChildView(MakeCardSubtitle(base::UTF8ToUTF16(pack.comment)));
-      }
-      row->SetFlexForView(meta, 1);
-
-      const bool is_active = (pack.dir_name == active);
-      row->AddChildView(std::make_unique<ash::PillButton>(
-          base::BindRepeating(&AmeliaPersonalizationPanel::OnSelectIconPack,
-                              base::Unretained(this), pack.dir_name),
-          is_active ? u"Active" : u"Use",
-          is_active ? ash::PillButton::Type::kPrimaryWithoutIcon
-                    : ash::PillButton::Type::kSecondaryWithoutIcon));
-      if (pack.is_user_installed) {
-        row->AddChildView(std::make_unique<ash::PillButton>(
-            base::BindRepeating(&AmeliaPersonalizationPanel::OnRemoveIconPack,
-                                base::Unretained(this), pack.dir_name),
-            u"Remove", ash::PillButton::Type::kAlertWithoutIcon));
+      items.emplace_back(base::UTF8ToUTF16(title_str));
+      if (pack.dir_name == active) {
+        selected_idx = i;
       }
     }
-    icon_pack_list_->InvalidateLayout();
+    icon_pack_model_->UpdateItemList(std::move(items));
+    if (!selected_idx && !icon_packs_.empty()) {
+      selected_idx = 0;
+    }
+    icon_pack_combobox_->SetSelectedIndex(selected_idx);
+    UpdateRemoveIconPackButton();
   }
 
   PersonalizationCallbacks callbacks_;
@@ -1163,13 +1208,17 @@ class AmeliaPersonalizationPanel final
   std::vector<std::string> all_fonts_;
   std::vector<std::pair<std::string, raw_ptr<ash::PillButton>>> scheme_buttons_;
   std::vector<std::pair<std::string, raw_ptr<ash::PillButton>>> layout_buttons_;
+  std::vector<IconPackInfo> icon_packs_;
+  std::string active_icon_pack_ = "Amelia-Icons";
+  raw_ptr<ui::SimpleComboboxModel> icon_pack_model_ = nullptr;
+  raw_ptr<ash::Combobox> icon_pack_combobox_ = nullptr;
+  raw_ptr<ash::PillButton> remove_icon_pack_button_ = nullptr;
   raw_ptr<ui::SimpleComboboxModel> font_model_ = nullptr;
   raw_ptr<views::Label> status_label_ = nullptr;
   raw_ptr<ash::Switch> dark_switch_ = nullptr;
   raw_ptr<views::BoxLayoutView> wallpaper_grid_ = nullptr;
   raw_ptr<ash::SystemTextfield> theme_icon_search_ = nullptr;
   raw_ptr<views::BoxLayoutView> theme_icon_list_ = nullptr;
-  raw_ptr<views::BoxLayoutView> icon_pack_list_ = nullptr;
   raw_ptr<ash::Combobox> font_combobox_ = nullptr;
   raw_ptr<ash::Combobox> size_combobox_ = nullptr;
   raw_ptr<views::Label> font_preview_heading_ = nullptr;
