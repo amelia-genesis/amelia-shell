@@ -876,6 +876,10 @@ const gfx::ImageSkia& CursorWindowController::GetCursorImageForTest() const {
 }
 
 bool CursorWindowController::ShouldUseFastInk() const {
+  if (is_cursor_compositing_enabled_) {
+    return false;
+  }
+
   // If inverted cursor is enabled, we want to use the aura::Window path to
   // support the inverted cursor feature.
   if (is_inverted_) {

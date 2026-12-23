@@ -38,6 +38,8 @@
 #include "base/threading/simple_thread.h"
 #include "base/time/time.h"
 #include "base/token.h"
+#include "cc/paint/paint_filter.h"
+#include "cc/paint/render_surface_filters.h"
 #include "cc/trees/layer_tree_frame_sink.h"
 #include "cc/trees/layer_tree_frame_sink_client.h"
 #include "components/viz/common/frame_sinks/begin_frame_args.h"
@@ -1633,9 +1635,18 @@ void AmeliaContextFactory::RenderPassToCanvas(
                   sub_pass->output_rect.origin().OffsetFromOrigin());
               SkRect src = dst.makeOffset(-sub_pass->output_rect.x(),
                                           -sub_pass->output_rect.y());
+              SkPaint quad_paint = paint;
+              if (!rp_quad->filters.IsEmpty()) {
+                if (sk_sp<cc::PaintFilter> image_filter =
+                        cc::RenderSurfaceFilters::BuildImageFilter(
+                            rp_quad->filters, sub_pass->output_rect)) {
+                  quad_paint.setImageFilter(
+                      cc::PaintFilter::GetSkFilter(image_filter.get()));
+                }
+              }
               canvas->clipRect(dst);
               canvas->drawImageRect(offscreen->makeImageSnapshot(), src, dst,
-                                    SkSamplingOptions(), &paint,
+                                    SkSamplingOptions(), &quad_paint,
                                     SkCanvas::kFast_SrcRectConstraint);
             }
           }

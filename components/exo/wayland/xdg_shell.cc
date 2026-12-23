@@ -449,16 +449,26 @@ class WaylandXdgToplevelDecoration {
       : resource_(resource),
         top_level_(GetUserDataAs<WaylandToplevel>(toplevel_resource)) {}
 
+  void SendInitialConfigure() { OnConfigure(default_mode_); }
+
   WaylandXdgToplevelDecoration(const WaylandXdgToplevelDecoration&) = delete;
   WaylandXdgToplevelDecoration& operator=(const WaylandXdgToplevelDecoration&) =
       delete;
 
   uint32_t decoration_mode() const { return default_mode_; }
   void SetDecorationMode(uint32_t mode) {
+    if (mode != ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE &&
+        mode != ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE) {
+      return;
+    }
     if (default_mode_ != mode) {
       default_mode_ = mode;
       OnConfigure(mode);
     }
+  }
+  void UnsetDecorationMode() {
+    default_mode_ = ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
+    OnConfigure(default_mode_);
   }
 
  private:
@@ -477,7 +487,7 @@ class WaylandXdgToplevelDecoration {
   const raw_ptr<wl_resource> resource_;
   raw_ptr<WaylandToplevel, DanglingUntriaged> top_level_;
   // Keeps track of the xdg-decoration mode on server side.
-  uint32_t default_mode_ = ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE;
+  uint32_t default_mode_ = ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -812,7 +822,7 @@ void toplevel_decoration_handle_set_mode(wl_client* client,
 
 void toplevel_decoration_handle_unset_mode(wl_client* client,
                                            wl_resource* resource) {
-  NOTIMPLEMENTED();
+  GetUserDataAs<WaylandXdgToplevelDecoration>(resource)->UnsetDecorationMode();
 }
 
 const struct zxdg_toplevel_decoration_v1_interface toplevel_decoration_impl = {
@@ -843,8 +853,10 @@ void decoration_manager_handle_get_toplevel_decoration(
   auto xdg_toplevel_decoration = std::make_unique<WaylandXdgToplevelDecoration>(
       decoration_resource, toplevel_resource);
 
+  WaylandXdgToplevelDecoration* decoration = xdg_toplevel_decoration.get();
   SetImplementation(decoration_resource, &toplevel_decoration_impl,
                     std::move(xdg_toplevel_decoration));
+  decoration->SendInitialConfigure();
 }
 
 static const struct zxdg_decoration_manager_v1_interface
