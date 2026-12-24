@@ -25,6 +25,7 @@ Environment overrides:
   AMELIA_PORTAL_BIN        Path to xdg-desktop-portal-ash binary
   AMELIA_ENABLE_XWAYLAND   Set to 0 to disable Xwayland
   AMELIA_XWAYLAND_GLAMOR   Set to 0 to disable Glamor acceleration in Xwayland
+  AMELIA_DRM_DEVICE        Path to DRM render node for sommelier (auto-detected if unset)
   AMELIA_START_PORTALS     Set to 0 to skip restarting xdg-desktop-portal
   AMELIA_SESSION_EXEC      Run a command inside the session and exit with its rc
   AMELIA_ENABLE_FCITX5     Set to 0 to skip starting the Fcitx5 input method
@@ -459,6 +460,26 @@ pick_x11_display() {
   echo "10"
 }
 
+pick_drm_device() {
+  if [[ "${AMELIA_DRM_DEVICE+x}" == "x" ]]; then
+    if [[ -n "$AMELIA_DRM_DEVICE" ]] && [[ -e "$AMELIA_DRM_DEVICE" ]]; then
+      echo "$AMELIA_DRM_DEVICE"
+    fi
+    return
+  fi
+  local node driver_link driver
+  for node in /dev/dri/renderD*; do
+    [[ -e "$node" ]] || continue
+    driver_link="/sys/class/drm/${node##*/}/device/driver"
+    if [[ -L "$driver_link" ]]; then
+      driver="$(readlink "$driver_link")"
+      [[ "${driver##*/}" == "vgem" ]] && continue
+    fi
+    echo "$node"
+    return
+  done
+}
+
 APP_WAYLAND="$(pick_wayland_socket)"
 APP_DISPLAY="$(pick_x11_display)"
 
@@ -473,7 +494,6 @@ else
   CLIENT_WAYLAND="$EXO_SOCKET"
 fi
 OUTER_DISPLAY="${DISPLAY:-}"
-OUTER_WAYLAND="${WAYLAND_DISPLAY:-}"
 if [[ "$HAS_SOMMELIER" == "1" ]] &&
    [[ "${AMELIA_ENABLE_XWAYLAND:-1}" != "0" ]] &&
    command -v Xwayland >/dev/null 2>&1; then
@@ -678,20 +698,30 @@ export WAYLAND_DISPLAY="$CLIENT_WAYLAND"
 export DISPLAY="$CLIENT_DISPLAY"
 
 if [[ "$HAS_SOMMELIER" == "1" ]]; then
-  start_helper sommelier 1 "$SOMMELIER_BIN" \
-    --parent \
-    --noop-driver \
-    --display="$EXO_SOCKET" \
-    --socket="$APP_WAYLAND"
+  DRM_DEVICE="$(pick_drm_device)"
+  SOMMELIER_ARGS=(
+    --parent
+    --noop-driver
+    --enable-linux-dmabuf
+    "--display=$EXO_SOCKET"
+    "--socket=$APP_WAYLAND"
+  )
+  if [[ -n "$DRM_DEVICE" ]]; then
+    SOMMELIER_ARGS+=("--drm-device=$DRM_DEVICE")
+  fi
+  start_helper sommelier 1 "$SOMMELIER_BIN" "${SOMMELIER_ARGS[@]}"
   if ! wait_path socket "$RUNTIME_DIR/$APP_WAYLAND" "sommelier Wayland socket $RUNTIME_DIR/$APP_WAYLAND"; then
     log_session "check session log at $SESSION_LOG"
     exit 1
   fi
 
   if [[ "${AMELIA_ENABLE_XWAYLAND:-1}" != "0" ]] && command -v Xwayland >/dev/null 2>&1; then
-    XWAYLAND_ARGS=(-X --noop-driver "--display=$EXO_SOCKET" "--x-display=$APP_DISPLAY" --no-exit-with-child --enable-xshape)
-    if [[ -e /dev/dri/renderD128 ]] && [[ "${AMELIA_XWAYLAND_GLAMOR:-1}" != "0" ]]; then
-      XWAYLAND_ARGS+=(--glamor)
+    XWAYLAND_ARGS=(-X --noop-driver --enable-linux-dmabuf "--display=$EXO_SOCKET" "--x-display=$APP_DISPLAY" --no-exit-with-child --enable-xshape)
+    if [[ -n "$DRM_DEVICE" ]]; then
+      XWAYLAND_ARGS+=("--drm-device=$DRM_DEVICE")
+      if [[ "${AMELIA_XWAYLAND_GLAMOR:-1}" != "0" ]]; then
+        XWAYLAND_ARGS+=(--glamor)
+      fi
     fi
     start_helper xwayland 0 "$SOMMELIER_BIN" "${XWAYLAND_ARGS[@]}" -- true
     case "$(wait_path path "/tmp/.X11-unix/X$APP_DISPLAY" "Xwayland display :$APP_DISPLAY")" in
