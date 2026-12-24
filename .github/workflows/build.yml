@@ -281,7 +281,7 @@ jobs:
     needs: [detect-mode, fanout-shards, build-helpers]
     if: needs.detect-mode.outputs.mode == 'fanout'
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 300
     steps:
       - name: Free runner disk space
         run: |
