@@ -8,7 +8,7 @@
 
 ## Overview
 
-This design specifies how to restore ChromiumOS-style core desktop applications—File Manager (`mizuki-fm`), Terminal (`amelia-terminal`), and App Store (`amelia-store`)—alongside a shared UI library (`libameliamaterial`) and a native Material Design 3 (MD3) Polkit authentication agent for Amelia Shell and general Linux distributions (Debian, Arch, Fedora, and generic Linux). All four standalone C++20/Meson repositories live under the `amelia-genesis` GitHub organization, run out-of-process from the `amelia-shell` Wayland compositor, and carry zero dependencies on Chromium (`chrome/`, `content/`, `Blink`, `V8`) or the `amelia-shell` source tree.
+This design specifies how to restore ChromiumOS-style core desktop applications—File Manager (`mizuki-fm`), Terminal (`amelia-terminal`), and App Store (`amelia-store`)—alongside a shared UI library (`libameliamaterial`) and an in-shell native Material Design 3 (MD3) Polkit authentication agent for Amelia Shell and general Linux distributions (Debian, Arch, Fedora, and generic Linux). All four standalone C++20/Meson repositories live under the `amelia-genesis` GitHub organization, run out-of-process from the `amelia-shell` Wayland compositor, and carry zero dependencies on Chromium (`chrome/`, `content/`, `Blink`, `V8`) or the `amelia-shell` source tree.
 
 ## The Problem
 
@@ -17,37 +17,37 @@ Amelia Shell carves ChromiumOS Ash and Exo out of Chromium without `chrome/`, `c
 1.  **Missing ChromiumOS Files and Terminal apps:** Upstream ChromeOS Files (`ui/file_manager/` + `chrome/browser/ash/file_manager/`) is a System Web App that depends on Blink, V8, and ChromeOS-only private APIs. Upstream Terminal (`libapps`/`hterm`/`nassh`) is absent from the repository and relies on `crosh`/`vsh`. Users currently fall back to third-party desktop apps (`nautilus`, `foot`) with mismatched visual design and missing shell integration.
 2.  **In-process coupling in `ash/amelia_store/` and missing contract writers:** Today `amelia-shell` links `ash/amelia_store:amelia_store_views` directly inside the compositor process, and `amelia_store_ui` pulls in `//ash`, `//cc`, `//gpu/*`, `//components/viz/*`, and `//ui/views`. Meanwhile, `AmeliaAppListClient` reads `~/.config/amelia-shell/installs.json` and `~/.cache/amelia-shell/store-index.json`, but nothing in `ash/amelia_store/` writes either file, and `store_client.cc` hardcodes Debian-only `apt-get`/`dpkg-query` calls.
 3.  **No Polkit authentication agent in `amelia-session`:** Neither `debian/bin/amelia-session` nor `debian/control` starts or depends on a Polkit agent, even though `amelia_settings_client.cc` and `store_client.cc` already invoke `pkexec`. Privileged `UDisks2` mounts (`mizuki-fm`) and `PackageKit`/`pkexec` installs (`amelia-store`) fail with `NotAuthorized` in GUI sessions.
-4.  **Protocol and theme-export gaps for standalone apps:** Sommelier currently drops `zxdg_decoration_manager_v1`, `zwp_text_input_manager_v3`, `zwp_input_method_manager_v2`, `zwp_primary_selection_device_manager_v1`, `xdg_activation_v1`, and `wp_cursor_shape_manager_v1`, and `sommelier-data-device-manager.cc:326` dereferences a null `host_icon`. `AmeliaThemeSync` exports GTK CSS and a 6-color `foot` INI but emits no machine-readable JSON token file.
+4.  **Protocol and theme-export gaps for standalone apps:** Sommelier currently drops `zxdg_decoration_manager_v1`, `zwp_text_input_manager_v3`, `zwp_input_method_manager_v2`, `zwp_primary_selection_device_manager_v1`, `xdg_activation_v1`, and `wp_cursor_shape_manager_v1`, and `sommelier-data-device-manager.cc:360` dereferences a null `host_icon`. `AmeliaThemeSync` exports GTK CSS and a 6-color `foot` INI but emits no machine-readable JSON token file.
 
-To solve these problems without breaking process isolation, cross-distro packaging, or the zero-Chromium boundary, this design introduces `libameliamaterial` (a thin GTK4/GDK4 window host paired with custom-drawn Cairo/Pango/HarfBuzz ChromeOS MD3 rendering), stages three independent leaf apps (`amelia-terminal`, `mizuki-fm`, `amelia-store`) plus a native MD3 Polkit agent, adds atomic `theme-tokens.json` export to `AmeliaThemeSync`, and retires in-tree `ash/amelia_store/` only after feature parity passes.
+To solve these problems without breaking process isolation, cross-distro packaging, or the zero-Chromium boundary, this design introduces `libameliamaterial` (a thin GTK4/GDK4 window host paired with custom-drawn Cairo/Pango/HarfBuzz ChromeOS MD3 rendering), stages three independent leaf apps (`amelia-terminal`, `mizuki-fm`, `amelia-store`), integrates a native MD3 Polkit agent inside `amelia-shell` (delegating PAM strictly to `polkit-agent-helper.socket` / `polkit-agent-helper-1`), adds atomic `theme-tokens.json` export to `AmeliaThemeSync`, and retires in-tree `ash/amelia_store/` only after feature parity passes.
 
 ## Goals
 
 *   **Zero Chromium/Blink coupling:** Build `libameliamaterial`, `mizuki-fm`, `amelia-terminal`, and `amelia-store` as independent C++20/Meson projects using standard Linux system packages, packaged for Debian (`.deb`), Arch (`PKGBUILD`), Fedora (`.spec`), and generic Meson prefix installs.
-*   **Process isolation:** Run Files, Terminal, Store, and the Polkit agent as separate OS processes so crashes, OOM kills, or blocked USB/FUSE/package I/O cannot crash or freeze `amelia-shell`.
+*   **Process isolation:** Run Files, Terminal, and Store as separate OS processes so crashes, OOM kills, or blocked USB/FUSE/package I/O cannot crash or freeze `amelia-shell`. The Polkit UI runs inside `amelia-shell` as a compositor system modal while PAM verification stays isolated inside `polkit-agent-helper-1` (via systemd socket activation or setuid fallback).
 *   **Shared ChromeOS MD3 UI core (`libameliamaterial`):** Avoid duplicating windowing, input, theming, and widget code across apps. Provide live light/dark sync via `~/.config/amelia-shell/theme-tokens.json` with `org.freedesktop.portal.Settings` `color-scheme` and built-in MD3 fallback when run outside Amelia Shell.
 *   **Working Vietnamese input and cross-DE support:** Support Vietnamese `fcitx5` Telex/VNI IME across all three apps (rename, search, terminal input), Wayland and X11 sessions, fractional scaling, and client-side decorations (CSD) on compositors that refuse server-side decorations (e.g., GNOME Mutter).
 *   **`amelia-terminal` v1:** Tabbed MD3 terminal backed by pinned `libvterm` and Linux PTY (`$SHELL`), bounded scrollback with reflow, selection/copy/paste, `Ctrl+Click` URL opening, font zoom, OSC 7/8, bracketed paste, and 60 Hz responsiveness under high-throughput output at 4K.
 *   **`mizuki-fm` v1:** Navigation sidebar plus single content pane layout, fully asynchronous directory scanning/stat/MIME/file operations, FreeDesktop Trash v1.0 (including per-mount `.Trash-$UID` and `EXDEV` handling), `UDisks2` removable drive mount/eject, `inotify` live refresh, hidden-file toggle, and conflict/cancellation dialogs.
 *   **`amelia-store` v1 & clean decoupling:** Cross-distro Flatpak tier-1 plus runtime-optional PackageKit tier-2 (cleanly disabled on Arch and immutable distros), `libappstream` (or lifted `store_appstream_parser`) catalog indexing, atomic writer for `~/.config/amelia-shell/installs.json` and `~/.cache/amelia-shell/store-index.json`, single-instance `--app=<id>`, preservation of the Python/GTK4 version on `legacy/gtk4` until parity passes, and subsequent removal of `ash/amelia_store/` from `amelia-shell`.
-*   **Native MD3 Polkit agent:** Register `org.freedesktop.PolicyKit1.AuthenticationAgent` on D-Bus, delegate PAM verification strictly to `/usr/lib/polkit-1/polkit-agent-helper-1`, and start it from `amelia-session`.
+*   **Native in-shell MD3 Polkit agent:** Register `org.freedesktop.PolicyKit1.AuthenticationAgent` on `dbus::Bus::SYSTEM` from `amelia-shell`, render the system-modal password dialog via Ash `kShellWindowId_SystemModalContainer` + `ui::Views`, and delegate PAM verification strictly to `/run/polkit/agent-helper.socket` (Polkit 127+) with fallback to setuid `/usr/lib/polkit-1/polkit-agent-helper-1` or `/usr/libexec/polkit-agent-helper-1`.
 *   **Automated verification & observability:** Emit structured per-app logs (`$XDG_STATE_HOME/<app>/<app>.log` or `sd-journal`) and ship Meson unit and headless integration tests covering `libvterm`/PTY, POSIX/Trash `EXDEV`, JSON schema compatibility, and theme token reload.
 
 ## Non-Goals
 
 *   Restoring upstream ChromiumOS System Web Apps (`chrome://file-manager`, `hterm`/`nassh`) or re-introducing `chrome/`, `content/`, `Blink`, or `V8` into any app repository.
-*   Running `mizuki-fm`, `amelia-terminal`, `amelia-store`, or the Polkit agent in-process inside `amelia-shell`.
+*   Running `mizuki-fm`, `amelia-terminal`, or `amelia-store` in-process inside `amelia-shell` (only the compositor-level Polkit system-modal dialog lives in-shell, with PAM kept outside).
 *   Replacing `xdg-desktop-portal-gtk` `FileChooser` or `AppChooser` routing in `third_party/xdg-desktop-portal-ash/ash-portals.conf` during v1.
 *   `mizuki-fm` v1: Cloud drives (`DriveFS`), network shares (`SMB`/`SFTP`/`GVFS`), virtual archive browsing, cross-app Wayland drag-and-drop (deferred post-v1), video/PDF thumbnailing, and full-disk search indexing.
 *   `amelia-terminal` v1: `crosh`/`vsh`/`Crostini`, built-in SSH client UI (`nassh`), split panes, and Sixel/Kitty graphics protocols.
 *   Writing custom Wayland wire-protocol IME, popup, or X11 fallback plumbing from scratch inside `libameliamaterial` (delegated to the thin GTK4/GDK4 canvas host).
 *   Hard-requiring `PackageKit` on Arch Linux or immutable OSTree distributions.
 
-## Open Questions
+## Resolved Design Decisions
 
-*   **Question 1 (`libappstream` baseline):** Should `amelia-store` lift `ash/amelia_store/store_appstream_parser.{h,cc}` (zero external ABI break, needs maintenance for XML/DEP-11 edge cases) or depend on system `libappstream` with a stated minimum version of `1.0+` (Debian 13 / Fedora 41 / Arch) or a `0.16`/`1.0` compatibility shim?
-*   **Question 2 (Polkit agent repository placement):** Should the native ChromeOS MD3 Polkit agent live as a small binary inside `amelia-shell`, inside `libameliamaterial`, or in its own repository?
-*   **Question 3 (4K canvas backend in `libameliamaterial`):** Will the initial GTK4 canvas host draw via `GtkDrawingArea` (Cairo with damage tracking + GSK GPU texture upload) or `GtkGLArea` (GLES shaders + glyph atlas) for `amelia-terminal`?
+*   **Decision 1 (`libappstream` baseline):** `amelia-store` depends directly on system `libappstream >= 1.0` (`AsPool` binary cache and full `xml:lang` locale support on Debian 13, Ubuntu 24.04+, Fedora 40+, and Arch Linux), keeping only Amelia's ID normalization, PWA filtering, and Flatpak/system deduplication rules.
+*   **Decision 2 (Polkit agent placement & transport):** The native ChromeOS MD3 Polkit authentication agent lives **inside `amelia-shell`** using Ash `kShellWindowId_SystemModalContainer`, `ui::Views`, and existing `//dbus` on `dbus::Bus::SYSTEM`. It delegates PAM verification to `/run/polkit/agent-helper.socket` first (Polkit 127+ systemd socket activation writing `<username>\n<cookie>\n`) and falls back to setuid `/usr/lib/polkit-1/polkit-agent-helper-1` or `/usr/libexec/polkit-agent-helper-1` (writing `<cookie>\n`).
+*   **Decision 3 (4K canvas backend in `libameliamaterial`):** v1 uses `GtkDrawingArea` (Cairo + Pango/HarfBuzz + damage tracking + cached `cairo_surface_t` glyph atlas) behind a thin `CanvasBackend` seam so `GtkGLArea` can be added strictly for `amelia-terminal`'s viewport later only if 4K benchmarks exceed 16.6 ms.
 
 ## Critical User Journeys (CUJs)
 
@@ -114,21 +114,22 @@ All four standalone C++20/Meson repositories live under `https://github.com/amel
                 +--------------------------------+
 
 +-------------------------------------------------------------------+
-|              Native MD3 Polkit Authentication Agent               |
-|  Separate OS process started by amelia-session                    |
+|              In-Shell MD3 Polkit Authentication Agent             |
+|  Hosted inside amelia-shell (kShellWindowId_SystemModalContainer) |
 |  - D-Bus: org.freedesktop.PolicyKit1.AuthenticationAgent          |
-|  - Spawns setuid: /usr/lib/polkit-1/polkit-agent-helper-1         |
-|  - UI: libameliamaterial modal password/identity dialog           |
+|  - Primary: /run/polkit/agent-helper.socket (Polkit 127+)         |
+|  - Fallback: setuid /usr/lib/polkit-1/polkit-agent-helper-1       |
+|  - UI: Ash ui::Views system-modal password/identity dialog        |
 +-------------------------------------------------------------------+
 ```
 
-Each leaf application runs in its own OS process. A crash, out-of-memory kill, or blocked syscall inside any app or the Polkit agent cannot take down `amelia-shell`.
+Each leaf application runs in its own OS process. A crash, out-of-memory kill, or blocked syscall inside `amelia-terminal`, `mizuki-fm`, or `amelia-store` cannot take down `amelia-shell`. The Polkit UI runs inside `amelia-shell` to guarantee compositor-level system-modal stacking and input grab while PAM stays isolated inside `polkit-agent-helper-1`.
 
 ### 2. Shared Library: `libameliamaterial`
 
 `libameliamaterial` is built as a C++20/Meson library (`amelia-material.pc`, SemVer API, system `pkg-config` first with pinned Meson `.wrap` fallback for distros that do not yet package it).
 
-*   **Window host layer (Thin GTK4/GDK4 Canvas):** Creates a plain `GtkWindow` containing a `GtkDrawingArea` (with optional `GtkGLArea` path tracked under Open Question 3). Default GTK/Libadwaita styling is suppressed (`gtk-application-prefer-dark-theme` unused, empty transparent widget CSS on the root host) so 100% of visible UI is painted by custom Cairo/Pango/HarfBuzz MD3 code. GTK4/GDK4 handles Wayland and X11 connections, fractional scaling, `fcitx5` Vietnamese IME (`GtkIMContext` with `set_cursor_location` and preedit callbacks), clipboard/primary selection, popup grabs (`GtkPopover` or overlay surface), client-side decorations (CSD) on compositors that reject `xdg-decoration` (e.g., GNOME Mutter), and base AT-SPI2 surface registration.
+*   **Window host layer (Thin GTK4/GDK4 Canvas):** Creates a plain `GtkWindow` containing a `GtkDrawingArea` behind a thin `CanvasBackend` seam (Cairo + Pango/HarfBuzz + damage tracking + cached `cairo_surface_t` glyph atlas for v1, allowing an optional `GtkGLArea` backend strictly for `amelia-terminal`'s viewport later if 4K benchmarks exceed 16.6 ms). Default GTK/Libadwaita styling is suppressed (`gtk-application-prefer-dark-theme` unused, empty transparent widget CSS on the root host) so 100% of visible UI is painted by custom Cairo/Pango/HarfBuzz MD3 code. GTK4/GDK4 handles Wayland and X11 connections, fractional scaling, `fcitx5` Vietnamese IME (`GtkIMContext` with `set_cursor_location` and preedit callbacks), clipboard/primary selection, popup grabs (`GtkPopover` or overlay surface), client-side decorations (CSD) on compositors that reject `xdg-decoration` (e.g., GNOME Mutter), and base AT-SPI2 surface registration.
 *   **Custom MD3 rendering & widget core:**
     *   MD3 geometry primitives (rounded containers, tonal surface elevation layers, outline strokes, ripple state machines, focus rings).
     *   Reusable widgets: titlebar/CSD controls, tab strip, pill/tonal/outlined buttons, search/text field (wired to `GtkIMContext` preedit, cursor movement, selection, undo, copy/paste), virtualized list and grid viewport (only lays out and paints visible items), context menu, modal confirmation dialog, progress banner, and toast overlay.
@@ -165,6 +166,8 @@ All cross-process JSON files enforce a single writer, include `schema_version`, 
         "app_base": "#131314",
         "app_base_shaded": "#1E1F20",
         "base_elevated": "#28292A",
+        "system_base_elevated_opaque": "#28292A",
+        "system_on_base": "#E3E3E3",
         "header": "#1E1F20",
         "header_unfocused": "#18191A",
         "on_surface": "#E3E3E3",
@@ -246,7 +249,7 @@ All cross-process JSON files enforce a single writer, include `schema_version`, 
 ### 6. `amelia-store` Architecture & `ash/amelia_store/` Retirement
 
 *   **Backend layering (tier-based cross-distro design):**
-    *   **Catalog layer:** Unifies system and Flatpak metadata into a local stale-while-revalidate cache and emits `~/.cache/amelia-shell/store-index.json`. Supports Open Question 1 (`libappstream` vs. lifted `ash/amelia_store/store_appstream_parser.{h,cc}` + `store_appstream_provider.cc` merge logic).
+    *   **Catalog layer:** Unifies system and Flatpak metadata into a local stale-while-revalidate cache using system `libappstream >= 1.0` (`AsPool` binary cache with full `xml:lang` support), keeping only Amelia's ID normalization, PWA filtering, and deduplication rules, and emits `~/.cache/amelia-shell/store-index.json`.
     *   **Tier 1 — Flatpak (`libflatpak` / async GIO worker):** Universal cross-distro backend across Debian, Fedora, Arch, and immutable distros. Handles Flathub remote onboarding guidance when missing.
     *   **Tier 2 — PackageKit (`libpackagekit-glib2` D-Bus, runtime-optional):** Probed asynchronously at startup. Active on Debian/Fedora when `org.freedesktop.PackageKit` is healthy; automatically disabled on Arch Linux (when `alpm` backend is absent or explicitly flagged unsupported) and immutable OSTree distros, switching the UI cleanly to Flatpak-only mode with an explanatory status banner rather than failing transactions.
     *   **Legacy ID aliasing:** Normalizes canonical AppStream IDs while resolving legacy `apt:<pkg>` and `flatpak:<id>` aliases (for example `apt:gufw` from `privacy_panel.cc`) in `--app=<id>`, `installs.json`, and `store-index.json`.
@@ -258,19 +261,19 @@ All cross-process JSON files enforce a single writer, include `schema_version`, 
     3. Update `amelia-shell` callers (`main.cc`, `amelia_settings_window.cc`, `amelia_app_list_client.cc`) to launch standalone `amelia-store` via `.desktop`/CLI contract (dropping hardcoded `amelia-store-ui`).
     4. Remove `ash/amelia_store/` from `amelia-shell`, update `scripts/install-prefix.sh`, `tests/desktop/test_install_layout.py`, and `README.md` only after parity soak passes.
 
-### 7. Native ChromeOS MD3 Polkit Authentication Agent
+### 7. Native In-Shell ChromeOS MD3 Polkit Authentication Agent
 
-*   Runs as a separate unprivileged process (e.g., `amelia-polkit-agent`) launched by `amelia-session` as an optional helper (same supervision pattern as `fcitx5`).
-*   Acquires `org.freedesktop.PolicyKit1.AuthenticationAgent` via `polkit_agent_register_listener` (or raw D-Bus `RegisterAuthenticationAgent` against `org.freedesktop.PolicyKit1.Authority`) scoped to the active `XDG_SESSION_ID` / Unix session subject.
+*   Hosted directly inside `amelia-shell` (`ash/amelia_shell/amelia_polkit_agent.{h,cc}` + `amelia_polkit_helper.{h,cc}`) using Chromium's existing `//dbus` on `dbus::Bus::SYSTEM` (zero GLib/`libpolkit-agent-1` coupling) and Ash's `kShellWindowId_SystemModalContainer` + `ui::Views` for compositor-level modal stacking and input focus.
+*   Exports `/org/amelia/PolicyKit1/AuthenticationAgent` (`org.freedesktop.PolicyKit1.AuthenticationAgent`) and calls `org.freedesktop.PolicyKit1.Authority.RegisterAuthenticationAgent` scoped to the active `XDG_SESSION_ID` (`unix-session` subject, falling back to `unix-process` when unset). Re-registers automatically on `org.freedesktop.PolicyKit1` `NameOwnerChanged`.
 *   On `BeginAuthentication(action_id, message, icon_name, details, cookie, identities)`:
-    *   Displays a focused ChromeOS MD3 modal dialog built with `libameliamaterial` (action message, app/icon, optional identity selector dropdown, masked password input wired to IME/paste disabled for security, Cancel/Authenticate buttons).
-    *   Spawns `/usr/lib/polkit-1/polkit-agent-helper-1 <username>` (checking distro-specific libexec paths such as `/usr/libexec/polkit-agent-helper-1` on Fedora) over pipes, writes the password to stdin, parses `PAM_PROMPT_ECHO_OFF` / `PAM_ERROR_MSG` / `SUCCESS` / `FAILURE` lines, clears password buffers from memory immediately after send, and returns completion to Polkit.
-    *   Supports `CancelAuthentication(cookie)`, multi-attempt retry on bad password, explicit timeout handling, and structured logging without ever logging password bytes.
+    *   Displays a system-modal ChromeOS MD3 dialog (`ModalType::kSystem`, `ash::kHideInShelfKey`, action message, optional identity selector when multiple identities are passed, masked password field with paste disabled, Cancel/Authenticate buttons).
+    *   Connects to `/run/polkit/agent-helper.socket` first (Polkit 127+ systemd socket activation: writes `<username>\n<cookie>\n`). If the socket is unavailable, falls back to spawning `/usr/lib/polkit-1/polkit-agent-helper-1 <username>` or `/usr/libexec/polkit-agent-helper-1 <username>` over pipes (writes `<cookie>\n` to stdin).
+    *   Parses `PAM_PROMPT_ECHO_OFF` / `PAM_PROMPT_ECHO_ON` / `PAM_ERROR_MSG` / `PAM_TEXT_INFO` / `SUCCESS` / `FAILURE` on a worker thread, zeroes password buffers immediately after write, supports `CancelAuthentication(cookie)`, multi-attempt retry on bad password, explicit timeout handling, and structured logging without ever logging password bytes.
 
 ### 8. Independent `amelia-shell` Integration Changes
 
 *   **`AmeliaThemeSync` (`ash/amelia_shell/amelia_theme_sync.{h,cc}`):** Emit atomic `~/.config/amelia-shell/theme-tokens.json` alongside existing GTK/Qt/`foot` outputs, including all `kCrosSys*` colors, fonts, icon theme, `generation`, and derived 16-color ANSI palette. Clean up on `--restore-gnome` only if desired (it lives inside `amelia-shell`'s own config dir).
-*   **Sommelier / Exo targeted fixes (non-blocking for app development):** Fix null `host_icon` dereference at `third_party/sommelier/sommelier-data-device-manager.cc:326`. Follow-up work can fix `xdg_activation_v1` window raising and `zwp_primary_selection_v1` bridging so single-instance focus raising and cross-app middle-click paste work under Amelia Shell as well as GNOME/KDE/Sway.
+*   **Sommelier / Exo targeted fixes (non-blocking for app development):** Fix null `host_icon` dereference at `third_party/sommelier/sommelier-data-device-manager.cc:360`. Follow-up work can fix `xdg_activation_v1` window raising and `zwp_primary_selection_v1` bridging so single-instance focus raising and cross-app middle-click paste work under Amelia Shell as well as GNOME/KDE/Sway.
 *   **Default launchers & shelf pins:** Add `amelia-terminal` to `kTerminalCandidates` (`amelia_desktop_entry.cc`), prefer `mizuki-fm` / `amelia-terminal` / `amelia-store` in `main.cc` (`OpenFileManager`, `OpenDownloadsFolder`, `OpenCrosh`) and `amelia_shelf_controller.cc` when installed, and update `debian/control` `Recommends:` accordingly. Keep `FileChooser=gtk` and `AppChooser=gtk` untouched in `third_party/xdg-desktop-portal-ash/ash-portals.conf`.
 
 --------------------------------------------------------------------------------
@@ -325,7 +328,7 @@ All cross-process JSON files enforce a single writer, include `schema_version`, 
 
 ### Security & Privilege Boundaries
 
-*   **Unprivileged UI, setuid PAM delegation:** `amelia-polkit-agent` never runs as root and never calls PAM directly. All credential checks go through the distro-packaged setuid `polkit-agent-helper-1` binary over pipes; password buffers are overwritten with zeroes immediately after writing to stdin and are never written to logs or crash dumps. Paste and IME preedit are disabled on the Polkit password field.
+*   **In-shell modal UI, isolated PAM helper:** The Polkit agent UI runs inside `amelia-shell` without root privileges and never calls PAM directly. All credential checks go through `/run/polkit/agent-helper.socket` (Polkit 127+) or the distro-packaged setuid `polkit-agent-helper-1` binary over pipes; password buffers are overwritten with zeroes immediately after writing and are never written to logs or crash dumps. Paste is disabled on the Polkit password field.
 *   **Path traversal & symlink safety (`mizuki-fm`):** All recursive operations (copy, move, Trash, delete) use `openat`/`unlinkat` with `O_NOFOLLOW` / `AT_SYMLINK_NOFOLLOW`, validate `.Trash-$UID` ownership and sticky bits without following symlinks, and never round-trip lossy display strings back to filesystem syscalls.
 *   **Child process hygiene (`amelia-terminal`):** PTY spawns enforce `O_CLOEXEC` (plus `close_range` before `exec`) so Wayland, D-Bus, and internal log file descriptors do not leak into user shells.
 *   **Untrusted remote media (`amelia-store`):** AppStream icon and screenshot fetches run off the UI thread with bounded HTTP timeouts, size limits, and a 256 MB LRU disk cache; image decoding uses standard maintained system libraries (`libpng`, `librsvg2`, `gdk-pixbuf` / `libjpeg` / `libwebp`).
@@ -342,7 +345,7 @@ All cross-process JSON files enforce a single writer, include `schema_version`, 
 ### Cross-Distro Compatibility & ABI Safety
 
 *   **Distro matrix:** Target Debian 13 (Testing/Trixie), Fedora latest, Arch Linux, and generic Linux via Meson/prefix install.
-*   **Pinned / version-guarded dependencies:** Pin `libvterm` via Meson `.wrap` (system fallback guarded by `>= 0.3.3, < 0.4.0`). Resolve Open Question 1 for `libappstream` `0.16` vs. `1.0`. Treat `PackageKit` strictly as runtime-optional (gracefully disabled on Arch and immutable distros).
+*   **Pinned / version-guarded dependencies:** Pin `libvterm` via Meson `.wrap` (system fallback guarded by `>= 0.3.3, < 0.4.0`). Require system `libappstream >= 1.0`. Treat `PackageKit` strictly as runtime-optional (gracefully disabled on Arch and immutable distros).
 *   **Multi-path helper discovery:** Probe both `/usr/lib/polkit-1/polkit-agent-helper-1` (Debian/Arch) and `/usr/libexec/polkit-agent-helper-1` (Fedora) at runtime.
 
 ### Rollout, Migration & Rollback
@@ -369,11 +372,11 @@ Work is organized into four sequential phases so each layer is built and tested 
 1.  **`ash/amelia_shell/amelia_theme_sync.h` & `ash/amelia_shell/amelia_theme_sync.cc`** (Modify)
     *   Add atomic export of `~/.config/amelia-shell/theme-tokens.json` (`schema_version: 1`, monotonic `generation`, `updated_at_ms`, `dark`, `ui_font`, `ui_font_size`, `mono_font`, `mono_font_size`, `icon_theme`, full `colors` map derived from `cros_tokens::kCrosSys*`, and derived 16-entry `ansi_palette`). Reuse existing `WriteAtomicFile` temp+move pattern.
 2.  **`third_party/sommelier/sommelier-data-device-manager.cc`** (Modify)
-    *   Guard `host_icon->has_role = 1` at line 326 against null `host_icon` when a Wayland DnD source passes no icon surface.
-3.  **`debian/bin/amelia-session`** (Modify)
-    *   Start `amelia-polkit-agent` as an optional supervised helper (same pattern as `fcitx5`) when present in `PATH` or `$SHELL_DIR/helpers/`, logging a `degraded:` notice if absent.
+    *   Guard `host_icon->has_role = 1` at line 360 against null `host_icon` when a Wayland DnD source passes no icon surface.
+3.  **`ash/amelia_shell/amelia_polkit_helper.{h,cc}`, `ash/amelia_shell/amelia_polkit_agent.{h,cc}`, `ash/amelia_shell/main.cc`, & `ash/amelia_shell/BUILD.gn`** (Create / Modify)
+    *   Implement the in-shell ChromeOS MD3 Polkit Authentication Agent using `//dbus` on `dbus::Bus::SYSTEM` and Ash `kShellWindowId_SystemModalContainer` + `ui::Views`, connecting to `/run/polkit/agent-helper.socket` first with fallback to setuid `polkit-agent-helper-1` (`/usr/lib/polkit-1/` or `/usr/libexec/`).
 4.  **`debian/control`** (Modify)
-    *   Add runtime `Recommends:` entry for the native Polkit agent package (and later `mizuki-fm`, `amelia-terminal`, and updated `amelia-store` once released). Keep `FileChooser=gtk` untouched in `third_party/xdg-desktop-portal-ash/ash-portals.conf`.
+    *   Add runtime `Recommends:` entries for `mizuki-fm`, `amelia-terminal`, and updated `amelia-store` once released. Keep `FileChooser=gtk` untouched in `third_party/xdg-desktop-portal-ash/ash-portals.conf`.
 5.  **`components/exo/wayland/zwp_text_input_manager_v3.cc` & `components/exo/wayland/server.cc`** (Follow-up Modify — non-blocking for GTK4 host)
     *   Fix `WaylandTextInputV3Delegate` missing `enter`/`leave` events, implement `xdg_activation_v1` Aura window focusing, and implement `zwp_primary_selection_device_v1` cross-client bridging so direct Wayland apps also benefit.
 
@@ -382,7 +385,7 @@ Work is organized into four sequential phases so each layer is built and tested 
 6.  **`meson.build` & `meson_options.txt`** (Create)
     *   Build `libameliamaterial` (C++20, static or shared library), generate `amelia-material.pc`, declare dependencies on `gtk4`, `cairo`, `pango`, `pangocairo`, `harfbuzz`, `librsvg-2.0`, `libpng`, `gio-2.0`, and optional `libsystemd` (for `sd-journal`). Expose `-Dtests=true|false`.
 7.  **`include/amelia_material/window_host.h` & `src/window_host.cc`** (Create)
-    *   Thin GTK4/GDK4 window wrapper owning `GtkApplication`, `GtkWindow`, `GtkDrawingArea` (plus optional `GtkGLArea` hook for Open Question 3), frame-clock coalescing, damage-rect queue, pointer/scroll/key events, `GtkIMContext` preedit/commit/cursor-location bridge, clipboard & primary selection helpers, CSD/SSD chrome control hooks, and display/IME startup diagnostics.
+    *   Thin GTK4/GDK4 window wrapper owning `GtkApplication`, `GtkWindow`, `GtkDrawingArea` (behind a thin `CanvasBackend` seam for optional future `GtkGLArea`), frame-clock coalescing, damage-rect queue, pointer/scroll/key events, `GtkIMContext` preedit/commit/cursor-location bridge, clipboard & primary selection helpers, CSD/SSD chrome control hooks, and display/IME startup diagnostics.
 8.  **`include/amelia_material/theme.h` & `src/theme.cc`** (Create)
     *   Defines `ThemeTokens` struct (`schema_version`, `generation`, colors, fonts, `icon_theme`, `ansi_palette`), directory-level `GFileMonitor` watcher for `~/.config/amelia-shell/` (`theme-tokens.json`), atomic reload, `org.freedesktop.portal.Settings` `color-scheme` fallback, and built-in MD3 light/dark default palettes.
 9.  **`include/amelia_material/widgets.h`, `src/draw_primitives.cc`, & `src/widgets.cc`** (Create)
@@ -396,13 +399,12 @@ Work is organized into four sequential phases so each layer is built and tested 
 13. **`packaging/` & `.github/workflows/ci.yml`** (Create)
     *   Debian (`debian/`), Arch (`PKGBUILD`), Fedora (`.spec`), and CI matrix building and testing across Debian 13, Fedora latest, and Arch containers.
 
-#### C. Native MD3 Polkit Authentication Agent *(placement per Open Question 2)*
+#### C. In-Shell Polkit Verification Targets *(integrated in Phase 0A inside `amelia-shell`)*
 
-14. **`meson.build`, `src/main.cc`, `src/polkit_listener.h`, `src/polkit_listener.cc`, `src/helper_process.h`, `src/helper_process.cc`, `src/auth_dialog.h`, & `src/auth_dialog.cc`** (Create)
-    *   Registers `org.freedesktop.PolicyKit1.AuthenticationAgent` on system D-Bus scoped to active `XDG_SESSION_ID`.
-    *   Implements `BeginAuthentication` / `CancelAuthentication`, probes `/usr/lib/polkit-1/polkit-agent-helper-1` and `/usr/libexec/polkit-agent-helper-1`, parses PAM prompts/errors/success/failure over pipes, zeroes password buffers immediately after write, disables paste/IME on password field, and renders the MD3 modal dialog using `libameliamaterial`.
-15. **`tests/test_helper_protocol.cc`** (Create)
-    *   Unit tests for PAM helper line parsing, cancellation, timeout handling, and zeroing of password buffers using a mock helper script.
+14. **`ash/amelia_shell/amelia_polkit_helper_unittest.cc` & `ash/amelia_shell/amelia_theme_sync_unittest.cc`** (Create)
+    *   Unit tests for `AmeliaPolkitHelperSession` (socket mode, setuid fallback via mock script, PAM line parsing, cancellation, zeroing of password buffers) and `ThemeTokensPayload` serialization / atomic writes.
+15. **`tests/desktop/` live Polkit integration check** (Follow-up)
+    *   Verify interactive `UDisks2` mount/eject, `pkexec`, and PackageKit authentication against the in-shell MD3 modal dialog on both Polkit 127+ socket activation and older setuid distros.
 
 ---
 
@@ -449,7 +451,7 @@ Work is organized into four sequential phases so each layer is built and tested 
 29. **`tests/fixtures/installs_legacy.json` & `tests/fixtures/store_index_legacy.json`** (Create)
     *   Golden compatibility fixtures captured from the legacy Python store schema for round-trip tests.
 30. **`meson.build`, `meson_options.txt`, & `subprojects/libameliamaterial.wrap`** (Create)
-    *   Depends on `libameliamaterial`, `flatpak`, `gio-2.0`, `libcurl`, optional `packagekit-glib2`, and `appstream` (per Open Question 1).
+    *   Depends on `libameliamaterial`, `flatpak`, `gio-2.0`, `libcurl`, optional `packagekit-glib2`, and `appstream >= 1.0`.
 31. **`src/catalog_service.h` & `src/catalog_service.cc`** (Create)
     *   Unifies system AppStream and Flatpak metadata into a stale-while-revalidate local cache (reusing or mirroring `ash/amelia_store/store_appstream_parser.{h,cc}` and `store_appstream_provider.cc` merge logic), maps legacy `apt:<pkg>` / `flatpak:<id>` aliases, and atomically writes `~/.cache/amelia-shell/store-index.json`.
 32. **`src/backend_flatpak.h`, `src/backend_flatpak.cc`, `src/backend_packagekit.h`, `src/backend_packagekit.cc`, & `src/package_manager.h/.cc`** (Create)

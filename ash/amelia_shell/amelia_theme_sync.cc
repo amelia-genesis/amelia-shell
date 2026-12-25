@@ -4,10 +4,14 @@
 
 #include "ash/amelia_shell/amelia_theme_sync.h"
 
+#include <unistd.h>
+
+#include <algorithm>
+#include <array>
 #include <string>
+#include <string_view>
 #include <vector>
 
-#include "ash/amelia_shell/amelia_desktop_entry.h"
 #include "ash/shell.h"
 #include "ash/style/color_util.h"
 #include "ash/style/dark_light_mode_controller_impl.h"
@@ -16,15 +20,18 @@
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
+#include "base/json/json_writer.h"
 #include "base/no_destructor.h"
 #include "base/path_service.h"
 #include "base/process/kill.h"
 #include "base/process/launch.h"
+#include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/thread_pool.h"
+#include "base/time/time.h"
 #include "base/values.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/aura/window.h"
@@ -45,12 +52,47 @@ std::string ToBareHexRgb(SkColor c) {
                             SkColorGetB(c));
 }
 
-void WriteAtomicFile(const base::FilePath& target, const std::string& content) {
+bool WriteAtomicFile(const base::FilePath& target, const std::string& content) {
   base::CreateDirectory(target.DirName());
   base::FilePath tmp = target.AddExtension(".tmp");
-  if (base::WriteFile(tmp, content)) {
-    base::Move(tmp, target);
+  if (!base::WriteFile(tmp, content)) {
+    return false;
   }
+  return base::Move(tmp, target);
+}
+
+bool HasExecutableInPath(std::string_view executable,
+                         const std::string& path_env) {
+  if (executable.empty()) {
+    return false;
+  }
+  if (executable.find('/') != std::string_view::npos) {
+    return access(std::string(executable).c_str(), X_OK) == 0;
+  }
+  for (std::string_view dir :
+       base::SplitStringPiece(path_env, ":", base::TRIM_WHITESPACE,
+                              base::SPLIT_WANT_NONEMPTY)) {
+    std::string candidate(dir);
+    if (candidate.back() != '/') {
+      candidate.push_back('/');
+    }
+    candidate.append(executable);
+    if (access(candidate.c_str(), X_OK) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+SkColor BlendColor(SkColor a, SkColor b, float t) {
+  const float inv = 1.0f - t;
+  const U8CPU r = static_cast<U8CPU>(
+      std::clamp(SkColorGetR(a) * inv + SkColorGetR(b) * t, 0.0f, 255.0f));
+  const U8CPU g = static_cast<U8CPU>(
+      std::clamp(SkColorGetG(a) * inv + SkColorGetG(b) * t, 0.0f, 255.0f));
+  const U8CPU bl = static_cast<U8CPU>(
+      std::clamp(SkColorGetB(a) * inv + SkColorGetB(b) * t, 0.0f, 255.0f));
+  return SkColorSetARGB(0xFF, r, g, bl);
 }
 
 void RunGSettingsBatch(const std::vector<std::vector<std::string>>& commands) {
@@ -60,7 +102,7 @@ void RunGSettingsBatch(const std::vector<std::vector<std::string>>& commands) {
   std::unique_ptr<base::Environment> env = base::Environment::Create();
   std::string path_env =
       env->GetVar("PATH").value_or("/usr/local/bin:/usr/bin:/bin");
-  if (!IsExecutableAvailable("gsettings", path_env)) {
+  if (!HasExecutableInPath("gsettings", path_env)) {
     return;
   }
   for (const auto& argv : commands) {
@@ -153,6 +195,8 @@ std::string EscapeCssString(const std::string& input) {
 void ReadAmeliaThemePrefs(const base::FilePath& config_home,
                           std::string* out_ui_font,
                           int* out_ui_font_size,
+                          std::string* out_mono_font,
+                          std::optional<int>* out_mono_font_size,
                           std::string* out_icon_theme) {
   base::FilePath state_path =
       config_home.Append("amelia-shell").Append("settings-state.json");
@@ -173,6 +217,16 @@ void ReadAmeliaThemePrefs(const base::FilePath& config_home,
   if (std::optional<int> sz = dict->FindInt("ash.personalization.ui_font_size");
       sz && *sz >= 10 && *sz <= 18) {
     *out_ui_font_size = *sz;
+  }
+  if (const std::string* mono =
+          dict->FindString("ash.personalization.mono_font");
+      mono && !mono->empty()) {
+    *out_mono_font = *mono;
+  }
+  if (std::optional<int> msz =
+          dict->FindInt("ash.personalization.mono_font_size");
+      msz && *msz >= 8 && *msz <= 24) {
+    *out_mono_font_size = *msz;
   }
   if (const std::string* icon =
           dict->FindString("ash.personalization.icon_theme");
@@ -226,7 +280,102 @@ void WriteIsolatedFontconfig(const base::FilePath& config_home,
       content);
 }
 
-}  // namespace
+}
+
+std::array<SkColor, 16> DeriveAnsiPalette(bool dark_mode,
+                                          SkColor app_base,
+                                          SkColor on_surface,
+                                          SkColor primary,
+                                          SkColor error,
+                                          SkColor positive,
+                                          SkColor warning) {
+  const SkColor bright_target = dark_mode ? SK_ColorWHITE : on_surface;
+  const float bright_mix = dark_mode ? 0.28f : 0.16f;
+  const SkColor magenta = dark_mode ? SkColorSetRGB(0xC5, 0x8A, 0xF9)
+                                    : SkColorSetRGB(0x76, 0x27, 0xBB);
+  const SkColor cyan = dark_mode ? SkColorSetRGB(0x78, 0xD9, 0xEC)
+                                 : SkColorSetRGB(0x00, 0x7B, 0x83);
+  const SkColor black = dark_mode ? BlendColor(app_base, on_surface, 0.10f)
+                                  : BlendColor(on_surface, app_base, 0.08f);
+  const SkColor bright_black = BlendColor(app_base, on_surface, 0.45f);
+  const SkColor white = dark_mode ? BlendColor(on_surface, app_base, 0.14f)
+                                  : BlendColor(app_base, on_surface, 0.08f);
+  const SkColor bright_white = dark_mode ? SK_ColorWHITE
+                                         : BlendColor(app_base, SK_ColorBLACK,
+                                                      0.04f);
+  return {
+      black,
+      error,
+      positive,
+      warning,
+      primary,
+      magenta,
+      cyan,
+      white,
+      bright_black,
+      BlendColor(error, bright_target, bright_mix),
+      BlendColor(positive, bright_target, bright_mix),
+      BlendColor(warning, bright_target, bright_mix),
+      BlendColor(primary, bright_target, bright_mix),
+      BlendColor(magenta, bright_target, bright_mix),
+      BlendColor(cyan, bright_target, bright_mix),
+      bright_white,
+  };
+}
+
+std::string SerializeThemeTokensJson(const ThemeTokensPayload& payload) {
+  base::DictValue root;
+  root.Set("schema_version", 1);
+  root.Set("generation", static_cast<double>(payload.generation));
+  root.Set("updated_at_ms", static_cast<double>(payload.updated_at_ms));
+  root.Set("dark", payload.dark);
+  root.Set("ui_font", payload.ui_font);
+  root.Set("ui_font_size", payload.ui_font_size);
+  root.Set("mono_font", payload.mono_font);
+  root.Set("mono_font_size", payload.mono_font_size);
+  root.Set("icon_theme", payload.icon_theme);
+
+  base::DictValue colors;
+  colors.Set("primary", ToHexRgb(payload.primary));
+  colors.Set("on_primary", ToHexRgb(payload.on_primary));
+  colors.Set("primary_container", ToHexRgb(payload.primary_container));
+  colors.Set("on_primary_container", ToHexRgb(payload.on_primary_container));
+  colors.Set("secondary_container", ToHexRgb(payload.secondary_container));
+  colors.Set("app_base", ToHexRgb(payload.app_base));
+  colors.Set("app_base_shaded", ToHexRgb(payload.app_base_shaded));
+  colors.Set("base_elevated", ToHexRgb(payload.base_elevated));
+  colors.Set("system_base_elevated_opaque",
+             ToHexRgb(payload.system_base_elevated_opaque));
+  colors.Set("system_on_base", ToHexRgb(payload.system_on_base));
+  colors.Set("header", ToHexRgb(payload.header));
+  colors.Set("header_unfocused", ToHexRgb(payload.header_unfocused));
+  colors.Set("on_surface", ToHexRgb(payload.on_surface));
+  colors.Set("on_surface_variant", ToHexRgb(payload.on_surface_variant));
+  colors.Set("outline", ToHexRgb(payload.outline));
+  colors.Set("separator", ToHexRgb(payload.separator));
+  colors.Set("hover_on_subtle", ToHexRgb(payload.hover_on_subtle));
+  colors.Set("error", ToHexRgb(payload.error));
+  colors.Set("on_error", ToHexRgb(payload.on_error));
+  colors.Set("positive", ToHexRgb(payload.positive));
+  colors.Set("warning", ToHexRgb(payload.warning));
+  root.Set("colors", std::move(colors));
+
+  base::ListValue ansi;
+  for (SkColor c : payload.ansi_palette) {
+    ansi.Append(ToHexRgb(c));
+  }
+  root.Set("ansi_palette", std::move(ansi));
+
+  std::optional<std::string> json = base::WriteJsonWithOptions(
+      root, base::OPTIONS_OMIT_DOUBLE_TYPE_PRESERVATION |
+                base::OPTIONS_PRETTY_PRINT);
+  return json.value_or("{}");
+}
+
+bool WriteThemeTokensFile(const base::FilePath& path,
+                          const ThemeTokensPayload& payload) {
+  return WriteAtomicFile(path, SerializeThemeTokensJson(payload));
+}
 
 AmeliaThemeSync::AmeliaThemeSync() = default;
 
@@ -315,8 +464,11 @@ void AmeliaThemeSync::SyncNow() {
   const base::FilePath config_home = GetXdgConfigHome();
   std::string ui_font = "Roboto";
   int ui_font_size = 12;
+  std::string mono_font = "monospace";
+  std::optional<int> mono_font_size_pref;
   std::string icon_theme = is_dark ? "Amelia-Icons-Dark" : "Amelia-Icons";
-  ReadAmeliaThemePrefs(config_home, &ui_font, &ui_font_size, &icon_theme);
+  ReadAmeliaThemePrefs(config_home, &ui_font, &ui_font_size, &mono_font,
+                       &mono_font_size_pref, &icon_theme);
   if (icon_theme.empty() || icon_theme == "Amelia-Icons" ||
       icon_theme == "Amelia-Icons-Dark") {
     icon_theme = is_dark ? "Amelia-Icons-Dark" : "Amelia-Icons";
@@ -325,6 +477,7 @@ void AmeliaThemeSync::SyncNow() {
   WriteIsolatedFontconfig(config_home, ui_font);
   const std::string css_font = EscapeCssString(ui_font);
   const int gtk_pt = std::max(8, ui_font_size - 2);
+  const int mono_font_size = mono_font_size_pref.value_or(gtk_pt);
 
   const SkColor primary = cp->GetColor(cros_tokens::kCrosSysPrimary);
   const SkColor on_primary = cp->GetColor(cros_tokens::kCrosSysOnPrimary);
@@ -332,16 +485,26 @@ void AmeliaThemeSync::SyncNow() {
       cp->GetColor(cros_tokens::kCrosSysPrimaryContainer);
   const SkColor on_primary_container =
       cp->GetColor(cros_tokens::kCrosSysOnPrimaryContainer);
+  const SkColor secondary_container =
+      cp->GetColor(cros_tokens::kCrosSysSecondaryContainer);
   const SkColor app_base = cp->GetColor(cros_tokens::kCrosSysAppBase);
   const SkColor app_base_shaded =
       cp->GetColor(cros_tokens::kCrosSysAppBaseShaded);
   const SkColor base_elevated = cp->GetColor(cros_tokens::kCrosSysBaseElevated);
+  const SkColor system_base_elevated_opaque =
+      cp->GetColor(cros_tokens::kCrosSysSystemBaseElevatedOpaque);
+  const SkColor system_on_base =
+      cp->GetColor(cros_tokens::kCrosSysSystemOnBase);
   const SkColor header = cp->GetColor(cros_tokens::kCrosSysHeader);
   const SkColor header_unfocused =
       cp->GetColor(cros_tokens::kCrosSysHeaderUnfocused);
   const SkColor on_surface = cp->GetColor(cros_tokens::kCrosSysOnSurface);
   const SkColor on_surface_variant =
       cp->GetColor(cros_tokens::kCrosSysOnSurfaceVariant);
+  const SkColor outline = cp->GetColor(cros_tokens::kCrosSysOutline);
+  const SkColor separator = cp->GetColor(cros_tokens::kCrosSysSeparator);
+  const SkColor hover_on_subtle =
+      cp->GetColor(cros_tokens::kCrosSysHoverOnSubtle);
   const SkColor error_color = cp->GetColor(cros_tokens::kCrosSysError);
   const SkColor on_error = cp->GetColor(cros_tokens::kCrosSysOnError);
   const SkColor positive = cp->GetColor(cros_tokens::kCrosSysPositive);
@@ -536,6 +699,41 @@ void AmeliaThemeSync::SyncNow() {
       "\n\n[Colors:Selection]\nBackgroundNormal=" + rgb(primary) +
       "\nForegroundNormal=" + rgb(on_primary) + "\n";
   WriteAtomicFile(shell_config.Append("kdeglobals"), kde_colors);
+
+  ThemeTokensPayload tokens;
+  tokens.generation = ++generation_;
+  tokens.updated_at_ms = base::Time::Now().InMillisecondsSinceUnixEpoch();
+  tokens.dark = is_dark;
+  tokens.ui_font = ui_font;
+  tokens.ui_font_size = ui_font_size;
+  tokens.mono_font = mono_font;
+  tokens.mono_font_size = mono_font_size;
+  tokens.icon_theme = icon_theme;
+  tokens.primary = primary;
+  tokens.on_primary = on_primary;
+  tokens.primary_container = primary_container;
+  tokens.on_primary_container = on_primary_container;
+  tokens.secondary_container = secondary_container;
+  tokens.app_base = app_base;
+  tokens.app_base_shaded = app_base_shaded;
+  tokens.base_elevated = base_elevated;
+  tokens.system_base_elevated_opaque = system_base_elevated_opaque;
+  tokens.system_on_base = system_on_base;
+  tokens.header = header;
+  tokens.header_unfocused = header_unfocused;
+  tokens.on_surface = on_surface;
+  tokens.on_surface_variant = on_surface_variant;
+  tokens.outline = outline;
+  tokens.separator = separator;
+  tokens.hover_on_subtle = hover_on_subtle;
+  tokens.error = error_color;
+  tokens.on_error = on_error;
+  tokens.positive = positive;
+  tokens.warning = warning;
+  tokens.ansi_palette = DeriveAnsiPalette(is_dark, app_base, on_surface,
+                                          primary, error_color, positive,
+                                          warning);
+  WriteThemeTokensFile(shell_config.Append("theme-tokens.json"), tokens);
 
   std::vector<std::vector<std::string>> gsettings_cmds = {
       {"gsettings", "set", "org.gnome.desktop.interface", "color-scheme",

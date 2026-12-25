@@ -31,6 +31,7 @@
 #include "ash/amelia_shell/amelia_network_config.h"
 #include "ash/amelia_shell/amelia_personalization_store.h"
 #include "ash/amelia_shell/amelia_personalization_window.h"
+#include "ash/amelia_shell/amelia_polkit_agent.h"
 #include "ash/amelia_shell/amelia_power_client.h"
 #include "ash/amelia_shell/amelia_session_lock.h"
 #include "ash/amelia_shell/amelia_settings_window.h"
@@ -2148,6 +2149,10 @@ int main(int argc, char** argv) {
   if (host_session) {
     logind_client = std::make_unique<AmeliaLogindClient>(system_bus);
   }
+  auto polkit_agent = std::make_unique<ash::amelia::AmeliaPolkitAgent>();
+  if (system_bus && !use_fake_dbus) {
+    polkit_agent->Start(system_bus);
+  }
   auto session_lock = std::make_unique<ash::amelia::AmeliaSessionLock>(
       session_lock_ui.get(), logind_client.get(),
       login_client->authenticator());
@@ -2357,6 +2362,8 @@ int main(int argc, char** argv) {
 
   ash::amelia::AmeliaSessionLock::SetActiveInstance(nullptr);
   session_lock.reset();
+  polkit_agent->Stop();
+  polkit_agent.reset();
   logind_client.reset();
   session_lock_ui.reset();
   if (ash::LockScreen::HasInstance()) {

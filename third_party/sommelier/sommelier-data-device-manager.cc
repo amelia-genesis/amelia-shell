@@ -356,7 +356,9 @@ static void sl_data_device_start_drag(struct wl_client* client,
       icon_resource ? static_cast<sl_host_surface*>(
                           wl_resource_get_user_data(icon_resource))
                     : nullptr;
-  host_icon->has_role = 1;
+  if (host_icon) {
+    host_icon->has_role = 1;
+  }
 
   wl_data_device_start_drag(host->proxy,
                             host_source ? host_source->proxy : nullptr,
