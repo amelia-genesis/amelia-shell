@@ -1010,7 +1010,8 @@ class AmeliaContextFactory::RootFrameSink final
       gpu::SharedImageUsageSet usage = gpu::SHARED_IMAGE_USAGE_SCANOUT |
                                        gpu::SHARED_IMAGE_USAGE_DISPLAY_READ |
                                        gpu::SHARED_IMAGE_USAGE_DISPLAY_WRITE;
-      target_si = owner_->shared_image_interface()->CreateSharedImage(
+      gpu::SharedImageInterface* sii = owner_->shared_image_interface();
+      target_si = sii->CreateSharedImage(
           {viz::SinglePlaneFormat::kBGRA_8888, pixel_size,
            gfx::ColorSpace::CreateSRGB(), usage, "AmeliaDrmGpuScanout"},
           widget_);
