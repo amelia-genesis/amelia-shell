@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -59,6 +60,7 @@
 #include "components/viz/common/quads/surface_draw_quad.h"
 #include "components/viz/common/quads/texture_draw_quad.h"
 #include "components/viz/common/quads/tile_draw_quad.h"
+#include "components/viz/common/resources/shared_image_format_utils.h"
 #include "components/viz/common/resources/returned_resource.h"
 #include "components/viz/common/resources/transferable_resource.h"
 #include "gpu/command_buffer/client/client_shared_image.h"
@@ -102,6 +104,12 @@
 #include "third_party/skia/include/core/SkRect.h"
 #include "third_party/skia/include/core/SkRRect.h"
 #include "third_party/skia/include/core/SkSurface.h"
+#include "third_party/skia/include/gpu/GpuTypes.h"
+#include "third_party/skia/include/gpu/ganesh/GrBackendSemaphore.h"
+#include "third_party/skia/include/gpu/ganesh/GrDirectContext.h"
+#include "third_party/skia/include/private/chromium/GrPromiseImageTexture.h"
+#include "third_party/skia/include/gpu/ganesh/SkImageGanesh.h"
+#include "third_party/skia/include/gpu/ganesh/SkSurfaceGanesh.h"
 #include "ui/compositor/compositor.h"
 #include "ui/gfx/buffer_types.h"
 #include "ui/gfx/frame_data.h"
@@ -121,6 +129,7 @@
 #include "ui/gl/gl_share_group.h"
 #include "ui/gl/gl_surface.h"
 #include "ui/gl/gl_surface_egl.h"
+#include "ui/gl/gl_utils.h"
 #include "ui/gl/init/gl_factory.h"
 #include "ui/gl/presenter.h"
 #include "ui/ozone/public/ozone_platform.h"
@@ -140,6 +149,18 @@ constexpr uint32_t kClientId = 1;
 constexpr int kMaxSurfaceRecursionDepth = 8;
 
 }  // namespace
+
+struct AmeliaContextFactory::GpuFrameContext {
+  struct Entry {
+    std::unique_ptr<gpu::SkiaImageRepresentation> rep;
+    std::unique_ptr<gpu::SkiaImageRepresentation::ScopedReadAccess> access;
+    sk_sp<SkImage> image;
+    sk_sp<SkImage> opaque_image;
+  };
+
+  std::map<gpu::Mailbox, Entry> entries;
+  std::vector<GrBackendSemaphore> end_semaphores;
+};
 
 class AmeliaContextFactory::GpuControlImpl final : public gpu::GpuControl {
  public:
@@ -875,7 +896,11 @@ class AmeliaContextFactory::RootFrameSink final
     }
   }
 
-  ~RootFrameSink() override = default;
+  ~RootFrameSink() override {
+    presented_overlay_access_.reset();
+    presented_overlay_rep_.reset();
+    presented_scanout_si_.reset();
+  }
 
   bool BindToClient(cc::LayerTreeFrameSinkClient* client) override {
     if (!cc::LayerTreeFrameSink::BindToClient(client)) {
@@ -946,10 +971,176 @@ class AmeliaContextFactory::RootFrameSink final
 
  private:
   struct PendingPresentAck {
+    scoped_refptr<gpu::ClientSharedImage> scanout_si;
+    std::unique_ptr<gpu::OverlayImageRepresentation> overlay_rep;
+    std::unique_ptr<gpu::OverlayImageRepresentation::ScopedReadAccess>
+        overlay_access;
     std::vector<viz::ReturnedResource> returned;
     uint32_t frame_token = 0;
     bool completed = false;
   };
+
+  void ResetScanoutBuffers() {
+    presented_overlay_access_.reset();
+    presented_overlay_rep_.reset();
+    presented_scanout_si_.reset();
+    for (auto& buffer : scanout_buffers_) {
+      buffer.reset();
+    }
+    scanout_index_ = 0;
+  }
+
+  void DisableGpuScanout() {
+    LOG(WARNING) << "GPU scanout unavailable; falling back to CPU scanout";
+    use_gpu_scanout_ = false;
+    ResetScanoutBuffers();
+  }
+
+  bool PresentViaGpuNativePixmap(viz::CompositorFrame& frame,
+                                 const gfx::Size& pixel_size,
+                                 std::vector<viz::ReturnedResource>* returned,
+                                 uint32_t frame_token) {
+    if (!owner_->shared_context_state()->MakeCurrent(nullptr, false)) {
+      DisableGpuScanout();
+      return false;
+    }
+    scoped_refptr<gpu::ClientSharedImage>& target_si =
+        scanout_buffers_[scanout_index_];
+    if (!target_si) {
+      gpu::SharedImageUsageSet usage = gpu::SHARED_IMAGE_USAGE_SCANOUT |
+                                       gpu::SHARED_IMAGE_USAGE_DISPLAY_READ |
+                                       gpu::SHARED_IMAGE_USAGE_DISPLAY_WRITE;
+      target_si = owner_->shared_image_interface()->CreateSharedImage(
+          {viz::SinglePlaneFormat::kBGRA_8888, pixel_size,
+           gfx::ColorSpace::CreateSRGB(), usage, "AmeliaDrmGpuScanout"},
+          widget_);
+      owner_->FlushGpuWork();
+    }
+    if (!target_si) {
+      DisableGpuScanout();
+      return false;
+    }
+    auto skia_rep = owner_->shared_image_manager()->ProduceSkia(
+        target_si->mailbox(), owner_->memory_tracker(),
+        owner_->shared_context_state(), gpu::SharedImageUsageSet());
+    std::vector<GrBackendSemaphore> write_begin_semaphores;
+    std::vector<GrBackendSemaphore> write_end_semaphores;
+    auto write_access =
+        skia_rep ? skia_rep->BeginScopedWriteAccess(
+                       &write_begin_semaphores, &write_end_semaphores,
+                       gpu::SharedImageRepresentation::AllowUnclearedAccess::
+                           kYes)
+                 : nullptr;
+    if (!skia_rep || !write_access || !write_access->has_surfaces()) {
+      write_access.reset();
+      skia_rep.reset();
+      DisableGpuScanout();
+      return false;
+    }
+    GrDirectContext* gr_context = owner_->shared_context_state()->gr_context();
+    if (!write_begin_semaphores.empty()) {
+      gr_context->wait(write_begin_semaphores.size(),
+                       write_begin_semaphores.data(), false);
+    }
+    AmeliaContextFactory::GpuFrameContext gpu_ctx;
+    SkSurface* write_surface = write_access->surface();
+    owner_->RenderFrameToCanvas(frame, write_surface->getCanvas(),
+                                compositor_->frame_sink_id(), &gpu_ctx);
+    if (frame.render_pass_list.empty()) {
+      owner_->FailPendingCopyRequests(compositor_->frame_sink_id());
+    }
+    skia_rep->SetCleared();
+    if (write_access->HasBackendSurfaceEndState()) {
+      write_access->ApplyBackendSurfaceEndState();
+    }
+    for (auto& [mailbox, entry] : gpu_ctx.entries) {
+      if (entry.access->HasBackendSurfaceEndState()) {
+        entry.access->ApplyBackendSurfaceEndState();
+      }
+    }
+    gpu_ctx.end_semaphores.insert(gpu_ctx.end_semaphores.end(),
+                                  write_end_semaphores.begin(),
+                                  write_end_semaphores.end());
+    GrFlushInfo flush_info;
+    if (!gpu_ctx.end_semaphores.empty()) {
+      flush_info.fNumSemaphores = gpu_ctx.end_semaphores.size();
+      flush_info.fSignalSemaphores = gpu_ctx.end_semaphores.data();
+    }
+    gr_context->flush(write_surface, flush_info);
+    gr_context->submit(GrSyncCpu::kNo);
+    write_access.reset();
+    skia_rep.reset();
+    gpu_ctx.entries.clear();
+    auto overlay_rep = owner_->shared_image_manager()->ProduceOverlay(
+        target_si->mailbox(), owner_->memory_tracker());
+    auto overlay_access =
+        overlay_rep ? overlay_rep->BeginScopedReadAccess() : nullptr;
+    scoped_refptr<gfx::NativePixmap> pixmap =
+        overlay_access ? overlay_access->GetNativePixmap()
+                       : owner_->shared_image_manager()->GetNativePixmap(
+                             target_si->mailbox());
+    if (!pixmap) {
+      overlay_access.reset();
+      overlay_rep.reset();
+      DisableGpuScanout();
+      return false;
+    }
+    gfx::GpuFenceHandle acquire_fence =
+        overlay_access ? overlay_access->TakeAcquireFence()
+                       : gfx::GpuFenceHandle();
+    scoped_refptr<gpu::ClientSharedImage> presented_si = target_si;
+    scanout_index_ = (scanout_index_ + 1) % scanout_buffers_.size();
+    gfx::OverlayPlaneData plane(
+        0, gfx::OVERLAY_TRANSFORM_NONE, gfx::RectF(gfx::SizeF(pixel_size)),
+        gfx::RectF(1.f, 1.f), false, gfx::Rect(pixel_size), 1.0f,
+        gfx::OverlayPriorityHint::kNone, gfx::RRectF(),
+        gfx::ColorSpace::CreateSRGB(), std::nullopt);
+    presenter_->ScheduleOverlayPlane(std::move(pixmap),
+                                     std::move(acquire_fence), plane);
+    auto ack = std::make_shared<PendingPresentAck>();
+    ack->scanout_si = std::move(presented_si);
+    ack->overlay_rep = std::move(overlay_rep);
+    ack->overlay_access = std::move(overlay_access);
+    ack->returned = std::move(*returned);
+    ack->frame_token = frame_token;
+    auto finish_once = base::BindRepeating(
+        [](base::WeakPtr<RootFrameSink> self,
+           std::shared_ptr<PendingPresentAck> state) {
+          if (!self || state->completed) {
+            return;
+          }
+          state->completed = true;
+          if (state->scanout_si) {
+            self->presented_overlay_access_.reset();
+            self->presented_overlay_rep_.reset();
+            self->presented_scanout_si_.reset();
+            self->presented_overlay_access_ = std::move(state->overlay_access);
+            self->presented_overlay_rep_ = std::move(state->overlay_rep);
+            self->presented_scanout_si_ = std::move(state->scanout_si);
+          }
+          self->CompleteFrame(std::move(state->returned), state->frame_token);
+        },
+        weak_factory_.GetWeakPtr(), ack);
+    presenter_->Present(
+        base::BindPostTaskToCurrentDefault(base::BindOnce(
+            [](std::shared_ptr<PendingPresentAck> state,
+               gfx::SwapCompletionResult result) {
+              if (!result.release_fence.is_null() && state->overlay_access) {
+                state->overlay_access->SetReleaseFence(
+                    std::move(result.release_fence));
+              }
+            },
+            ack)),
+        base::BindPostTaskToCurrentDefault(base::BindOnce(
+            [](base::RepeatingClosure done, const gfx::PresentationFeedback&) {
+              done.Run();
+            },
+            finish_once)),
+        gfx::FrameData());
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE, finish_once, base::Milliseconds(100));
+    return true;
+  }
 
   bool PresentViaNativePixmap(viz::CompositorFrame& frame,
                               const gfx::Size& pixel_size,
@@ -959,11 +1150,14 @@ class AmeliaContextFactory::RootFrameSink final
     if (pixel_size != last_size_ || scale != last_scale_) {
       presenter_->Resize(pixel_size, scale, gfx::ColorSpace::CreateSRGB(),
                          true);
-      scanout_buffers_[0].reset();
-      scanout_buffers_[1].reset();
-      scanout_index_ = 0;
+      ResetScanoutBuffers();
       last_size_ = pixel_size;
       last_scale_ = scale;
+    }
+    if (use_gpu_scanout_ && owner_->CanCompositeOnGpu()) {
+      if (PresentViaGpuNativePixmap(frame, pixel_size, returned, frame_token)) {
+        return true;
+      }
     }
     scoped_refptr<gpu::ClientSharedImage>& target_si =
         scanout_buffers_[scanout_index_];
@@ -1053,7 +1247,12 @@ class AmeliaContextFactory::RootFrameSink final
   scoped_refptr<gpu::SharedImageInterface> pending_sii_;
   std::unique_ptr<ui::SurfaceOzoneCanvas> surface_canvas_;
   scoped_refptr<gl::Presenter> presenter_;
-  std::array<scoped_refptr<gpu::ClientSharedImage>, 2> scanout_buffers_;
+  std::array<scoped_refptr<gpu::ClientSharedImage>, 3> scanout_buffers_;
+  scoped_refptr<gpu::ClientSharedImage> presented_scanout_si_;
+  std::unique_ptr<gpu::OverlayImageRepresentation> presented_overlay_rep_;
+  std::unique_ptr<gpu::OverlayImageRepresentation::ScopedReadAccess>
+      presented_overlay_access_;
+  bool use_gpu_scanout_ = true;
   size_t scanout_index_ = 0;
   gfx::Size last_size_;
   float last_scale_ = 1.0f;
@@ -1133,9 +1332,15 @@ void AmeliaContextFactory::Initialize() {
   host_frame_sink_manager_.SetLocalManager(this);
 }
 
+bool AmeliaContextFactory::CanCompositeOnGpu() const {
+  return shared_context_state_ && shared_context_state_->GrContextIsGL() &&
+         shared_context_state_->gr_context() != nullptr;
+}
+
 void AmeliaContextFactory::InitSharedMainThreadRasterContext() {
   gpu::GpuPreferences gpu_prefs;
   base::CommandLine* cmd = base::CommandLine::ForCurrentProcess();
+  gpu_prefs.use_passthrough_cmd_decoder = gl::UsePassthroughCommandDecoder(cmd);
 
   gpu_init_ = gpu::GpuInit::Create();
   gpu_init_->InitializeInProcess(cmd, gpu_prefs);
@@ -1326,7 +1531,9 @@ void AmeliaContextFactory::FailPendingCopyRequests(
 }
 
 sk_sp<SkImage> AmeliaContextFactory::ResolveResourceImage(
-    const viz::TransferableResource& resource, bool force_opaque) {
+    const viz::TransferableResource& resource,
+    bool force_opaque,
+    GpuFrameContext* gpu_ctx) {
   if (resource.is_empty()) {
     return nullptr;
   }
@@ -1367,7 +1574,70 @@ sk_sp<SkImage> AmeliaContextFactory::ResolveResourceImage(
     }
     return nullptr;
   };
-  if (raster_implementation_ && !resource.GetIsSoftware()) {
+  if (gpu_ctx && CanCompositeOnGpu()) {
+    auto cached = gpu_ctx->entries.find(mailbox);
+    if (cached != gpu_ctx->entries.end()) {
+      if (force_opaque && cached->second.opaque_image) {
+        return cached->second.opaque_image;
+      }
+      return cached->second.image;
+    }
+    if (!resource.GetIsSoftware()) {
+      auto skia_rep = shared_image_manager_.ProduceSkia(
+          mailbox, &memory_tracker_, shared_context_state_,
+          gpu::SharedImageUsageSet());
+      if (skia_rep) {
+        std::vector<GrBackendSemaphore> begin_semaphores;
+        std::vector<GrBackendSemaphore> read_end_semaphores;
+        auto read_access = skia_rep->BeginScopedReadAccess(
+            &begin_semaphores, &read_end_semaphores);
+        if (read_access) {
+          if (!begin_semaphores.empty()) {
+            shared_context_state_->gr_context()->wait(
+                begin_semaphores.size(), begin_semaphores.data(), false);
+          }
+          sk_sp<SkImage> img =
+              read_access->CreateSkImage(shared_context_state_.get());
+          if (img) {
+            sk_sp<SkImage> opaque_img = img;
+            if (!img->isOpaque() && skia_rep->format().is_single_plane() &&
+                skia_rep->NumPlanesExpected() == 1u &&
+                !skia_rep->format().PrefersExternalSampler()) {
+              if (sk_sp<SkImage> borrowed = SkImages::BorrowTextureFrom(
+                      shared_context_state_->gr_context(),
+                      read_access->promise_image_texture()->backendTexture(),
+                      skia_rep->surface_origin(),
+                      viz::ToClosestSkColorType(skia_rep->format()),
+                      kOpaque_SkAlphaType,
+                      skia_rep->color_space()
+                          .GetAsFullRangeRGB()
+                          .ToSkColorSpace())) {
+                opaque_img = std::move(borrowed);
+              }
+            }
+            GpuFrameContext::Entry entry;
+            entry.rep = std::move(skia_rep);
+            entry.access = std::move(read_access);
+            entry.image = img;
+            entry.opaque_image = opaque_img;
+            gpu_ctx->end_semaphores.insert(gpu_ctx->end_semaphores.end(),
+                                           read_end_semaphores.begin(),
+                                           read_end_semaphores.end());
+            gpu_ctx->entries.emplace(mailbox, std::move(entry));
+            return force_opaque ? opaque_img : img;
+          }
+        }
+      }
+    }
+    if (sk_sp<SkImage> img = try_memory()) {
+      return img;
+    }
+    if (!resource.GetIsSoftware()) {
+      if (sk_sp<SkImage> img = try_readback()) {
+        return img;
+      }
+    }
+  } else if (raster_implementation_ && !resource.GetIsSoftware()) {
     if (sk_sp<SkImage> img = try_readback()) {
       return img;
     }
@@ -1505,8 +1775,10 @@ void AmeliaContextFactory::FulfillPassCopyRequests(
 }
 
 void AmeliaContextFactory::RenderFrameToCanvas(
-    viz::CompositorFrame& frame, SkCanvas* canvas,
-    const viz::FrameSinkId& frame_sink_id) {
+    viz::CompositorFrame& frame,
+    SkCanvas* canvas,
+    const viz::FrameSinkId& frame_sink_id,
+    GpuFrameContext* gpu_ctx) {
   if (!canvas || frame.render_pass_list.empty()) {
     for (auto& pass : frame.render_pass_list) {
       FulfillPassCopyRequests(*pass, nullptr, gfx::Vector2d());
@@ -1526,8 +1798,8 @@ void AmeliaContextFactory::RenderFrameToCanvas(
   canvas->clear(SK_ColorBLACK);
   auto& root_pass = *frame.render_pass_list.back();
   AttachPendingCopyRequests(frame_sink_id, root_pass);
-  RenderPassToCanvas(frame, root_pass, passes_by_id, resources, canvas,
-                     /*depth=*/0);
+  RenderPassToCanvas(frame, root_pass, passes_by_id, resources, canvas, 0,
+                     gpu_ctx);
   FulfillPassCopyRequests(root_pass, canvas,
                           root_pass.output_rect.origin().OffsetFromOrigin());
 }
@@ -1540,7 +1812,8 @@ void AmeliaContextFactory::RenderPassToCanvas(
     const std::unordered_map<viz::ResourceId,
                              const viz::TransferableResource*>& resources,
     SkCanvas* canvas,
-    int depth) {
+    int depth,
+    GpuFrameContext* gpu_ctx) {
   if (depth > kMaxSurfaceRecursionDepth) {
     return;
   }
@@ -1589,7 +1862,8 @@ void AmeliaContextFactory::RenderPassToCanvas(
         const auto* tile = viz::TileDrawQuad::MaterialCast(quad);
         auto res_it = resources.find(tile->resource_id);
         if (res_it != resources.end()) {
-          if (sk_sp<SkImage> img = ResolveResourceImage(*res_it->second)) {
+          if (sk_sp<SkImage> img =
+                  ResolveResourceImage(*res_it->second, false, gpu_ctx)) {
             canvas->drawImageRect(
                 img, gfx::RectFToSkRect(tile->tex_coord_rect), dst,
                 SkSamplingOptions(), &paint,
@@ -1603,8 +1877,9 @@ void AmeliaContextFactory::RenderPassToCanvas(
         auto res_it = resources.find(tex->resource_id);
         if (res_it != resources.end()) {
           const bool force_opaque = tex->force_rgbx || !tex->needs_blending;
-          if (sk_sp<SkImage> img =
-                  ResolveResourceImage(*res_it->second, force_opaque)) {
+          if (sk_sp<SkImage> img = ResolveResourceImage(*res_it->second,
+                                                        force_opaque,
+                                                        gpu_ctx)) {
             gfx::RectF src =
                 tex->GetUnnormalizedTexCoords(res_it->second->GetSize());
             canvas->drawImageRect(img, gfx::RectFToSkRect(src), dst,
@@ -1623,13 +1898,22 @@ void AmeliaContextFactory::RenderPassToCanvas(
           if (!sub_pass->output_rect.IsEmpty()) {
             SkImageInfo info = SkImageInfo::MakeN32Premul(
                 sub_pass->output_rect.width(), sub_pass->output_rect.height());
-            if (sk_sp<SkSurface> offscreen = SkSurfaces::Raster(info)) {
+            sk_sp<SkSurface> offscreen;
+            if (gpu_ctx && CanCompositeOnGpu()) {
+              offscreen = SkSurfaces::RenderTarget(
+                  shared_context_state_->gr_context(), skgpu::Budgeted::kYes,
+                  info, 0, kTopLeft_GrSurfaceOrigin, nullptr);
+            }
+            if (!offscreen) {
+              offscreen = SkSurfaces::Raster(info);
+            }
+            if (offscreen) {
               SkCanvas* sub_canvas = offscreen->getCanvas();
               sub_canvas->clear(SK_ColorTRANSPARENT);
               sub_canvas->translate(-sub_pass->output_rect.x(),
                                     -sub_pass->output_rect.y());
               RenderPassToCanvas(frame, *sub_pass, passes_by_id, resources,
-                                 sub_canvas, depth + 1);
+                                 sub_canvas, depth + 1, gpu_ctx);
               FulfillPassCopyRequests(
                   *sub_pass, sub_canvas,
                   sub_pass->output_rect.origin().OffsetFromOrigin());
@@ -1689,22 +1973,30 @@ void AmeliaContextFactory::RenderPassToCanvas(
             }
             canvas->translate(-child_rect.x(), -child_rect.y());
             RenderPassToCanvas(child_frame, child_root_pass, child_passes,
-                               child_res, canvas, depth + 1);
+                               child_res, canvas, depth + 1, gpu_ctx);
             if (use_alpha_layer) {
               canvas->restore();
             }
           } else {
             sk_sp<SkSurface> child_surface;
             if (!child_rect.IsEmpty()) {
-              child_surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(
-                  child_rect.width(), child_rect.height()));
+              SkImageInfo child_info = SkImageInfo::MakeN32Premul(
+                  child_rect.width(), child_rect.height());
+              if (gpu_ctx && CanCompositeOnGpu()) {
+                child_surface = SkSurfaces::RenderTarget(
+                    shared_context_state_->gr_context(), skgpu::Budgeted::kYes,
+                    child_info, 0, kTopLeft_GrSurfaceOrigin, nullptr);
+              }
+              if (!child_surface) {
+                child_surface = SkSurfaces::Raster(child_info);
+              }
             }
             if (child_surface) {
               SkCanvas* child_canvas = child_surface->getCanvas();
               child_canvas->clear(SK_ColorTRANSPARENT);
               child_canvas->translate(-child_rect.x(), -child_rect.y());
               RenderPassToCanvas(child_frame, child_root_pass, child_passes,
-                                 child_res, child_canvas, depth + 1);
+                                 child_res, child_canvas, depth + 1, gpu_ctx);
               FulfillPassCopyRequests(child_root_pass, child_canvas,
                                       child_rect.origin().OffsetFromOrigin());
               canvas->clipRect(dst);

@@ -99,9 +99,12 @@ class AmeliaContextFactory final : public ui::ContextFactory,
 
   // Renders |frame| onto |canvas| resolving child SurfaceDrawQuads and
   // SharedImages from |shared_image_manager_| and fulfills any CopyOutputRequests.
+  struct GpuFrameContext;
+
   void RenderFrameToCanvas(viz::CompositorFrame& frame,
                            SkCanvas* canvas,
-                           const viz::FrameSinkId& frame_sink_id);
+                           const viz::FrameSinkId& frame_sink_id,
+                           GpuFrameContext* gpu_ctx = nullptr);
 
   gpu::SharedImageInterfaceInProcess* shared_image_interface() const {
     return shared_image_interface_.get();
@@ -109,6 +112,11 @@ class AmeliaContextFactory final : public ui::ContextFactory,
   gpu::SharedImageManager* shared_image_manager() {
     return &shared_image_manager_;
   }
+  gpu::MemoryTypeTracker* memory_tracker() { return &memory_tracker_; }
+  gpu::SharedContextState* shared_context_state() const {
+    return shared_context_state_.get();
+  }
+  bool CanCompositeOnGpu() const;
   viz::DelayBasedBeginFrameSource* begin_frame_source() const {
     return begin_frame_source_.get();
   }
@@ -140,7 +148,8 @@ class AmeliaContextFactory final : public ui::ContextFactory,
 
   void InitSharedMainThreadRasterContext();
   sk_sp<SkImage> ResolveResourceImage(const viz::TransferableResource& resource,
-                                      bool force_opaque = false);
+                                      bool force_opaque = false,
+                                      GpuFrameContext* gpu_ctx = nullptr);
   void RenderPassToCanvas(
       const viz::CompositorFrame& frame,
       viz::CompositorRenderPass& pass,
@@ -149,7 +158,8 @@ class AmeliaContextFactory final : public ui::ContextFactory,
       const std::unordered_map<viz::ResourceId,
                                const viz::TransferableResource*>& resources,
       SkCanvas* canvas,
-      int depth);
+      int depth,
+      GpuFrameContext* gpu_ctx);
   void FulfillPassCopyRequests(viz::CompositorRenderPass& pass,
                                SkCanvas* canvas,
                                const gfx::Vector2d& surface_origin);
