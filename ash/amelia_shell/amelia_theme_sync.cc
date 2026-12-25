@@ -95,6 +95,14 @@ SkColor BlendColor(SkColor a, SkColor b, float t) {
   return SkColorSetARGB(0xFF, r, g, bl);
 }
 
+std::string ToOpaqueHexRgb(SkColor color, SkColor background) {
+  const uint8_t alpha = SkColorGetA(color);
+  if (alpha < 0xFF) {
+    color = BlendColor(background, color, static_cast<float>(alpha) / 255.0f);
+  }
+  return ToHexRgb(color);
+}
+
 void RunGSettingsBatch(const std::vector<std::vector<std::string>>& commands) {
   if (commands.empty()) {
     return;
@@ -336,28 +344,40 @@ std::string SerializeThemeTokensJson(const ThemeTokensPayload& payload) {
   root.Set("icon_theme", payload.icon_theme);
 
   base::DictValue colors;
-  colors.Set("primary", ToHexRgb(payload.primary));
-  colors.Set("on_primary", ToHexRgb(payload.on_primary));
-  colors.Set("primary_container", ToHexRgb(payload.primary_container));
-  colors.Set("on_primary_container", ToHexRgb(payload.on_primary_container));
-  colors.Set("secondary_container", ToHexRgb(payload.secondary_container));
-  colors.Set("app_base", ToHexRgb(payload.app_base));
-  colors.Set("app_base_shaded", ToHexRgb(payload.app_base_shaded));
-  colors.Set("base_elevated", ToHexRgb(payload.base_elevated));
-  colors.Set("system_base_elevated_opaque",
-             ToHexRgb(payload.system_base_elevated_opaque));
-  colors.Set("system_on_base", ToHexRgb(payload.system_on_base));
-  colors.Set("header", ToHexRgb(payload.header));
-  colors.Set("header_unfocused", ToHexRgb(payload.header_unfocused));
-  colors.Set("on_surface", ToHexRgb(payload.on_surface));
-  colors.Set("on_surface_variant", ToHexRgb(payload.on_surface_variant));
-  colors.Set("outline", ToHexRgb(payload.outline));
-  colors.Set("separator", ToHexRgb(payload.separator));
-  colors.Set("hover_on_subtle", ToHexRgb(payload.hover_on_subtle));
-  colors.Set("error", ToHexRgb(payload.error));
-  colors.Set("on_error", ToHexRgb(payload.on_error));
-  colors.Set("positive", ToHexRgb(payload.positive));
-  colors.Set("warning", ToHexRgb(payload.warning));
+  colors.Set("primary", ToOpaqueHexRgb(payload.primary, payload.app_base));
+  colors.Set("on_primary",
+             ToOpaqueHexRgb(payload.on_primary, payload.app_base));
+  colors.Set("primary_container",
+             ToOpaqueHexRgb(payload.primary_container, payload.app_base));
+  colors.Set("on_primary_container",
+             ToOpaqueHexRgb(payload.on_primary_container, payload.app_base));
+  colors.Set("secondary_container",
+             ToOpaqueHexRgb(payload.secondary_container, payload.app_base));
+  colors.Set("app_base", ToOpaqueHexRgb(payload.app_base, payload.app_base));
+  colors.Set("app_base_shaded",
+             ToOpaqueHexRgb(payload.app_base_shaded, payload.app_base));
+  colors.Set("base_elevated",
+             ToOpaqueHexRgb(payload.base_elevated, payload.app_base));
+  colors.Set(
+      "system_base_elevated_opaque",
+      ToOpaqueHexRgb(payload.system_base_elevated_opaque, payload.app_base));
+  colors.Set("system_on_base",
+             ToOpaqueHexRgb(payload.system_on_base, payload.app_base));
+  colors.Set("header", ToOpaqueHexRgb(payload.header, payload.app_base));
+  colors.Set("header_unfocused",
+             ToOpaqueHexRgb(payload.header_unfocused, payload.app_base));
+  colors.Set("on_surface",
+             ToOpaqueHexRgb(payload.on_surface, payload.app_base));
+  colors.Set("on_surface_variant",
+             ToOpaqueHexRgb(payload.on_surface_variant, payload.app_base));
+  colors.Set("outline", ToOpaqueHexRgb(payload.outline, payload.app_base));
+  colors.Set("separator", ToOpaqueHexRgb(payload.separator, payload.app_base));
+  colors.Set("hover_on_subtle",
+             ToOpaqueHexRgb(payload.hover_on_subtle, payload.app_base));
+  colors.Set("error", ToOpaqueHexRgb(payload.error, payload.app_base));
+  colors.Set("on_error", ToOpaqueHexRgb(payload.on_error, payload.app_base));
+  colors.Set("positive", ToOpaqueHexRgb(payload.positive, payload.app_base));
+  colors.Set("warning", ToOpaqueHexRgb(payload.warning, payload.app_base));
   root.Set("colors", std::move(colors));
 
   base::ListValue ansi;

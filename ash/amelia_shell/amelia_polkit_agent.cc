@@ -23,6 +23,7 @@
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/strings/string_number_conversions.h"
@@ -221,8 +222,13 @@ class PolkitPasswordField final : public ash::SystemTextfield {
     if (event.IsOnlyMiddleMouseButton()) {
       return true;
     }
+    if (!IsActive() && event.IsOnlyLeftMouseButton()) {
+      SetActive(true);
+    }
     return ash::SystemTextfield::OnMousePressed(event);
   }
+
+  bool CanDrop(const ui::OSExchangeData& data) override { return false; }
 };
 
 BEGIN_METADATA(PolkitPasswordField)
@@ -362,6 +368,7 @@ class PolkitDialogView final : public views::View,
       auth_button_->SetEnabled(true);
       auth_button_->SetText(u"Authenticate");
     }
+    password_field_->SetActive(true);
     password_field_->RequestFocus();
   }
 
@@ -380,6 +387,7 @@ class PolkitDialogView final : public views::View,
       password_field_->SetPlaceholderText(u"Password");
       password_field_->SetText(u"");
       password_field_->SetEnabled(true);
+      password_field_->SetActive(true);
       password_field_->RequestFocus();
     }
     if (auth_button_) {
@@ -774,7 +782,8 @@ void AmeliaPolkitAgent::ProcessNextRequest() {
       views::Widget::InitParams::TYPE_WINDOW_FRAMELESS);
   dialog_delegate_ = std::make_unique<views::WidgetDelegate>();
   dialog_delegate_->SetModalType(ui::mojom::ModalType::kSystem);
-  dialog_delegate_->SetInitiallyFocusedView(contents->password_field());
+  dialog_view_ = dialog_delegate_->SetContentsView(std::move(contents));
+  dialog_delegate_->SetInitiallyFocusedView(dialog_view_->password_field());
   params.delegate = dialog_delegate_.get();
   params.parent = ash::Shell::GetPrimaryRootWindow()->GetChildById(
       ash::kShellWindowId_SystemModalContainer);
@@ -794,7 +803,6 @@ void AmeliaPolkitAgent::ProcessNextRequest() {
   dialog_widget_ = std::make_unique<views::Widget>();
   dialog_widget_->Init(std::move(params));
   dialog_widget_observation_.Observe(dialog_widget_.get());
-  dialog_widget_->SetContentsView(std::move(contents));
   if (aura::Window* win = dialog_widget_->GetNativeWindow()) {
     win->SetProperty(ash::kHideInShelfKey, true);
   }

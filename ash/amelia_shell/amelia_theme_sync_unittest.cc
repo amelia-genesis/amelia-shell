@@ -146,5 +146,34 @@ TEST(AmeliaThemeSyncTest, WritesThemeTokensAtomicallyAndIncrements) {
   EXPECT_EQ(second_dict->FindBool("dark"), true);
 }
 
+TEST(AmeliaThemeSyncTest, CompositesSemiTransparentTokensOverAppBase) {
+  ThemeTokensPayload dark_payload = BuildSamplePayload(3, true);
+  dark_payload.app_base = SkColorSetRGB(0x13, 0x13, 0x14);
+  dark_payload.separator = SkColorSetARGB(0x24, 0xFF, 0xFF, 0xFF);
+  dark_payload.hover_on_subtle = SkColorSetARGB(0x1A, 0xFF, 0xFF, 0xFF);
+
+  auto dark_dict = base::JSONReader::ReadDict(
+      SerializeThemeTokensJson(dark_payload), base::JSON_PARSE_RFC);
+  ASSERT_TRUE(dark_dict.has_value());
+  const base::DictValue* dark_colors = dark_dict->FindDict("colors");
+  ASSERT_NE(dark_colors, nullptr);
+  EXPECT_NE(*dark_colors->FindString("separator"), "#ffffff");
+  EXPECT_NE(*dark_colors->FindString("hover_on_subtle"), "#ffffff");
+  EXPECT_EQ(*dark_colors->FindString("separator"), "#343435");
+  EXPECT_EQ(*dark_colors->FindString("hover_on_subtle"), "#2b2b2b");
+
+  ThemeTokensPayload light_payload = BuildSamplePayload(4, false);
+  light_payload.app_base = SkColorSetRGB(0xFF, 0xFF, 0xFF);
+  light_payload.hover_on_subtle = SkColorSetARGB(0x1A, 0x00, 0x00, 0x00);
+
+  auto light_dict = base::JSONReader::ReadDict(
+      SerializeThemeTokensJson(light_payload), base::JSON_PARSE_RFC);
+  ASSERT_TRUE(light_dict.has_value());
+  const base::DictValue* light_colors = light_dict->FindDict("colors");
+  ASSERT_NE(light_colors, nullptr);
+  EXPECT_NE(*light_colors->FindString("hover_on_subtle"), "#000000");
+  EXPECT_EQ(*light_colors->FindString("hover_on_subtle"), "#e5e5e5");
+}
+
 }
 }
