@@ -22,7 +22,6 @@
 #include "ui/gl/gl_version_info.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
-#include <drm_fourcc.h>
 #include <sys/stat.h>
 
 #include "ui/gfx/linux/drm_util_linux.h"  // nogncheck
@@ -79,6 +78,15 @@ bool IsValidS3TCSizeForWebGLAndANGLE(GLint level, GLsizei size) {
   // WEBGL_compressed_texture_s3tc and ANGLE_compressed_texture_dxt*
   return (level > 0) || (size % kS3TCBlockWidth == 0);
 }
+
+#if BUILDFLAG(IS_CHROMEOS)
+constexpr uint32_t MakeDrmFourCC(char a, char b, char c, char d) {
+  return static_cast<uint32_t>(static_cast<uint8_t>(a)) |
+         (static_cast<uint32_t>(static_cast<uint8_t>(b)) << 8) |
+         (static_cast<uint32_t>(static_cast<uint8_t>(c)) << 16) |
+         (static_cast<uint32_t>(static_cast<uint8_t>(d)) << 24);
+}
+#endif
 }  // namespace
 
 bool PrecisionMeetsSpecForHighpFloat(GLint rangeMin,
@@ -363,15 +371,15 @@ void PopulateDRMCapabilities(Capabilities* caps,
 
     auto is_single_plane_rgb_format = [](EGLint format) {
       switch (static_cast<uint32_t>(format)) {
-        case DRM_FORMAT_RGB565:
-        case DRM_FORMAT_XRGB8888:
-        case DRM_FORMAT_ARGB8888:
-        case DRM_FORMAT_XBGR8888:
-        case DRM_FORMAT_ABGR8888:
-        case DRM_FORMAT_XRGB2101010:
-        case DRM_FORMAT_ARGB2101010:
-        case DRM_FORMAT_XBGR2101010:
-        case DRM_FORMAT_ABGR2101010:
+        case MakeDrmFourCC('R', 'G', '1', '6'):
+        case MakeDrmFourCC('X', 'R', '2', '4'):
+        case MakeDrmFourCC('A', 'R', '2', '4'):
+        case MakeDrmFourCC('X', 'B', '2', '4'):
+        case MakeDrmFourCC('A', 'B', '2', '4'):
+        case MakeDrmFourCC('X', 'R', '3', '0'):
+        case MakeDrmFourCC('A', 'R', '3', '0'):
+        case MakeDrmFourCC('X', 'B', '3', '0'):
+        case MakeDrmFourCC('A', 'B', '3', '0'):
           return true;
         default:
           return false;
