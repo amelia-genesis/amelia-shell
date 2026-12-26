@@ -707,7 +707,7 @@ if [[ "$HAS_SOMMELIER" == "1" ]]; then
     "--socket=$APP_WAYLAND"
   )
   if [[ -n "$DRM_DEVICE" ]]; then
-    SOMMELIER_ARGS+=("--drm-device=$DRM_DEVICE")
+    SOMMELIER_ARGS+=("--force-drm-device=$DRM_DEVICE")
   fi
   start_helper sommelier 1 "$SOMMELIER_BIN" "${SOMMELIER_ARGS[@]}"
   if ! wait_path socket "$RUNTIME_DIR/$APP_WAYLAND" "sommelier Wayland socket $RUNTIME_DIR/$APP_WAYLAND"; then
@@ -718,13 +718,15 @@ if [[ "$HAS_SOMMELIER" == "1" ]]; then
   if [[ "${AMELIA_ENABLE_XWAYLAND:-1}" != "0" ]] && command -v Xwayland >/dev/null 2>&1; then
     XWAYLAND_ARGS=(-X --noop-driver --enable-linux-dmabuf "--display=$EXO_SOCKET" "--x-display=$APP_DISPLAY" --no-exit-with-child --enable-xshape)
     if [[ -n "$DRM_DEVICE" ]]; then
-      XWAYLAND_ARGS+=("--drm-device=$DRM_DEVICE")
+      XWAYLAND_ARGS+=("--force-drm-device=$DRM_DEVICE")
       if [[ "${AMELIA_XWAYLAND_GLAMOR:-1}" != "0" ]]; then
         XWAYLAND_ARGS+=(--glamor)
       fi
     fi
     start_helper xwayland 0 "$SOMMELIER_BIN" "${XWAYLAND_ARGS[@]}" -- true
-    case "$(wait_path path "/tmp/.X11-unix/X$APP_DISPLAY" "Xwayland display :$APP_DISPLAY")" in
+    xwayland_rc=0
+    wait_path path "/tmp/.X11-unix/X$APP_DISPLAY" "Xwayland display :$APP_DISPLAY" || xwayland_rc=$?
+    case "$xwayland_rc" in
       0) export AMELIA_X11_READY=1 ;;
       2) log_session "check session log at $SESSION_LOG"; exit 1 ;;
       *) export AMELIA_X11_READY=0; log_session "degraded: xwayland :$APP_DISPLAY" ;;

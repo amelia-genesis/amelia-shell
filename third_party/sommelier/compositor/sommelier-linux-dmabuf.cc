@@ -4,6 +4,7 @@
 
 #include <gbm.h>
 #include <libdrm/drm_fourcc.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <sys/types.h>
@@ -142,6 +143,19 @@ struct sl_host_buffer* sl_linux_dmabuf_create_host_buffer(
   return host_buffer;
 }
 
+static bool sl_is_virtgpu_drm_fd(int fd) {
+  if (fd < 0) {
+    return false;
+  }
+  drmVersionPtr version = drmGetVersion(fd);
+  if (!version) {
+    return false;
+  }
+  bool is_virtgpu = version->name && strcmp(version->name, "virtio_gpu") == 0;
+  drmFreeVersion(version);
+  return is_virtgpu;
+}
+
 bool sl_linux_dmabuf_has_virtgpu_resource_info_type(int fd) {
   /* see https://issuetracker.google.com/441537635
    *
@@ -153,6 +167,10 @@ bool sl_linux_dmabuf_has_virtgpu_resource_info_type(int fd) {
    * it and return -ENOENT for the intentionally invalid buffer handle validated
    * after.
    */
+  if (fd < 0 || !sl_is_virtgpu_drm_fd(fd)) {
+    return false;
+  }
+
   int ret;
   bool has_resource_info_type = false;
 
@@ -186,6 +204,10 @@ bool sl_linux_dmabuf_fixup_plane0_params(struct sl_context* ctx,
    * and may have different stride for host buffer and shadow/guest buffer.
    * For context, see: crbug.com/892242 and b/230510320.
    */
+  if (!ctx || !ctx->gbm || !sl_is_virtgpu_drm_fd(gbm_device_get_fd(ctx->gbm))) {
+    return false;
+  }
+
   int drm_fd = gbm_device_get_fd(ctx->gbm);
   struct drm_prime_handle prime_handle;
   int ret;

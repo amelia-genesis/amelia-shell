@@ -70,20 +70,27 @@ def shell_fixture(exo=True, control=True, children=0, ignore_term=False, lifetim
     return "\n".join(lines) + "\n"
 
 
-def sommelier_fixture(children=0, ignore_term=True):
+def sommelier_fixture(children=0, ignore_term=True, create_x11_socket=False):
     lines = [
         "import json, os, pathlib, signal, socket, subprocess, sys, time",
         'home = pathlib.Path(os.environ["HOME"])',
         'runtime = pathlib.Path(os.environ["XDG_RUNTIME_DIR"])',
         'if "-X" in sys.argv:',
         '    pathlib.Path(home, "xwayland-args.json").write_text(json.dumps(sys.argv[1:]))',
+    ]
+    if create_x11_socket:
+        lines.append('    disp = next(arg.split("=", 1)[1] for arg in sys.argv if arg.startswith("--x-display="))')
+        lines.append('    sock_path = pathlib.Path(f"/tmp/.X11-unix/X{disp}")')
+        lines.append("    sock = socket.socket(socket.AF_UNIX)")
+        lines.append("    sock.bind(str(sock_path))")
+    lines.extend([
         "    while True:",
         "        time.sleep(0.05)",
         'name = next(arg.split("=", 1)[1] for arg in sys.argv if arg.startswith("--socket="))',
         'pathlib.Path(home, "sommelier-args.json").write_text(json.dumps(sys.argv[1:]))',
         'socket.socket(socket.AF_UNIX).bind(str(runtime / name))',
         "children = []",
-    ]
+    ])
     for _ in range(children):
         lines.append(
             "child = subprocess.Popen([sys.executable, '-c', 'import signal,time; "
@@ -316,7 +323,7 @@ class SessionSupervisionTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         args = json.loads((self.root / "sommelier-args.json").read_text())
         self.assertIn("--enable-linux-dmabuf", args)
-        self.assertIn(f"--drm-device={render_node}", args)
+        self.assertIn(f"--force-drm-device={render_node}", args)
 
     def test_sommelier_omits_drm_device_when_disabled(self):
         self.env["AMELIA_SHELL_BIN"] = self.fixture("shell", shell_fixture(lifetime=1.5))
@@ -326,7 +333,7 @@ class SessionSupervisionTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         args = json.loads((self.root / "sommelier-args.json").read_text())
         self.assertIn("--enable-linux-dmabuf", args)
-        self.assertFalse(any(arg.startswith("--drm-device=") for arg in args), args)
+        self.assertFalse(any(arg.startswith("--force-drm-device=") for arg in args), args)
 
     def test_xwayland_sommelier_receives_drm_device_and_glamor(self):
         render_node = self.root / "renderD128"
@@ -349,9 +356,34 @@ class SessionSupervisionTest(unittest.TestCase):
         self.assertTrue(self.wait_for(args_file, launcher), "xwayland fixture did not start")
         args = json.loads(args_file.read_text())
         self.assertIn("--enable-linux-dmabuf", args)
-        self.assertIn(f"--drm-device={render_node}", args)
+        self.assertIn(f"--force-drm-device={render_node}", args)
         self.assertIn("--glamor", args)
         stop_process(launcher)
+
+    def test_xwayland_ready_does_not_log_degraded(self):
+        display_num = next(
+            n
+            for n in range(200, 1000)
+            if not pathlib.Path(f"/tmp/.X11-unix/X{n}").exists()
+            and not pathlib.Path(f"/tmp/.X{n}-lock").exists()
+        )
+        sock_path = pathlib.Path(f"/tmp/.X11-unix/X{display_num}")
+        self.addCleanup(lambda: sock_path.unlink(missing_ok=True))
+        xwayland = self.bin / "Xwayland"
+        xwayland.write_text("#!/bin/sh\nexit 0\n")
+        xwayland.chmod(0o755)
+        self.env["AMELIA_SHELL_BIN"] = self.fixture("shell", shell_fixture(lifetime=1.5))
+        self.env["AMELIA_SOMMELIER_BIN"] = self.fixture(
+            "sommelier", sommelier_fixture(create_x11_socket=True)
+        )
+        self.env["AMELIA_ENABLE_XWAYLAND"] = "1"
+        self.env["AMELIA_X_DISPLAY"] = f":{display_num}"
+        result = self.run_launcher()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("degraded: xwayland", result.stderr, result.stderr)
+        records = self.push_records()
+        self.assertTrue(records, "the session bus capability push never happened")
+        self.assertEqual(records[-1].get("x11"), "1")
 
 
 if __name__ == "__main__":

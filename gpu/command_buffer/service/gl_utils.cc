@@ -367,13 +367,16 @@ void PopulateDRMCapabilities(Capabilities* caps,
                                      &num_modifiers) &&
           num_modifiers > 0) {
         std::vector<EGLuint64KHR> modifiers_array(num_modifiers);
+        std::vector<EGLBoolean> external_only(num_modifiers, EGL_FALSE);
         res = eglQueryDmaBufModifiersEXT(egl_display, format, num_modifiers,
-                                         modifiers_array.data(), nullptr,
-                                         &num_modifiers);
+                                         modifiers_array.data(),
+                                         external_only.data(), &num_modifiers);
         DCHECK(res);
 
-        for (uint64_t modifier : modifiers_array) {
-          modifiers.push_back(modifier);
+        for (EGLint i = 0; i < num_modifiers; ++i) {
+          if (external_only[i] == EGL_FALSE) {
+            modifiers.push_back(modifiers_array[i]);
+          }
         }
       }
 

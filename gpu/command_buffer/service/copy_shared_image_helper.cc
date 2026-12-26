@@ -16,6 +16,7 @@
 #include "base/types/expected.h"
 #include "base/types/expected_macros.h"
 #include "build/build_config.h"
+#include "components/viz/common/resources/shared_image_format.h"
 #include "gpu/command_buffer/common/mailbox.h"
 #include "gpu/command_buffer/service/gl_utils.h"
 #include "gpu/command_buffer/service/graphite_shared_context.h"
@@ -201,8 +202,15 @@ bool CopyPixelsToTexture(
                                         /*deleteSemaphoresAfterWait=*/false);
   }
 
+  SkImageInfo src_info = subset.info();
+  if (source_shared_image->format() == viz::SinglePlaneFormat::kBGRX_8888 &&
+      src_info.colorType() == kRGB_888x_SkColorType) {
+    src_info = SkImageInfo::Make(src_info.width(), src_info.height(),
+                                 kBGRA_8888_SkColorType, kOpaque_SkAlphaType,
+                                 src_info.refColorSpace());
+  }
   bool success = dest_scoped_access->surface()->getCanvas()->writePixels(
-      subset.info(), subset.addr(), subset.rowBytes(), xoffset, yoffset);
+      src_info, subset.addr(), subset.rowBytes(), xoffset, yoffset);
 
   // Always flush and submit, even on write failure, to avoid leaving open work
   // on the SkSurface.

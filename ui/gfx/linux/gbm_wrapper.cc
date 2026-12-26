@@ -452,6 +452,12 @@ class Device final : public ui::GbmDevice {
       return nullptr;
     }
 
+    if (handle.planes.size() > 3u) {
+      LOG(ERROR) << "Importing handle with too many planes: "
+                 << handle.planes.size();
+      return nullptr;
+    }
+
     int gbm_flags = 0;
     if ((gbm_flags = GetSupportedGbmFlags(format)) == 0) {
       LOG(ERROR) << "gbm format not supported: " << DrmFormatToString(format);
@@ -465,12 +471,6 @@ class Device final : public ui::GbmDevice {
     fd_data.num_fds = handle.planes.size();
     fd_data.modifier = handle.modifier;
 
-    if (handle.planes.size() > 3u) {
-      LOG(ERROR) << "Importing handle with too many planes: "
-                 << handle.planes.size();
-      return nullptr;
-    }
-
     for (size_t i = 0; i < handle.planes.size(); ++i) {
       UNSAFE_TODO(fd_data.fds[i]) =
           handle.planes[i < handle.planes.size() ? i : 0].fd.get();
@@ -478,16 +478,41 @@ class Device final : public ui::GbmDevice {
       UNSAFE_TODO(fd_data.offsets[i]) = handle.planes[i].offset;
     }
 
-    // The fd passed to gbm_bo_import is not ref-counted and need to be
-    // kept open for the lifetime of the buffer.
-    struct gbm_bo* bo = gbm_bo_import(device_.get(), GBM_BO_IMPORT_FD_MODIFIER,
-                                      &fd_data, gbm_flags);
+    int used_flags = gbm_flags;
+    struct gbm_bo* bo = nullptr;
+    if (handle.modifier == DRM_FORMAT_MOD_INVALID &&
+        handle.planes.size() == 1u) {
+      struct gbm_import_fd_data legacy_fd_data = {
+          handle.planes[0].fd.get(), static_cast<uint32_t>(size.width()),
+          static_cast<uint32_t>(size.height()), handle.planes[0].stride,
+          format};
+      bo = gbm_bo_import(device_.get(), GBM_BO_IMPORT_FD, &legacy_fd_data,
+                         gbm_flags);
+      if (!bo && gbm_flags != 0) {
+        bo = gbm_bo_import(device_.get(), GBM_BO_IMPORT_FD, &legacy_fd_data, 0);
+        if (bo) {
+          used_flags = 0;
+        }
+      }
+    }
+
+    if (!bo) {
+      bo = gbm_bo_import(device_.get(), GBM_BO_IMPORT_FD_MODIFIER, &fd_data,
+                         gbm_flags);
+      if (!bo && gbm_flags != 0) {
+        bo = gbm_bo_import(device_.get(), GBM_BO_IMPORT_FD_MODIFIER, &fd_data,
+                           0);
+        if (bo) {
+          used_flags = 0;
+        }
+      }
+    }
     if (!bo) {
       LOG(ERROR) << "nullptr returned from gbm_bo_import";
       return nullptr;
     }
 
-    return std::make_unique<Buffer>(bo, format, gbm_flags, handle.modifier,
+    return std::make_unique<Buffer>(bo, format, used_flags, handle.modifier,
                                     size, std::move(handle));
   }
 
@@ -512,6 +537,14 @@ class Device final : public ui::GbmDevice {
     if (gbm_device_is_format_supported(device_.get(), format,
                                        GBM_BO_USE_SCANOUT)) {
       return GBM_BO_USE_SCANOUT;
+    }
+    if (gbm_device_is_format_supported(device_.get(), format,
+                                       GBM_BO_USE_RENDERING)) {
+      return GBM_BO_USE_RENDERING;
+    }
+    if (gbm_device_is_format_supported(device_.get(), format,
+                                       GBM_BO_USE_LINEAR)) {
+      return GBM_BO_USE_LINEAR;
     }
     return 0;
   }

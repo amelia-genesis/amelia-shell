@@ -97,6 +97,7 @@
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkCanvas.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "third_party/skia/include/core/SkColorFilter.h"
 #include "third_party/skia/include/core/SkImage.h"
 #include "third_party/skia/include/core/SkImageInfo.h"
 #include "third_party/skia/include/core/SkPaint.h"
@@ -147,6 +148,19 @@ namespace {
 
 constexpr uint32_t kClientId = 1;
 constexpr int kMaxSurfaceRecursionDepth = 8;
+
+SkPixmap ReinterpretBgrxPixmapIfNeeded(const SkPixmap& pm,
+                                       viz::SharedImageFormat format) {
+  if (format == viz::SinglePlaneFormat::kBGRX_8888 &&
+      pm.colorType() == kRGB_888x_SkColorType) {
+    return SkPixmap(SkImageInfo::Make(pm.width(), pm.height(),
+                                      kBGRA_8888_SkColorType,
+                                      kOpaque_SkAlphaType,
+                                      pm.refColorSpace()),
+                    pm.addr(), pm.rowBytes());
+  }
+  return pm;
+}
 
 }  // namespace
 
@@ -429,7 +443,8 @@ class AmeliaContextFactory::SoftwareRasterInterface final
             &dst_sub, SkIRect::MakeXYWH(xoffset, yoffset, width, height))) {
       SkPixmap dst_writable(dst_sub.info(), const_cast<void*>(dst_sub.addr()),
                             dst_sub.rowBytes());
-      src_sub.readPixels(dst_writable, 0, 0);
+      ReinterpretBgrxPixmapIfNeeded(src_sub, src_rep->format())
+          .readPixels(dst_writable, 0, 0);
     }
   }
   void CopySharedImage(const gpu::Mailbox& source_mailbox,
@@ -1004,6 +1019,7 @@ class AmeliaContextFactory::RootFrameSink final
       DisableGpuScanout();
       return false;
     }
+    owner_->shared_context_state()->PessimisticallyResetGrContext();
     scoped_refptr<gpu::ClientSharedImage>& target_si =
         scanout_buffers_[scanout_index_];
     if (!target_si) {
@@ -1069,6 +1085,7 @@ class AmeliaContextFactory::RootFrameSink final
     }
     gr_context->flush(write_surface, flush_info);
     gr_context->submit(GrSyncCpu::kNo);
+    owner_->shared_context_state()->set_need_context_state_reset(true);
     write_access.reset();
     skia_rep.reset();
     gpu_ctx.entries.clear();
@@ -1551,7 +1568,8 @@ sk_sp<SkImage> AmeliaContextFactory::ResolveResourceImage(
     if (auto rep =
             shared_image_manager_.ProduceMemory(mailbox, &memory_tracker_)) {
       if (auto access = rep->BeginScopedReadAccess()) {
-        return maybe_opaque(access->pixmap());
+        return maybe_opaque(
+            ReinterpretBgrxPixmapIfNeeded(access->pixmap(), rep->format()));
       }
     }
     return nullptr;
@@ -1881,6 +1899,18 @@ void AmeliaContextFactory::RenderPassToCanvas(
           if (sk_sp<SkImage> img = ResolveResourceImage(*res_it->second,
                                                         force_opaque,
                                                         gpu_ctx)) {
+            if (force_opaque && !img->isOpaque()) {
+              static constexpr float kForceOpaqueMatrix[20] = {
+                  1.f, 0.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f,
+                  0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 1.f};
+              sk_sp<SkColorFilter> force_alpha_filter =
+                  SkColorFilters::Matrix(kForceOpaqueMatrix);
+              paint.setColorFilter(
+                  paint.getColorFilter()
+                      ? SkColorFilters::Compose(force_alpha_filter,
+                                                paint.refColorFilter())
+                      : force_alpha_filter);
+            }
             gfx::RectF src =
                 tex->GetUnnormalizedTexCoords(res_it->second->GetSize());
             canvas->drawImageRect(img, gfx::RectFToSkRect(src), dst,
