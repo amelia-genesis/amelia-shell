@@ -273,6 +273,14 @@ static void sl_linux_dmabuf_feedback_format_table(
     wl_client_post_implementation_error(
         ctx->client, "failed to map format table with error %d", errno);
   } else {
+    if (host_feedback->mapped_format_table &&
+        host_feedback->mapped_format_table != MAP_FAILED &&
+        host_feedback->map_size > 0) {
+      int ret =
+          munmap(host_feedback->mapped_format_table, host_feedback->map_size);
+      assert(!ret);
+      UNUSED(ret);
+    }
     host_feedback->map_size = size;
     host_feedback->mapped_format_table =
         static_cast<struct sl_linux_dmabuf_packed_format*>(map_addr);

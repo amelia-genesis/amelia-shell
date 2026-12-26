@@ -97,7 +97,6 @@
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkCanvas.h"
 #include "third_party/skia/include/core/SkColor.h"
-#include "third_party/skia/include/core/SkColorFilter.h"
 #include "third_party/skia/include/core/SkImage.h"
 #include "third_party/skia/include/core/SkImageInfo.h"
 #include "third_party/skia/include/core/SkPaint.h"
@@ -1622,11 +1621,14 @@ sk_sp<SkImage> AmeliaContextFactory::ResolveResourceImage(
             if (!img->isOpaque() && skia_rep->format().is_single_plane() &&
                 skia_rep->NumPlanesExpected() == 1u &&
                 !skia_rep->format().PrefersExternalSampler()) {
+              SkColorType opaque_ct =
+                  skia_rep->format() == viz::SinglePlaneFormat::kRGBA_8888
+                      ? kRGB_888x_SkColorType
+                      : viz::ToClosestSkColorType(skia_rep->format());
               if (sk_sp<SkImage> borrowed = SkImages::BorrowTextureFrom(
                       shared_context_state_->gr_context(),
                       read_access->promise_image_texture()->backendTexture(),
-                      skia_rep->surface_origin(),
-                      viz::ToClosestSkColorType(skia_rep->format()),
+                      skia_rep->surface_origin(), opaque_ct,
                       kOpaque_SkAlphaType,
                       skia_rep->color_space()
                           .GetAsFullRangeRGB()
@@ -1899,18 +1901,6 @@ void AmeliaContextFactory::RenderPassToCanvas(
           if (sk_sp<SkImage> img = ResolveResourceImage(*res_it->second,
                                                         force_opaque,
                                                         gpu_ctx)) {
-            if (force_opaque && !img->isOpaque()) {
-              static constexpr float kForceOpaqueMatrix[20] = {
-                  1.f, 0.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f,
-                  0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 1.f};
-              sk_sp<SkColorFilter> force_alpha_filter =
-                  SkColorFilters::Matrix(kForceOpaqueMatrix);
-              paint.setColorFilter(
-                  paint.getColorFilter()
-                      ? SkColorFilters::Compose(force_alpha_filter,
-                                                paint.refColorFilter())
-                      : force_alpha_filter);
-            }
             gfx::RectF src =
                 tex->GetUnnormalizedTexCoords(res_it->second->GetSize());
             canvas->drawImageRect(img, gfx::RectFToSkRect(src), dst,

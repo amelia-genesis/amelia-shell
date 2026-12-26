@@ -437,16 +437,16 @@ void Pointer::DisablePointerCapture() {
     env_pre_target_handler_added_ = false;
   }
 
-  aura::Window* root = capture_window_->GetRootWindow();
+  aura::Window* window = capture_window_;
+  aura::Window* root = window->GetRootWindow();
   gfx::Point p = location_when_pointer_capture_enabled_
                      ? *location_when_pointer_capture_enabled_
                      : root->bounds().CenterPoint();
+  capture_window_ = nullptr;
+  location_when_pointer_capture_enabled_.reset();
   expected_next_mouse_location_ = p;
   root->MoveCursorTo(p);
 
-  aura::Window* window = capture_window_;
-  capture_window_ = nullptr;
-  location_when_pointer_capture_enabled_.reset();
   UpdateCursor();
 
   seat_->NotifyPointerCaptureDisabled(this, window);
@@ -1105,8 +1105,8 @@ void Pointer::UpdateCursor() {
       capture_permitted_ ? cursor_ : ui::mojom::CursorType::kPointer;
 
   // Temporarily unlock the cursor if the pointer capture is enabled.
-  ScopedCursorUnlocker unlock(capture_window_ ? helper->GetCursorClient()
-                                              : nullptr);
+  ScopedCursorUnlocker unlock(cursor_locker_ ? helper->GetCursorClient()
+                                             : nullptr);
 
   // If there is a focused surface, update its widget as the views framework
   // expect that Widget knows the current cursor. Otherwise update the

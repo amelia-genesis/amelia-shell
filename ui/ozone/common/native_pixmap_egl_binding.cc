@@ -265,7 +265,7 @@ bool NativePixmapEGLBinding::InitializeFromNativePixmap(
   pixmap_ = pixmap;
 
   gl::ScopedTextureBinder binder(target, texture_id);
-  while (glGetError() != GL_NO_ERROR) {
+  for (int i = 0; i < 16 && glGetError() != GL_NO_ERROR; ++i) {
   }
   glEGLImageTargetTexture2DOES(target, egl_image_.get());
   GLenum gl_error = glGetError();

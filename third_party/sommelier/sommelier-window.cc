@@ -1096,6 +1096,26 @@ void sl_update_application_id(struct sl_context* ctx,
   }
 }
 
+static bool sl_window_is_transient_ancestor(struct sl_context* ctx,
+                                            struct sl_window* ancestor,
+                                            struct sl_window* window) {
+  struct sl_window* current = window;
+  if (!ancestor) {
+    return false;
+  }
+  for (int i = 0; i < 16 && current && current->transient_for != XCB_WINDOW_NONE;
+       ++i) {
+    current = sl_lookup_window(ctx, current->transient_for);
+    if (!current) {
+      return false;
+    }
+    if (current == ancestor) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void sl_window_update(struct sl_window* window) {
   TRACE_EVENT("surface", "sl_window_update", "id", window->id);
   struct wl_resource* host_resource = nullptr;
@@ -1201,7 +1221,9 @@ void sl_window_update(struct sl_window* window) {
       }
 
       // Do not use ourselves as the parent.
-      if (sibling->host_surface_id == window->host_surface_id) {
+      if (sibling->host_surface_id == window->host_surface_id ||
+          sibling == window ||
+          sl_window_is_transient_ancestor(ctx, window, sibling)) {
         continue;
       }
 

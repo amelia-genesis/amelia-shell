@@ -22,6 +22,7 @@
 #include "ui/gl/gl_version_info.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
+#include <drm_fourcc.h>
 #include <sys/stat.h>
 
 #include "ui/gfx/linux/drm_util_linux.h"  // nogncheck
@@ -360,24 +361,49 @@ void PopulateDRMCapabilities(Capabilities* caps,
                                         formats_array.data(), &num_formats);
     DCHECK(res);
 
+    auto is_single_plane_rgb_format = [](EGLint format) {
+      switch (static_cast<uint32_t>(format)) {
+        case DRM_FORMAT_RGB565:
+        case DRM_FORMAT_XRGB8888:
+        case DRM_FORMAT_ARGB8888:
+        case DRM_FORMAT_XBGR8888:
+        case DRM_FORMAT_ABGR8888:
+        case DRM_FORMAT_XRGB2101010:
+        case DRM_FORMAT_ARGB2101010:
+        case DRM_FORMAT_XBGR2101010:
+        case DRM_FORMAT_ABGR2101010:
+          return true;
+        default:
+          return false;
+      }
+    };
+
     for (EGLint format : formats_array) {
+      const bool filter_external_only = is_single_plane_rgb_format(format);
       std::vector<uint64_t> modifiers;
       EGLint num_modifiers = 0;
+      bool queried_modifiers = false;
       if (eglQueryDmaBufModifiersEXT(egl_display, format, 0, nullptr, nullptr,
                                      &num_modifiers) &&
           num_modifiers > 0) {
+        queried_modifiers = true;
         std::vector<EGLuint64KHR> modifiers_array(num_modifiers);
         std::vector<EGLBoolean> external_only(num_modifiers, EGL_FALSE);
         res = eglQueryDmaBufModifiersEXT(egl_display, format, num_modifiers,
                                          modifiers_array.data(),
                                          external_only.data(), &num_modifiers);
         DCHECK(res);
-
-        for (EGLint i = 0; i < num_modifiers; ++i) {
-          if (external_only[i] == EGL_FALSE) {
-            modifiers.push_back(modifiers_array[i]);
+        if (res) {
+          for (EGLint i = 0; i < num_modifiers; ++i) {
+            if (!filter_external_only || external_only[i] == EGL_FALSE) {
+              modifiers.push_back(modifiers_array[i]);
+            }
           }
         }
+      }
+
+      if (filter_external_only && queried_modifiers && modifiers.empty()) {
+        continue;
       }
 
       caps->drm_formats_and_modifiers.emplace(format, modifiers);

@@ -464,7 +464,7 @@ class Device final : public ui::GbmDevice {
       return nullptr;
     }
 
-    struct gbm_import_fd_modifier_data fd_data;
+    struct gbm_import_fd_modifier_data fd_data = {};
     fd_data.width = size.width();
     fd_data.height = size.height();
     fd_data.format = format;
