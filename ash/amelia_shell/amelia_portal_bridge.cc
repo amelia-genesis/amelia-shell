@@ -564,12 +564,9 @@ class PickColorOverlayView final : public views::View {
 
   void OnPaint(gfx::Canvas* canvas) override {
     if (!snapshot_.drawsNothing()) {
-      canvas->sk_canvas()->drawImageRect(
-          snapshot_.asImage(),
-          SkRect::MakeIWH(snapshot_.width(), snapshot_.height()),
-          SkRect::MakeIWH(width(), height()),
-          SkSamplingOptions(SkFilterMode::kNearest), nullptr,
-          SkCanvas::kFast_SrcRectConstraint);
+      canvas->DrawImageInt(gfx::ImageSkia::CreateFrom1xBitmap(snapshot_), 0, 0,
+                           snapshot_.width(), snapshot_.height(), 0, 0, width(),
+                           height(), false);
     }
 
     const int cx = cursor_dip_.x();
@@ -703,7 +700,7 @@ END_METADATA
 
 struct AmeliaPortalBridge::ActivePickColor {
   struct DisplayEntry {
-    raw_ptr<aura::Window> root = nullptr;
+    raw_ptr<aura::Window, DanglingUntriaged> root = nullptr;
     float scale_factor = 1.0f;
     SkBitmap snapshot;
     bool done = false;
