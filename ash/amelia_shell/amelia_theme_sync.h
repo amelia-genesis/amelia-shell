@@ -9,9 +9,11 @@
 #include <cstdint>
 #include <string>
 
+#include "ash/accessibility/accessibility_observer.h"
 #include "ash/public/cpp/style/color_mode_observer.h"
 #include "ash/style/color_palette_controller.h"
 #include "base/files/file_path.h"
+#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
@@ -19,15 +21,27 @@
 #include "ui/color/color_provider_source_observer.h"
 
 namespace ash {
+class AccessibilityController;
 class DarkLightModeControllerImpl;
 }
 
 namespace ash::amelia {
 
+struct AppearanceState {
+  uint32_t color_scheme = 2;
+  double accent_r = 0.2588;
+  double accent_g = 0.5216;
+  double accent_b = 0.9569;
+  uint32_t contrast = 0;
+
+  bool operator==(const AppearanceState&) const = default;
+};
+
 struct ThemeTokensPayload {
   uint64_t generation = 0;
   int64_t updated_at_ms = 0;
   bool dark = false;
+  bool high_contrast = false;
   std::string ui_font;
   int ui_font_size = 12;
   std::string mono_font;
@@ -74,8 +88,12 @@ bool WriteThemeTokensFile(const base::FilePath& path,
 // Dark/Light mode state to GTK4/Libadwaita, GTK3, foot terminal, and gsettings.
 class AmeliaThemeSync final : public ui::ColorProviderSourceObserver,
                               public ash::ColorPaletteController::Observer,
-                              public ash::ColorModeObserver {
+                              public ash::ColorModeObserver,
+                              public ash::AccessibilityObserver {
  public:
+  using AppearanceChangedCallback =
+      base::RepeatingCallback<void(const AppearanceState&)>;
+
   AmeliaThemeSync();
   AmeliaThemeSync(const AmeliaThemeSync&) = delete;
   AmeliaThemeSync& operator=(const AmeliaThemeSync&) = delete;
@@ -84,6 +102,8 @@ class AmeliaThemeSync final : public ui::ColorProviderSourceObserver,
   void Initialize();
   void Shutdown();
   void ForceSync();
+  AppearanceState GetCurrentAppearance() const;
+  void SetAppearanceChangedCallback(AppearanceChangedCallback callback);
 
   // ui::ColorProviderSourceObserver:
   void OnColorProviderChanged() override;
@@ -94,12 +114,19 @@ class AmeliaThemeSync final : public ui::ColorProviderSourceObserver,
   // ash::ColorModeObserver:
   void OnColorModeChanged(bool dark_mode_enabled) override;
 
+  void OnAccessibilityStatusChanged() override;
+  void OnAccessibilityControllerShutdown() override;
+
  private:
   void ScheduleSync();
   void SyncNow();
 
   raw_ptr<ash::ColorPaletteController> palette_controller_ = nullptr;
   raw_ptr<ash::DarkLightModeControllerImpl> dark_light_controller_ = nullptr;
+  raw_ptr<ash::AccessibilityController> accessibility_controller_ = nullptr;
+  AppearanceState current_appearance_;
+  AppearanceChangedCallback appearance_changed_callback_;
+  bool has_emitted_appearance_ = false;
   uint64_t generation_ = 0;
   bool sync_scheduled_ = false;
   base::WeakPtrFactory<AmeliaThemeSync> weak_factory_{this};

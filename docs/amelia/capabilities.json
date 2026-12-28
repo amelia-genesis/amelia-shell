@@ -3,10 +3,13 @@
   "capabilities": [
     {
       "id": "portal.settings",
-      "state": "unavailable",
-      "provider": null,
+      "state": "unverified",
+      "provider": "xdg-desktop-portal-ash",
       "evidence": [
-        "third_party/xdg-desktop-portal-ash/ash.portal"
+        "third_party/xdg-desktop-portal-ash/ash.portal",
+        "third_party/xdg-desktop-portal-ash/ash-portals.conf",
+        "tests/portals/test_portal_contract.py",
+        "tests/portals/test_routing.py"
       ]
     },
     {
@@ -29,10 +32,13 @@
     },
     {
       "id": "portal.screenshot",
-      "state": "unavailable",
-      "provider": null,
+      "state": "unverified",
+      "provider": "xdg-desktop-portal-ash",
       "evidence": [
-        "third_party/xdg-desktop-portal-ash/ash.portal"
+        "third_party/xdg-desktop-portal-ash/ash.portal",
+        "third_party/xdg-desktop-portal-ash/ash-portals.conf",
+        "docs/amelia/portal-contract.md",
+        "tests/portals/test_portal_contract.py"
       ]
     },
     {
@@ -57,18 +63,22 @@
     },
     {
       "id": "portal.inhibit",
-      "state": "unavailable",
-      "provider": null,
+      "state": "unverified",
+      "provider": "xdg-desktop-portal-ash",
       "evidence": [
-        "third_party/xdg-desktop-portal-ash/ash.portal"
+        "third_party/xdg-desktop-portal-ash/ash.portal",
+        "third_party/xdg-desktop-portal-ash/ash-portals.conf",
+        "tests/portals/test_portal_contract.py"
       ]
     },
     {
       "id": "portal.wallpaper",
-      "state": "unavailable",
-      "provider": null,
+      "state": "unverified",
+      "provider": "xdg-desktop-portal-ash",
       "evidence": [
-        "third_party/xdg-desktop-portal-ash/ash.portal"
+        "third_party/xdg-desktop-portal-ash/ash.portal",
+        "third_party/xdg-desktop-portal-ash/ash-portals.conf",
+        "tests/portals/test_portal_contract.py"
       ]
     },
     {

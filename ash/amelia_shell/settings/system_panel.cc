@@ -16,6 +16,7 @@
 #include "ash/style/system_textfield.h"
 #include "ash/style/typography.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/process/launch.h"
@@ -23,12 +24,15 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/thread_pool.h"
 #include "components/prefs/pref_service.h"
+#include "ui/base/ime/ash/ime_keyboard.h"
+#include "ui/base/ime/ash/input_method_manager.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/simple_combobox_model.h"
 #include "ui/chromeos/styles/cros_tokens_color_mappings.h"
 #include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/size.h"
+#include "ui/ozone/public/ozone_platform.h"
 #include "ui/views/background.h"
 #include "ui/views/controls/label.h"
 #include "ui/views/controls/progress_bar.h"
@@ -333,7 +337,7 @@ void BuildLanguagesKeyboardPanel(views::View* content_box,
   }
   AddComboboxRow(
       reg_card, u"Keyboard layout",
-      u"System X11/Wayland base keymap (re-login recommended after change)",
+      u"System X11/Wayland base keymap",
       std::move(keymap_labels), keymap_idx,
       base::BindRepeating(
           [](std::vector<std::string> opts,
@@ -341,21 +345,34 @@ void BuildLanguagesKeyboardPanel(views::View* content_box,
             if (idx >= opts.size()) {
               return;
             }
-            base::ThreadPool::PostTaskAndReply(
+            const std::string km = opts[idx];
+            base::ThreadPool::PostTaskAndReplyWithResult(
                 FROM_HERE, {base::MayBlock()},
                 base::BindOnce(
-                    [](std::string km) {
+                    [](std::string layout) {
                       AmeliaSettingsClient c;
-                      c.SetKeyboardLayout(km);
+                      return c.SetKeyboardLayout(layout);
                     },
-                    opts[idx]),
+                    km),
                 base::BindOnce(
-                    [](base::WeakPtr<SettingsHostDelegate> d) {
+                    [](std::string layout,
+                       base::WeakPtr<SettingsHostDelegate> d, bool ok) {
+                      if (ok &&
+                          ui::OzonePlatform::GetInstance()
+                              ->GetInputController()) {
+                        if (auto* imm =
+                                ash::input_method::InputMethodManager::Get()) {
+                          if (auto* kb = imm->GetImeKeyboard()) {
+                            kb->SetCurrentKeyboardLayoutByName(
+                                layout, base::DoNothing());
+                          }
+                        }
+                      }
                       if (d) {
                         d->RefreshSnapshot(false);
                       }
                     },
-                    del));
+                    km, del));
           },
           keymap_opts, weak_host),
       true);

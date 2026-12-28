@@ -4,117 +4,94 @@
 #include "screencast_session.h"
 #endif
 
+#include <fcntl.h>
+#include <poll.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cerrno>
 #include <csignal>
 #include <cstdio>
 #include <cstring>
-#include <ctime>
 #include <string>
 #include <vector>
 
 namespace ash {
 namespace {
 
+struct WatchList {
+  std::vector<DBusWatch*> watches;
+};
+
 struct DaemonRuntime {
   PortalDaemon* daemon = nullptr;
 #if __has_include("screencast_session.h")
   ScreencastManager* screencast = nullptr;
 #endif
+  WatchList session_watches;
+  WatchList system_watches;
+  DBusConnection* attached_system_conn = nullptr;
 };
 
 volatile sig_atomic_t g_running = 1;
+int g_signal_pipe_write_fd = -1;
 
-void HandleSignal(int) { g_running = 0; }
-
-// ---- D-Bus plumbing ----
-
-std::string ParseStringArg(DBusMessageIter* iter) {
-  const char* s = nullptr;
-  dbus_message_iter_get_basic(iter, &s);
-  return s != nullptr ? std::string(s) : std::string();
+void HandleSignal(int) {
+  g_running = 0;
+  if (g_signal_pipe_write_fd >= 0) {
+    char b = 1;
+    ssize_t ignored = ::write(g_signal_pipe_write_fd, &b, 1);
+    (void)ignored;
+  }
 }
 
-// Parses the "a{sv}" argument at "iter".
-Dict ParseDictArg(DBusMessageIter* iter) {
-  Dict dict;
-  if (dbus_message_iter_get_arg_type(iter) != DBUS_TYPE_ARRAY) return dict;
-  DBusMessageIter arr;
-  dbus_message_iter_recurse(iter, &arr);
-  while (dbus_message_iter_get_arg_type(&arr) != DBUS_TYPE_INVALID) {
-    DBusMessageIter entry;
-    dbus_message_iter_recurse(&arr, &entry);
-    const char* key = nullptr;
-    dbus_message_iter_get_basic(&entry, &key);
-    dbus_message_iter_next(&entry);
-    if (dbus_message_iter_get_arg_type(&entry) == DBUS_TYPE_VARIANT) {
-      DBusMessageIter var;
-      dbus_message_iter_recurse(&entry, &var);
-      Variant v;
-      switch (dbus_message_iter_get_arg_type(&var)) {
-        case DBUS_TYPE_UINT32: {
-          dbus_uint32_t x = 0;
-          dbus_message_iter_get_basic(&var, &x);
-          v = Variant::Uint32(x);
-          break;
-        }
-        case DBUS_TYPE_STRING: {
-          const char* s = nullptr;
-          dbus_message_iter_get_basic(&var, &s);
-          if (s != nullptr) v = Variant::String(s);
-          break;
-        }
-        case DBUS_TYPE_BOOLEAN: {
-          dbus_bool_t b = 0;
-          dbus_message_iter_get_basic(&var, &b);
-          v = Variant::Bool(b != 0);
-          break;
-        }
-        default:
-          break;
-      }
-      if (key != nullptr) dict[std::string(key)] = v;
+dbus_bool_t AddWatch(DBusWatch* watch, void* data) {
+  auto* list = static_cast<WatchList*>(data);
+  if (list != nullptr && watch != nullptr) {
+    list->watches.push_back(watch);
+  }
+  return TRUE;
+}
+
+void RemoveWatch(DBusWatch* watch, void* data) {
+  auto* list = static_cast<WatchList*>(data);
+  if (list == nullptr || watch == nullptr) return;
+  auto it = std::find(list->watches.begin(), list->watches.end(), watch);
+  if (it != list->watches.end()) {
+    list->watches.erase(it);
+  }
+}
+
+void ToggleWatch(DBusWatch*, void*) {}
+
+void AttachWatches(DBusConnection* conn, WatchList* list) {
+  if (conn == nullptr || list == nullptr) return;
+  dbus_connection_set_watch_functions(conn, &AddWatch, &RemoveWatch,
+                                      &ToggleWatch, list, nullptr);
+}
+
+void DetachWatches(DBusConnection* conn) {
+  if (conn == nullptr) return;
+  dbus_connection_set_watch_functions(conn, nullptr, nullptr, nullptr, nullptr,
+                                      nullptr);
+}
+
+void HandleReadyWatches(const WatchList& list,
+                        const std::vector<struct pollfd>& pfds,
+                        const std::vector<std::pair<size_t, DBusWatch*>>& map) {
+  (void)list;
+  for (const auto& entry : map) {
+    short revents = pfds[entry.first].revents;
+    if (revents == 0) continue;
+    unsigned int flags = 0;
+    if (revents & POLLIN) flags |= DBUS_WATCH_READABLE;
+    if (revents & POLLOUT) flags |= DBUS_WATCH_WRITABLE;
+    if (revents & POLLERR) flags |= DBUS_WATCH_ERROR;
+    if (revents & POLLHUP) flags |= DBUS_WATCH_HANGUP;
+    if (flags != 0) {
+      dbus_watch_handle(entry.second, flags);
     }
-    dbus_message_iter_next(&arr);
   }
-  return dict;
-}
-
-// Appends a "key"/value pair as an a{sv} entry of the open array "arr".
-void AppendDictEntry(DBusMessageIter* arr, const char* key, const Variant& value) {
-  DBusMessageIter entry;
-  dbus_message_iter_open_container(arr, DBUS_TYPE_DICT_ENTRY, nullptr, &entry);
-  const char* k = key;
-  dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, &k);
-  DBusMessageIter var;
-  dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, VariantTypeSignature(value), &var);
-  AppendVariantValue(&var, value);
-  dbus_message_iter_close_container(&entry, &var);
-  dbus_message_iter_close_container(arr, &entry);
-}
-
-// Replies with an "a{sv}" dict.
-void AppendDictReply(DBusMessage* reply, const Dict& dict) {
-  DBusMessageIter iter;
-  dbus_message_iter_init_append(reply, &iter);
-  DBusMessageIter arr;
-  dbus_message_iter_open_container(&iter, DBUS_TYPE_ARRAY, "{sv}", &arr);
-  for (const auto& kv : dict) AppendDictEntry(&arr, kv.first.c_str(), kv.second);
-  dbus_message_iter_close_container(&iter, &arr);
-}
-
-// Replies with a single out argument of type "v" (the Variant).
-void AppendReadReply(DBusMessage* reply, const Variant& value_in) {
-  Variant value = value_in;
-  const char* sig = VariantTypeSignature(value);
-  if (sig == nullptr) {
-    value = Variant::String("");
-    sig = VariantTypeSignature(value);
-  }
-  DBusMessageIter iter;
-  dbus_message_iter_init_append(reply, &iter);
-  DBusMessageIter var;
-  dbus_message_iter_open_container(&iter, DBUS_TYPE_VARIANT, sig, &var);
-  AppendVariantValue(&var, value);
-  dbus_message_iter_close_container(&iter, &var);
 }
 
 void SendReply(DBusConnection* conn, DBusMessage* reply) {
@@ -123,28 +100,35 @@ void SendReply(DBusConnection* conn, DBusMessage* reply) {
 }
 
 void ReplyError(DBusConnection* conn, DBusMessage* msg) {
-  std::string text = "no such method: " + std::string(dbus_message_get_member(msg) ? dbus_message_get_member(msg) : "");
-  DBusMessage* err = dbus_message_new_error(msg, "org.freedesktop.DBus.Error.UnknownMethod", text.c_str());
+  std::string text =
+      "no such method: " +
+      std::string(dbus_message_get_member(msg) ? dbus_message_get_member(msg)
+                                               : "");
+  DBusMessage* err = dbus_message_new_error(
+      msg, "org.freedesktop.DBus.Error.UnknownMethod", text.c_str());
   if (err != nullptr) {
     dbus_connection_send(conn, err, nullptr);
     dbus_message_unref(err);
   }
 }
 
-DBusHandlerResult OnMessage(DBusConnection* conn, DBusMessage* msg, void* user_data) {
+DBusHandlerResult OnMessage(DBusConnection* conn,
+                            DBusMessage* msg,
+                            void* user_data) {
   DaemonRuntime* runtime = static_cast<DaemonRuntime*>(user_data);
   PortalDaemon* daemon = runtime->daemon;
-  const std::string iface = dbus_message_get_interface(msg) ? dbus_message_get_interface(msg) : "";
-  const std::string member = dbus_message_get_member(msg) ? dbus_message_get_member(msg) : "";
+  const std::string iface =
+      dbus_message_get_interface(msg) ? dbus_message_get_interface(msg) : "";
+  const std::string member =
+      dbus_message_get_member(msg) ? dbus_message_get_member(msg) : "";
 
-  // ---- org.freedesktop.DBus.Peer.Ping ----
   if (iface == "org.freedesktop.DBus.Peer" && member == "Ping") {
     SendReply(conn, dbus_message_new_method_return(msg));
     return DBUS_HANDLER_RESULT_HANDLED;
   }
 
-  // ---- org.freedesktop.DBus.Introspectable.Introspect ----
-  if (iface == "org.freedesktop.DBus.Introspectable" && member == "Introspect") {
+  if (iface == "org.freedesktop.DBus.Introspectable" &&
+      member == "Introspect") {
     DBusMessage* reply = dbus_message_new_method_return(msg);
     std::string xml = daemon->GenerateIntrospectionXML();
     const char* data = xml.c_str();
@@ -155,8 +139,39 @@ DBusHandlerResult OnMessage(DBusConnection* conn, DBusMessage* msg, void* user_d
     return DBUS_HANDLER_RESULT_HANDLED;
   }
 
+  if (iface == "org.freedesktop.DBus.Properties") {
+    if (daemon->HandlePropertiesMessage(conn, msg)) {
+      return DBUS_HANDLER_RESULT_HANDLED;
+    }
+  }
+
+  if (iface == PortalDaemon::kInterfaceSettings) {
+    if (daemon->HandleSettingsMethod(conn, msg)) {
+      return DBUS_HANDLER_RESULT_HANDLED;
+    }
+  }
+
   if (iface == PortalDaemon::kInterfaceScreenshot && member == "Screenshot") {
     if (daemon->HandleScreenshotMethod(conn, msg)) {
+      return DBUS_HANDLER_RESULT_HANDLED;
+    }
+  }
+
+  if (iface == PortalDaemon::kInterfaceScreenshot && member == "PickColor") {
+    if (daemon->HandlePickColorMethod(conn, msg)) {
+      return DBUS_HANDLER_RESULT_HANDLED;
+    }
+  }
+
+  if (iface == PortalDaemon::kInterfaceWallpaper &&
+      member == "SetWallpaperURI") {
+    if (daemon->HandleWallpaperMethod(conn, msg)) {
+      return DBUS_HANDLER_RESULT_HANDLED;
+    }
+  }
+
+  if (iface == PortalDaemon::kInterfaceInhibit && member == "Inhibit") {
+    if (daemon->HandleInhibitMethod(conn, msg)) {
       return DBUS_HANDLER_RESULT_HANDLED;
     }
   }
@@ -172,18 +187,18 @@ DBusHandlerResult OnMessage(DBusConnection* conn, DBusMessage* msg, void* user_d
   return DBUS_HANDLER_RESULT_HANDLED;
 }
 
-DBusHandlerResult OnSignalFilter(DBusConnection* conn, DBusMessage* msg, void* user_data) {
+DBusHandlerResult OnSignalFilter(DBusConnection* conn,
+                                 DBusMessage* msg,
+                                 void* user_data) {
   (void)conn;
   DaemonRuntime* runtime = static_cast<DaemonRuntime*>(user_data);
   if (dbus_message_is_signal(msg, "org.freedesktop.DBus", "NameOwnerChanged")) {
     const char* name = nullptr;
     const char* old_owner = nullptr;
     const char* new_owner = nullptr;
-    if (dbus_message_get_args(msg, nullptr,
-                              DBUS_TYPE_STRING, &name,
-                              DBUS_TYPE_STRING, &old_owner,
-                              DBUS_TYPE_STRING, &new_owner,
-                              DBUS_TYPE_INVALID)) {
+    if (dbus_message_get_args(msg, nullptr, DBUS_TYPE_STRING, &name,
+                              DBUS_TYPE_STRING, &old_owner, DBUS_TYPE_STRING,
+                              &new_owner, DBUS_TYPE_INVALID)) {
       if (name != nullptr && new_owner != nullptr) {
         runtime->daemon->OnNameOwnerChanged(name, new_owner);
 #if __has_include("screencast_session.h")
@@ -193,11 +208,21 @@ DBusHandlerResult OnSignalFilter(DBusConnection* conn, DBusMessage* msg, void* u
 #endif
       }
     }
+  } else if (dbus_message_is_signal(msg, PortalDaemon::kPortalBridgeInterface,
+                                    "AppearanceChanged")) {
+    runtime->daemon->OnAppearanceChangedSignal(msg);
   }
   return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
 }
 
-}  // namespace
+void DrainConnection(DBusConnection* conn) {
+  if (conn == nullptr) return;
+  while (dbus_connection_dispatch(conn) == DBUS_DISPATCH_DATA_REMAINS) {
+  }
+  dbus_connection_flush(conn);
+}
+
+}
 
 int RunDaemon(PortalDaemon* daemon) {
   DaemonRuntime runtime;
@@ -206,13 +231,26 @@ int RunDaemon(PortalDaemon* daemon) {
   ScreencastManager screencast;
   runtime.screencast = &screencast;
 #endif
+  int sig_pipe[2] = {-1, -1};
+  if (::pipe(sig_pipe) == 0) {
+    ::fcntl(sig_pipe[0], F_SETFL, O_NONBLOCK);
+    ::fcntl(sig_pipe[1], F_SETFL, O_NONBLOCK);
+    ::fcntl(sig_pipe[0], F_SETFD, FD_CLOEXEC);
+    ::fcntl(sig_pipe[1], F_SETFD, FD_CLOEXEC);
+    g_signal_pipe_write_fd = sig_pipe[1];
+  }
+
   DBusError err;
   dbus_error_init(&err);
   DBusConnection* conn = dbus_bus_get_private(DBUS_BUS_SESSION, &err);
   if (conn == nullptr) {
-    std::fprintf(stderr, "xdg-desktop-portal-ash: cannot connect to the session bus: %s\n",
-                 err.message != nullptr ? err.message : "unknown error");
+    std::fprintf(
+        stderr, "xdg-desktop-portal-ash: cannot connect to the session bus: %s\n",
+        err.message != nullptr ? err.message : "unknown error");
     dbus_error_free(&err);
+    if (sig_pipe[0] >= 0) ::close(sig_pipe[0]);
+    if (sig_pipe[1] >= 0) ::close(sig_pipe[1]);
+    g_signal_pipe_write_fd = -1;
     return 1;
   }
   dbus_connection_set_exit_on_disconnect(conn, 0);
@@ -220,13 +258,20 @@ int RunDaemon(PortalDaemon* daemon) {
   DBusObjectPathVTable vtable;
   std::memset(&vtable, 0, sizeof(vtable));
   vtable.message_function = &OnMessage;
-  if (!dbus_connection_register_object_path(conn, PortalDaemon::kObjectPath, &vtable, &runtime)) {
-    std::fprintf(stderr, "xdg-desktop-portal-ash: failed to register %s\n", PortalDaemon::kObjectPath);
+  if (!dbus_connection_register_object_path(conn, PortalDaemon::kObjectPath,
+                                            &vtable, &runtime)) {
+    std::fprintf(stderr, "xdg-desktop-portal-ash: failed to register %s\n",
+                 PortalDaemon::kObjectPath);
     dbus_connection_close(conn);
     dbus_connection_unref(conn);
     dbus_error_free(&err);
+    if (sig_pipe[0] >= 0) ::close(sig_pipe[0]);
+    if (sig_pipe[1] >= 0) ::close(sig_pipe[1]);
+    g_signal_pipe_write_fd = -1;
     return 1;
   }
+
+  AttachWatches(conn, &runtime.session_watches);
   daemon->SetConnection(conn);
 #if __has_include("screencast_session.h")
   screencast.SetConnection(conn);
@@ -234,39 +279,128 @@ int RunDaemon(PortalDaemon* daemon) {
 
   DBusError name_err;
   dbus_error_init(&name_err);
-  dbus_bus_request_name(conn, PortalDaemon::kBusName, DBUS_NAME_FLAG_DO_NOT_QUEUE, &name_err);
+  dbus_bus_request_name(conn, PortalDaemon::kBusName,
+                        DBUS_NAME_FLAG_DO_NOT_QUEUE, &name_err);
   if (dbus_error_is_set(&name_err)) {
     std::fprintf(stderr, "xdg-desktop-portal-ash: warning: %s\n",
-                 name_err.message != nullptr ? name_err.message : "could not become the owner of the name");
+                 name_err.message != nullptr
+                     ? name_err.message
+                     : "could not become the owner of the name");
     dbus_error_free(&name_err);
   }
 
   std::fprintf(stderr, "xdg-desktop-portal-ash: serving %s on %s\n",
                PortalDaemon::kBusName, PortalDaemon::kObjectPath);
+  std::fflush(stderr);
 
   const char* kNameOwnerMatch =
       "type='signal',sender='org.freedesktop.DBus',"
       "interface='org.freedesktop.DBus',member='NameOwnerChanged'";
+  const char* kAppearanceMatch =
+      "type='signal',interface='org.amelia.Shell.PortalBridge',"
+      "member='AppearanceChanged'";
   DBusError match_err;
   dbus_error_init(&match_err);
   dbus_bus_add_match(conn, kNameOwnerMatch, &match_err);
   if (dbus_error_is_set(&match_err)) {
-    std::fprintf(stderr, "xdg-desktop-portal-ash: warning: %s\n",
-                 match_err.message != nullptr ? match_err.message : "could not watch caller disconnects");
+    dbus_error_free(&match_err);
+  }
+  dbus_error_init(&match_err);
+  dbus_bus_add_match(conn, kAppearanceMatch, &match_err);
+  if (dbus_error_is_set(&match_err)) {
     dbus_error_free(&match_err);
   }
   dbus_connection_add_filter(conn, &OnSignalFilter, &runtime, nullptr);
 
+  g_running = 1;
   std::signal(SIGTERM, HandleSignal);
   std::signal(SIGINT, HandleSignal);
 
   while (g_running) {
+    DBusConnection* sys_conn = daemon->system_connection();
+    if (sys_conn != runtime.attached_system_conn) {
+      if (runtime.attached_system_conn != nullptr) {
+        DetachWatches(runtime.attached_system_conn);
+        runtime.system_watches.watches.clear();
+      }
+      runtime.attached_system_conn = sys_conn;
+      if (sys_conn != nullptr) {
+        AttachWatches(sys_conn, &runtime.system_watches);
+      }
+    }
+
     daemon->Tick(conn);
 #if __has_include("screencast_session.h")
     screencast.Tick(conn);
 #endif
-    dbus_connection_read_write(conn, 20);
-    while (dbus_connection_dispatch(conn) == DBUS_DISPATCH_DATA_REMAINS) {
+    DrainConnection(conn);
+    if (runtime.attached_system_conn != nullptr) {
+      DrainConnection(runtime.attached_system_conn);
+    }
+
+    if (dbus_connection_get_dispatch_status(conn) ==
+            DBUS_DISPATCH_DATA_REMAINS ||
+        (runtime.attached_system_conn != nullptr &&
+         dbus_connection_get_dispatch_status(runtime.attached_system_conn) ==
+             DBUS_DISPATCH_DATA_REMAINS)) {
+      continue;
+    }
+
+    std::vector<struct pollfd> pfds;
+    std::vector<std::pair<size_t, DBusWatch*>> session_map;
+    std::vector<std::pair<size_t, DBusWatch*>> system_map;
+
+    size_t sig_idx = static_cast<size_t>(-1);
+    if (sig_pipe[0] >= 0) {
+      sig_idx = pfds.size();
+      pfds.push_back({sig_pipe[0], POLLIN, 0});
+    }
+
+    auto push_watches = [&](const WatchList& list,
+                            std::vector<std::pair<size_t, DBusWatch*>>* out) {
+      for (DBusWatch* watch : list.watches) {
+        if (!dbus_watch_get_enabled(watch)) continue;
+        int fd = dbus_watch_get_unix_fd(watch);
+        if (fd < 0) continue;
+        unsigned int flags = dbus_watch_get_flags(watch);
+        short events = 0;
+        if (flags & DBUS_WATCH_READABLE) events |= POLLIN;
+        if (flags & DBUS_WATCH_WRITABLE) events |= POLLOUT;
+        if (events == 0) continue;
+        out->push_back({pfds.size(), watch});
+        pfds.push_back({fd, events, 0});
+      }
+    };
+
+    push_watches(runtime.session_watches, &session_map);
+    push_watches(runtime.system_watches, &system_map);
+
+    int timeout_ms = daemon->NextDeadlineMs();
+    if (daemon->HasActiveCaptureWork()) {
+      timeout_ms = timeout_ms < 0 ? 15 : std::min(timeout_ms, 15);
+    }
+#if __has_include("screencast_session.h")
+    timeout_ms = timeout_ms < 0 ? 20 : std::min(timeout_ms, 20);
+#endif
+    if (pfds.empty() && timeout_ms < 0) {
+      timeout_ms = 250;
+    }
+
+    int ready = ::poll(pfds.data(), pfds.size(), timeout_ms);
+    if (ready > 0) {
+      if (sig_idx != static_cast<size_t>(-1) &&
+          (pfds[sig_idx].revents & POLLIN)) {
+        char buf[16];
+        while (::read(sig_pipe[0], buf, sizeof(buf)) > 0) {
+        }
+      }
+      HandleReadyWatches(runtime.session_watches, pfds, session_map);
+      HandleReadyWatches(runtime.system_watches, pfds, system_map);
+    }
+
+    DrainConnection(conn);
+    if (runtime.attached_system_conn != nullptr) {
+      DrainConnection(runtime.attached_system_conn);
     }
     daemon->Tick(conn);
 #if __has_include("screencast_session.h")
@@ -278,13 +412,24 @@ int RunDaemon(PortalDaemon* daemon) {
 #if __has_include("screencast_session.h")
   screencast.Shutdown();
 #endif
+  if (runtime.attached_system_conn != nullptr) {
+    DetachWatches(runtime.attached_system_conn);
+    runtime.attached_system_conn = nullptr;
+    runtime.system_watches.watches.clear();
+  }
   daemon->Shutdown();
+  DetachWatches(conn);
+  runtime.session_watches.watches.clear();
+  dbus_bus_remove_match(conn, kAppearanceMatch, nullptr);
   dbus_bus_remove_match(conn, kNameOwnerMatch, nullptr);
   dbus_bus_release_name(conn, PortalDaemon::kBusName, nullptr);
   dbus_connection_close(conn);
   dbus_connection_unref(conn);
   dbus_error_free(&err);
+  g_signal_pipe_write_fd = -1;
+  if (sig_pipe[0] >= 0) ::close(sig_pipe[0]);
+  if (sig_pipe[1] >= 0) ::close(sig_pipe[1]);
   return 0;
 }
 
-}  // namespace ash
+}

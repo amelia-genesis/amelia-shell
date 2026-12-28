@@ -23,15 +23,15 @@ int RunSelfTest() {
   const std::string xml = daemon.GenerateIntrospectionXML();
   static const char* const kRequiredInterfaces[] = {
       "org.freedesktop.impl.portal.ScreenCast",
+      "org.freedesktop.impl.portal.Settings",
+      "org.freedesktop.impl.portal.Screenshot",
+      "org.freedesktop.impl.portal.Wallpaper",
+      "org.freedesktop.impl.portal.Inhibit",
       "org.freedesktop.impl.portal.Session",
       "org.freedesktop.impl.portal.Request",
   };
   static const char* const kAbsentInterfaces[] = {
-      "org.freedesktop.impl.portal.Settings",
-      "org.freedesktop.impl.portal.Inhibit",
-      "org.freedesktop.impl.portal.Wallpaper",
       "org.freedesktop.impl.portal.GlobalShortcuts",
-      "org.freedesktop.impl.portal.PickColor",
   };
   bool xml_ok = xml.rfind("<node>", 0) == 0;
   for (const char* iface : kRequiredInterfaces) {

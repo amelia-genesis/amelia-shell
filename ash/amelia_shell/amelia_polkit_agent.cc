@@ -196,7 +196,9 @@ class PolkitPasswordField final : public ash::SystemTextfield {
   ~PolkitPasswordField() override = default;
 
   bool IsTextEditCommandEnabled(ui::TextEditCommand command) const override {
-    if (command == ui::TextEditCommand::PASTE) {
+    if (command == ui::TextEditCommand::PASTE ||
+        command == ui::TextEditCommand::UNDO ||
+        command == ui::TextEditCommand::REDO) {
       return false;
     }
     return ash::SystemTextfield::IsTextEditCommandEnabled(command);
@@ -204,7 +206,8 @@ class PolkitPasswordField final : public ash::SystemTextfield {
 
   bool IsCommandIdEnabled(int command_id, bool can_paste) const override {
     if (command_id ==
-        std::to_underlying(ui::TouchEditable::MenuCommands::kPaste)) {
+            std::to_underlying(ui::TouchEditable::MenuCommands::kPaste) ||
+        command_id == views::Textfield::kUndo) {
       return false;
     }
     return ash::SystemTextfield::IsCommandIdEnabled(command_id, can_paste);
@@ -212,7 +215,8 @@ class PolkitPasswordField final : public ash::SystemTextfield {
 
   bool IsCommandIdEnabled(int command_id) const override {
     if (command_id ==
-        std::to_underlying(ui::TouchEditable::MenuCommands::kPaste)) {
+            std::to_underlying(ui::TouchEditable::MenuCommands::kPaste) ||
+        command_id == views::Textfield::kUndo) {
       return false;
     }
     return ash::SystemTextfield::IsCommandIdEnabled(command_id);
@@ -379,6 +383,7 @@ class PolkitDialogView final : public views::View,
     status_label_->SetEnabledColor(is_error ? cros_tokens::kCrosSysError
                                             : cros_tokens::kCrosSysOnSurfaceVariant);
     status_label_->SetText(base::UTF8ToUTF16(text));
+    UpdateWidgetHeightIfNeeded();
   }
 
   void ClearAndFocusPassword() {
@@ -386,6 +391,7 @@ class PolkitDialogView final : public views::View,
       password_field_->SetTextInputType(ui::TEXT_INPUT_TYPE_PASSWORD);
       password_field_->SetPlaceholderText(u"Password");
       password_field_->SetText(u"");
+      password_field_->ClearEditHistory();
       password_field_->SetEnabled(true);
       password_field_->SetActive(true);
       password_field_->RequestFocus();
@@ -430,6 +436,7 @@ class PolkitDialogView final : public views::View,
     }
     std::string password = base::UTF16ToUTF8(password_field_->GetText());
     password_field_->SetText(u"");
+    password_field_->ClearEditHistory();
     password_field_->SetEnabled(false);
     if (auth_button_) {
       auth_button_->SetEnabled(false);
@@ -437,6 +444,29 @@ class PolkitDialogView final : public views::View,
     }
     SetStatus(false, "Verifying credentials...");
     on_submit_.Run(std::move(password));
+  }
+
+  void UpdateWidgetHeightIfNeeded() {
+    views::Widget* widget = GetWidget();
+    if (!widget || widget->IsClosed()) {
+      return;
+    }
+    gfx::Rect bounds = widget->GetWindowBoundsInScreen();
+    const int width = bounds.width() > 0 ? bounds.width() : 440;
+    gfx::Rect work_area(0, 0, 1280, 720);
+    if (auto* screen = display::Screen::Get()) {
+      work_area = screen->GetPrimaryDisplay().work_area();
+    }
+    const int max_height = std::max(bounds.height(), work_area.height() - 48);
+    const int desired_height = std::min(
+        max_height, std::max(bounds.height(), GetHeightForWidth(width)));
+    if (desired_height > bounds.height()) {
+      bounds.set_y(std::max(
+          work_area.y(),
+          work_area.y() + (work_area.height() - desired_height) / 2));
+      bounds.set_height(desired_height);
+      widget->SetBounds(bounds);
+    }
   }
 
   base::RepeatingCallback<void(std::string)> on_submit_;
@@ -772,8 +802,8 @@ void AmeliaPolkitAgent::ProcessNextRequest() {
                           weak_factory_.GetWeakPtr()),
       base::BindRepeating(&AmeliaPolkitAgent::SelectIdentity,
                           weak_factory_.GetWeakPtr()),
-      base::BindRepeating(&AmeliaPolkitAgent::CancelActiveRequest,
-                          weak_factory_.GetWeakPtr(),
+      base::BindRepeating(&AmeliaPolkitAgent::CancelActiveRequestIfCookieMatches,
+                          weak_factory_.GetWeakPtr(), active_request_->cookie,
                           std::string("Authentication cancelled by user.")));
   dialog_view_ = contents.get();
 
@@ -794,7 +824,10 @@ void AmeliaPolkitAgent::ProcessNextRequest() {
     work_area = screen->GetPrimaryDisplay().work_area();
   }
   const int width = 440;
-  const int height = active_request_->identities.size() > 1 ? 320 : 280;
+  const int min_height = active_request_->identities.size() > 1 ? 320 : 280;
+  const int max_height = std::max(min_height, work_area.height() - 48);
+  const int preferred_height = dialog_view_->GetHeightForWidth(width) + 24;
+  const int height = std::clamp(preferred_height, min_height, max_height);
   params.bounds =
       gfx::Rect(work_area.x() + (work_area.width() - width) / 2,
                 work_area.y() + (work_area.height() - height) / 2, width,
@@ -821,8 +854,8 @@ void AmeliaPolkitAgent::OnWidgetDestroying(views::Widget* widget) {
   if (!closing_dialog_ && active_request_) {
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE,
-        base::BindOnce(&AmeliaPolkitAgent::CancelActiveRequest,
-                       weak_factory_.GetWeakPtr(),
+        base::BindOnce(&AmeliaPolkitAgent::CancelActiveRequestIfCookieMatches,
+                       weak_factory_.GetWeakPtr(), active_request_->cookie,
                        std::string("Authentication dialog closed.")));
   }
 }
@@ -947,6 +980,15 @@ void AmeliaPolkitAgent::CancelActiveRequest(const std::string& reason) {
     helper_session_.reset();
   }
   FinishActiveRequest(RequestOutcome::kCancelled, reason);
+}
+
+void AmeliaPolkitAgent::CancelActiveRequestIfCookieMatches(
+    const std::string& cookie,
+    const std::string& reason) {
+  if (!active_request_ || active_request_->cookie != cookie) {
+    return;
+  }
+  CancelActiveRequest(reason);
 }
 
 void AmeliaPolkitAgent::CloseActiveDialog() {

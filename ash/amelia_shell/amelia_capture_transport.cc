@@ -28,18 +28,18 @@ constexpr size_t kMaxClients = 8;
 int CaptureTimeoutMs() {
   const char* value = std::getenv("AMELIA_PORTAL_REQUEST_TIMEOUT_MS");
   if (value == nullptr || value[0] == '\0') {
-    return 5000;
+    return 60000;
   }
   char* end = nullptr;
   long parsed = std::strtol(value, &end, 10);
   if (end == value || *end != '\0') {
-    return 5000;
+    return 60000;
   }
   if (parsed < 50) {
     parsed = 50;
   }
-  if (parsed > 60000) {
-    parsed = 60000;
+  if (parsed > 120000) {
+    parsed = 120000;
   }
   return static_cast<int>(parsed);
 }
@@ -140,7 +140,7 @@ bool AmeliaCaptureTransport::Start(const base::FilePath& session_dir) {
 
 void AmeliaCaptureTransport::Stop() {
   weak_factory_.InvalidateWeakPtrs();
-  ++capture_generation_;
+  ++lock_generation_;
   CloseAllClients();
   watcher_.reset();
   listen_fd_.reset();
@@ -163,7 +163,7 @@ void AmeliaCaptureTransport::SetLocked(bool locked) {
   if (!locked) {
     return;
   }
-  ++capture_generation_;
+  ++lock_generation_;
   for (auto& [fd, client] : clients_) {
     if (client->awaiting_capture) {
       send(fd, "ERR locked\n", 11, MSG_NOSIGNAL | MSG_DONTWAIT);
@@ -194,7 +194,6 @@ void AmeliaCaptureTransport::CloseClient(int fd) {
   }
   CancelCallback cancel;
   if (found->second->awaiting_capture) {
-    ++capture_generation_;
     cancel = std::move(found->second->cancel_callback);
   }
   clients_.erase(found);
@@ -234,7 +233,6 @@ void AmeliaCaptureTransport::OnClientTimeout(int fd) {
   }
   CancelCallback cancel;
   if (found->second->awaiting_capture) {
-    ++capture_generation_;
     cancel = std::move(found->second->cancel_callback);
   }
   if (cancel) {
@@ -302,8 +300,9 @@ void AmeliaCaptureTransport::HandleCaptureRequest(int fd) {
     return;
   }
   client.awaiting_capture = true;
-  uint64_t generation = ++capture_generation_;
+  uint64_t generation = ++next_capture_generation_;
   client.capture_generation = generation;
+  client.lock_generation_at_start = lock_generation_;
   Client* client_ptr = &client;
   const bool is_stream = client.request == "stream\n";
   const bool consent_granted =
@@ -331,7 +330,7 @@ void AmeliaCaptureTransport::OnCaptureResult(int fd,
   }
   auto& client = *found->second;
   if (!client.awaiting_capture || client.capture_generation != generation ||
-      generation != capture_generation_) {
+      client.lock_generation_at_start != lock_generation_) {
     return;
   }
   if (locked_) {

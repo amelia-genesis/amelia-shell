@@ -12,6 +12,7 @@
 #include <string_view>
 #include <vector>
 
+#include "ash/accessibility/accessibility_controller.h"
 #include "ash/shell.h"
 #include "ash/style/color_util.h"
 #include "ash/style/dark_light_mode_controller_impl.h"
@@ -337,6 +338,7 @@ std::string SerializeThemeTokensJson(const ThemeTokensPayload& payload) {
   root.Set("generation", static_cast<double>(payload.generation));
   root.Set("updated_at_ms", static_cast<double>(payload.updated_at_ms));
   root.Set("dark", payload.dark);
+  root.Set("high_contrast", payload.high_contrast);
   root.Set("ui_font", payload.ui_font);
   root.Set("ui_font_size", payload.ui_font_size);
   root.Set("mono_font", payload.mono_font);
@@ -421,6 +423,10 @@ void AmeliaThemeSync::Initialize() {
   if (dark_light_controller_) {
     dark_light_controller_->AddObserver(this);
   }
+  accessibility_controller_ = ash::Shell::Get()->accessibility_controller();
+  if (accessibility_controller_) {
+    accessibility_controller_->AddObserver(this);
+  }
   ScheduleSync();
 }
 
@@ -434,10 +440,23 @@ void AmeliaThemeSync::Shutdown() {
     dark_light_controller_->RemoveObserver(this);
     dark_light_controller_ = nullptr;
   }
+  if (accessibility_controller_) {
+    accessibility_controller_->RemoveObserver(this);
+    accessibility_controller_ = nullptr;
+  }
 }
 
 void AmeliaThemeSync::ForceSync() {
   SyncNow();
+}
+
+AppearanceState AmeliaThemeSync::GetCurrentAppearance() const {
+  return current_appearance_;
+}
+
+void AmeliaThemeSync::SetAppearanceChangedCallback(
+    AppearanceChangedCallback callback) {
+  appearance_changed_callback_ = std::move(callback);
 }
 
 void AmeliaThemeSync::OnColorProviderChanged() {
@@ -451,6 +470,17 @@ void AmeliaThemeSync::OnColorPaletteChanging(
 
 void AmeliaThemeSync::OnColorModeChanged(bool dark_mode_enabled) {
   ScheduleSync();
+}
+
+void AmeliaThemeSync::OnAccessibilityStatusChanged() {
+  ScheduleSync();
+}
+
+void AmeliaThemeSync::OnAccessibilityControllerShutdown() {
+  if (accessibility_controller_) {
+    accessibility_controller_->RemoveObserver(this);
+    accessibility_controller_ = nullptr;
+  }
 }
 
 void AmeliaThemeSync::ScheduleSync() {
@@ -481,6 +511,9 @@ void AmeliaThemeSync::SyncNow() {
 
   const bool is_dark =
       dark_light_controller_ && dark_light_controller_->IsDarkModeEnabled();
+  const bool high_contrast =
+      accessibility_controller_ &&
+      accessibility_controller_->high_contrast().enabled();
   const base::FilePath config_home = GetXdgConfigHome();
   std::string ui_font = "Roboto";
   int ui_font_size = 12;
@@ -724,6 +757,7 @@ void AmeliaThemeSync::SyncNow() {
   tokens.generation = ++generation_;
   tokens.updated_at_ms = base::Time::Now().InMillisecondsSinceUnixEpoch();
   tokens.dark = is_dark;
+  tokens.high_contrast = high_contrast;
   tokens.ui_font = ui_font;
   tokens.ui_font_size = ui_font_size;
   tokens.mono_font = mono_font;
@@ -754,6 +788,20 @@ void AmeliaThemeSync::SyncNow() {
                                           primary, error_color, positive,
                                           warning);
   WriteThemeTokensFile(shell_config.Append("theme-tokens.json"), tokens);
+
+  AppearanceState next_appearance;
+  next_appearance.color_scheme = is_dark ? 1u : 2u;
+  next_appearance.accent_r = static_cast<double>(SkColorGetR(primary)) / 255.0;
+  next_appearance.accent_g = static_cast<double>(SkColorGetG(primary)) / 255.0;
+  next_appearance.accent_b = static_cast<double>(SkColorGetB(primary)) / 255.0;
+  next_appearance.contrast = high_contrast ? 1u : 0u;
+  const bool appearance_changed =
+      !has_emitted_appearance_ || next_appearance != current_appearance_;
+  current_appearance_ = next_appearance;
+  has_emitted_appearance_ = true;
+  if (appearance_changed && appearance_changed_callback_) {
+    appearance_changed_callback_.Run(current_appearance_);
+  }
 
   std::vector<std::vector<std::string>> gsettings_cmds = {
       {"gsettings", "set", "org.gnome.desktop.interface", "color-scheme",

@@ -118,42 +118,52 @@ time.sleep(30)
 
     def test_portal_advertisement_and_fallback_routes(self):
         portal = (ROOT / "third_party/xdg-desktop-portal-ash/ash.portal").read_text()
-        interfaces = portal.split("Interfaces=", 1)[1].splitlines()[0].rstrip(";").split(";")
-        self.assertEqual(interfaces, ["org.freedesktop.impl.portal.ScreenCast"])
+        interfaces = set(filter(None, portal.split("Interfaces=", 1)[1].splitlines()[0].rstrip(";").split(";")))
+        self.assertEqual(
+            interfaces,
+            {
+                "org.freedesktop.impl.portal.ScreenCast",
+                "org.freedesktop.impl.portal.Settings",
+                "org.freedesktop.impl.portal.Screenshot",
+                "org.freedesktop.impl.portal.Wallpaper",
+                "org.freedesktop.impl.portal.Inhibit",
+            },
+        )
         routes = (ROOT / "third_party/xdg-desktop-portal-ash/ash-portals.conf").read_text()
         self.assertIn("default=gtk", routes)
         self.assertIn("org.freedesktop.impl.portal.FileChooser=gtk", routes)
         self.assertIn("org.freedesktop.impl.portal.AppChooser=gtk", routes)
         self.assertIn("org.freedesktop.impl.portal.ScreenCast=ash", routes)
+        self.assertIn("org.freedesktop.impl.portal.Settings=ash;gtk", routes)
+        self.assertIn("org.freedesktop.impl.portal.Screenshot=ash", routes)
+        self.assertIn("org.freedesktop.impl.portal.Wallpaper=ash", routes)
+        self.assertIn("org.freedesktop.impl.portal.Inhibit=ash", routes)
         for unsupported_route in (
-            "org.freedesktop.impl.portal.Settings=",
-            "org.freedesktop.impl.portal.Screenshot=",
             "org.freedesktop.impl.portal.GlobalShortcuts=",
-            "org.freedesktop.impl.portal.Inhibit=",
-            "org.freedesktop.impl.portal.Wallpaper=",
             "org.freedesktop.impl.portal.AppChooser=ash",
         ):
             self.assertNotIn(unsupported_route, routes)
         settings = json.loads((ROOT / "docs/amelia/capabilities.json").read_text())
         self.assertEqual(settings["schema_version"], 1)
         expected_states = {
-            "portal.settings": "unavailable",
-            "portal.screenshot": "unavailable",
+            "portal.settings": "unverified",
+            "portal.screenshot": "unverified",
             "portal.screencast": "unverified",
             "portal.global-shortcuts": "unavailable",
-            "portal.inhibit": "unavailable",
-            "portal.wallpaper": "unavailable",
+            "portal.inhibit": "unverified",
+            "portal.wallpaper": "unverified",
             "portal.file-chooser": "unverified",
             "portal.app-chooser": "unverified",
         }
         for capability_id, state in expected_states.items():
             entry = next(item for item in settings["capabilities"] if item["id"] == capability_id)
             self.assertEqual(entry["state"], state)
-        screencast = next(item for item in settings["capabilities"] if item["id"] == "portal.screencast")
-        self.assertTrue(screencast["provider"])
-        self.assertTrue(screencast["evidence"])
-        for path in screencast["evidence"]:
-            self.assertTrue((ROOT / path).exists(), path)
+        for capability_id in ("portal.screencast", "portal.settings", "portal.screenshot", "portal.wallpaper", "portal.inhibit"):
+            item = next(entry for entry in settings["capabilities"] if entry["id"] == capability_id)
+            self.assertTrue(item["provider"])
+            self.assertTrue(item["evidence"])
+            for path in item["evidence"]:
+                self.assertTrue((ROOT / path).exists(), path)
 
     def test_provenance_is_not_guessed(self):
         baseline = json.loads((ROOT / "docs/amelia/upstream-baseline.json").read_text())
@@ -215,8 +225,14 @@ with pathlib.Path(sys.argv[2]).open("w+") as log:
         xml = ET.fromstring(ast.literal_eval(introspection.stdout)[0])
         interfaces = {item.attrib["name"] for item in xml.findall("interface")}
         assert interfaces == {
+            "org.freedesktop.DBus.Peer",
             "org.freedesktop.DBus.Introspectable",
+            "org.freedesktop.DBus.Properties",
             "org.freedesktop.impl.portal.ScreenCast",
+            "org.freedesktop.impl.portal.Settings",
+            "org.freedesktop.impl.portal.Screenshot",
+            "org.freedesktop.impl.portal.Wallpaper",
+            "org.freedesktop.impl.portal.Inhibit",
             "org.freedesktop.impl.portal.Session",
             "org.freedesktop.impl.portal.Request",
         }, interfaces
@@ -226,21 +242,38 @@ with pathlib.Path(sys.argv[2]).open("w+") as log:
             for method in iface.findall("method")
         }
         assert methods == {
+            ("org.freedesktop.DBus.Peer", "Ping"),
             ("org.freedesktop.DBus.Introspectable", "Introspect"),
+            ("org.freedesktop.DBus.Properties", "Get"),
+            ("org.freedesktop.DBus.Properties", "GetAll"),
             ("org.freedesktop.impl.portal.ScreenCast", "CreateSession"),
             ("org.freedesktop.impl.portal.ScreenCast", "SelectSources"),
             ("org.freedesktop.impl.portal.ScreenCast", "Start"),
+            ("org.freedesktop.impl.portal.Settings", "Read"),
+            ("org.freedesktop.impl.portal.Settings", "ReadOne"),
+            ("org.freedesktop.impl.portal.Settings", "ReadAll"),
+            ("org.freedesktop.impl.portal.Screenshot", "Screenshot"),
+            ("org.freedesktop.impl.portal.Screenshot", "PickColor"),
+            ("org.freedesktop.impl.portal.Wallpaper", "SetWallpaperURI"),
+            ("org.freedesktop.impl.portal.Inhibit", "Inhibit"),
             ("org.freedesktop.impl.portal.Session", "Close"),
             ("org.freedesktop.impl.portal.Request", "Close"),
         }, methods
-        for removed in (
-            "org.freedesktop.impl.portal.Settings",
-            "org.freedesktop.impl.portal.Screenshot",
-            "org.freedesktop.impl.portal.Inhibit",
-            "org.freedesktop.impl.portal.Wallpaper",
-            "org.freedesktop.impl.portal.GlobalShortcuts",
+        assert "org.freedesktop.impl.portal.GlobalShortcuts" not in interfaces
+        for iface, expected_ver in (
+            ("org.freedesktop.impl.portal.ScreenCast", 6),
+            ("org.freedesktop.impl.portal.Settings", 2),
+            ("org.freedesktop.impl.portal.Screenshot", 2),
+            ("org.freedesktop.impl.portal.Wallpaper", 1),
+            ("org.freedesktop.impl.portal.Inhibit", 1),
         ):
-            assert removed not in interfaces, removed
+            ver = subprocess.run(
+                base + ["org.freedesktop.DBus.Properties.Get", iface, "version"],
+                text=True,
+                capture_output=True,
+                timeout=2,
+            )
+            assert ver.returncode == 0 and f"uint32 {expected_ver}" in ver.stdout, (iface, ver.stdout, ver.stderr)
         created = subprocess.run(
             base + [
                 "org.freedesktop.impl.portal.ScreenCast.CreateSession",
@@ -255,15 +288,9 @@ with pathlib.Path(sys.argv[2]).open("w+") as log:
         )
         assert created.returncode == 0, (created.stdout, created.stderr)
         calls = {
-            "Settings.Read": ["org.freedesktop.appearance", "color-scheme"],
-            "Settings.ReadAll": ["['org.freedesktop.appearance']"],
-            "Screenshot.Screenshot": ["/request", "test.app", "", "{}"],
-            "Screenshot.PickColor": ["/request", "test.app", "", "{}"],
             "GlobalShortcuts.CreateSession": ["/request", "/session", "test.app", "{}"],
             "GlobalShortcuts.BindShortcuts": ["/request", "/session", "[]", "", "{}"],
             "GlobalShortcuts.ListShortcuts": ["/request", "/session"],
-            "Inhibit.Inhibit": ["/request", "test.app", "", "uint32 1", "{}"],
-            "Wallpaper.SetWallpaperURI": ["/request", "test.app", "", "file:///tmp/wallpaper", "{}"],
         }
         for method, args in calls.items():
             reply = subprocess.run(base + ["org.freedesktop.impl.portal." + method, *args], text=True, capture_output=True, timeout=2)

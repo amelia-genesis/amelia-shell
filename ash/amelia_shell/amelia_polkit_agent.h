@@ -90,6 +90,8 @@ class AmeliaPolkitAgent final : public views::WidgetObserver {
   void SubmitPassword(std::string password);
   void SelectIdentity(size_t index);
   void CancelActiveRequest(const std::string& reason);
+  void CancelActiveRequestIfCookieMatches(const std::string& cookie,
+                                          const std::string& reason);
   void CloseActiveDialog();
   void FinishActiveRequest(RequestOutcome outcome, const std::string& reason);
 

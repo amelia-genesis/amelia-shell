@@ -744,7 +744,9 @@ notify_helpers_ready true
 export AMELIA_HELPERS_READY=1
 
 if [[ "${AMELIA_START_PORTALS:-1}" != "0" ]] && [[ -x "$PORTAL_ASH_BIN" ]] && [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
-  start_helper portal 0 "$PORTAL_ASH_BIN"
+  PORTAL_LOG="$STATE_DIR/xdg-desktop-portal-ash.log"
+  [[ -f "$PORTAL_LOG" ]] && mv -f "$PORTAL_LOG" "$PORTAL_LOG.old"
+  start_helper portal 0 bash -c 'exec "$1" 2>>"$2"' _ "$PORTAL_ASH_BIN" "$PORTAL_LOG"
   PORTAL_PID="$LAST_HELPER_PID"
   sleep 0.2
   if helper_alive "$PORTAL_PID"; then

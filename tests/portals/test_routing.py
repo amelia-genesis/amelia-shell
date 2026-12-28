@@ -38,7 +38,8 @@ GTK_PORTAL_DESCRIPTOR = (
     "[portal]\n"
     f"DBusName={GTK_NAME}\n"
     "Interfaces=org.freedesktop.impl.portal.FileChooser;"
-    "org.freedesktop.impl.portal.AppChooser;\n"
+    "org.freedesktop.impl.portal.AppChooser;"
+    "org.freedesktop.impl.portal.Settings;\n"
     "UseIn=gnome\n"
 )
 
@@ -399,6 +400,37 @@ class PortalRoutingTest(unittest.TestCase):
                     signature="sv",
                 )
 
+            @dbus.service.method(
+                "org.freedesktop.impl.portal.Settings",
+                in_signature="ss",
+                out_signature="v",
+            )
+            def Read(self, namespace, key):
+                if (
+                    str(namespace) == "org.gnome.desktop.interface"
+                    and str(key) == "font-name"
+                ):
+                    return dbus.String("Roboto 10")
+                raise dbus.exceptions.DBusException(
+                    "Not found", name="org.freedesktop.portal.Error.NotFound"
+                )
+
+            @dbus.service.method(
+                "org.freedesktop.impl.portal.Settings",
+                in_signature="as",
+                out_signature="a{sa{sv}}",
+            )
+            def ReadAll(self, namespaces):
+                return dbus.Dictionary(
+                    {
+                        "org.gnome.desktop.interface": dbus.Dictionary(
+                            {"font-name": dbus.String("Roboto 10")},
+                            signature="sv",
+                        )
+                    },
+                    signature="sa{sv}",
+                )
+
         self.gtk_object = FakeGtkBackend(connection, PORTAL_PATH)
         self.addCleanup(self.release_gtk_name)
         self.wait_until(
@@ -643,6 +675,25 @@ class PortalRoutingTest(unittest.TestCase):
         else:
             self.assertIn("error", create_state, create_state)
         self.assertEqual(self.gtk_calls[0]["title"], "Open")
+
+    def test_settings_chains_ash_and_gtk(self):
+        self.start_capture_peer()
+        self.start_pipewire()
+        self.start_ash_backend()
+        self.start_fake_gtk_backend()
+        connection = self.start_frontend()
+        settings = self.dbus.Interface(
+            connection.get_object(PORTAL_SERVICE, PORTAL_PATH, introspect=False),
+            "org.freedesktop.portal.Settings",
+        )
+        scheme = settings.Read(
+            "org.freedesktop.appearance", "color-scheme", timeout=5
+        )
+        self.assertIn(int(scheme), (0, 1, 2))
+        font_name = settings.Read(
+            "org.gnome.desktop.interface", "font-name", timeout=5
+        )
+        self.assertEqual(str(font_name), "Roboto 10")
 
 
 if __name__ == "__main__":

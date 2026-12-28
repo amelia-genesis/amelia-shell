@@ -64,6 +64,7 @@ class AmeliaCaptureTransport {
     bool awaiting_capture = false;
     bool stream_consent_granted = false;
     uint64_t capture_generation = 0;
+    uint64_t lock_generation_at_start = 0;
     CancelCallback cancel_callback;
   };
 
@@ -88,7 +89,8 @@ class AmeliaCaptureTransport {
   std::map<int, std::unique_ptr<Client>> clients_;
   dev_t socket_device_ = 0;
   ino_t socket_inode_ = 0;
-  uint64_t capture_generation_ = 0;
+  uint64_t next_capture_generation_ = 0;
+  uint64_t lock_generation_ = 0;
   bool locked_ = false;
   base::WeakPtrFactory<AmeliaCaptureTransport> weak_factory_{this};
 };

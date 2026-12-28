@@ -157,6 +157,8 @@ executable("amelia_shell") {
     "amelia_polkit_agent.h",
     "amelia_polkit_helper.cc",
     "amelia_polkit_helper.h",
+    "amelia_portal_bridge.cc",
+    "amelia_portal_bridge.h",
     "amelia_power_client.cc",
     "amelia_power_client.h",
     "amelia_settings_client.cc",

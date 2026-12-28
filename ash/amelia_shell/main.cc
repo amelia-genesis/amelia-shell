@@ -32,6 +32,7 @@
 #include "ash/amelia_shell/amelia_personalization_store.h"
 #include "ash/amelia_shell/amelia_personalization_window.h"
 #include "ash/amelia_shell/amelia_polkit_agent.h"
+#include "ash/amelia_shell/amelia_portal_bridge.h"
 #include "ash/amelia_shell/amelia_power_client.h"
 #include "ash/amelia_shell/amelia_session_lock.h"
 #include "ash/amelia_shell/amelia_settings_window.h"
@@ -107,6 +108,7 @@
 #include "base/process/launch.h"
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/system/system_monitor.h"
 #include "base/task/single_thread_task_executor.h"
@@ -1390,9 +1392,12 @@ class AmeliaCaptureConsentView final : public views::WidgetDelegate,
 
  private:
   void Accept() {
-    Resolve(true);
+    base::OnceCallback<void(bool)> done = std::move(on_done_);
     if (GetWidget()) {
       GetWidget()->Close();
+    }
+    if (done) {
+      std::move(done).Run(true);
     }
   }
 
@@ -1430,11 +1435,10 @@ void CancelAmeliaCaptureConsentDialog() {
 uint64_t ShowAmeliaCaptureConsentDialog(
     base::OnceCallback<void(bool)> on_done,
     ash::amelia::AmeliaCaptureTransport::CaptureKind kind) {
-  if (!ash::Shell::HasInstance()) {
+  if (!ash::Shell::HasInstance() || g_capture_consent_widget) {
     std::move(on_done).Run(false);
     return 0;
   }
-  CancelAmeliaCaptureConsentDialog();
   LOG(INFO) << "Amelia capture consent requested.";
   gfx::Rect work_area(0, 0, 1280, 720);
   if (auto* screen = display::Screen::Get()) {
@@ -1532,6 +1536,10 @@ class AmeliaSessionLockUi final : public ash::amelia::AmeliaSessionLock::LockUi 
 
   void SetShellIpc(ash::amelia::AmeliaShellIpc* ipc) { shell_ipc_ = ipc; }
 
+  void SetPortalBridge(ash::amelia::AmeliaPortalBridge* bridge) {
+    portal_bridge_ = bridge;
+  }
+
   void SetSessionLocked(bool locked) override {
     session_client_->SetSessionState(
         locked ? session_manager::SessionState::LOCKED
@@ -1542,6 +1550,9 @@ class AmeliaSessionLockUi final : public ash::amelia::AmeliaSessionLock::LockUi 
     }
     if (capture_transport_) {
       capture_transport_->SetLocked(locked);
+    }
+    if (portal_bridge_) {
+      portal_bridge_->SetLocked(locked);
     }
     if (shell_ipc_) {
       shell_ipc_->SetLocked(locked);
@@ -1564,6 +1575,7 @@ class AmeliaSessionLockUi final : public ash::amelia::AmeliaSessionLock::LockUi 
  private:
   raw_ptr<AmeliaSessionControllerClient> session_client_;
   raw_ptr<ash::amelia::AmeliaCaptureTransport> capture_transport_ = nullptr;
+  raw_ptr<ash::amelia::AmeliaPortalBridge> portal_bridge_ = nullptr;
   raw_ptr<ash::amelia::AmeliaShellIpc> shell_ipc_ = nullptr;
 };
 
@@ -1833,6 +1845,45 @@ void HandleTerminationSignal(int sig) {
   }
 }
 
+std::string ReadInitialKeyboardLayout() {
+  std::string contents;
+  if (!base::ReadFileToString(base::FilePath("/etc/default/keyboard"),
+                              &contents)) {
+    return "us";
+  }
+  std::string layout;
+  std::string variant;
+  for (std::string_view raw_line :
+       base::SplitStringPiece(contents, "\n", base::TRIM_WHITESPACE,
+                              base::SPLIT_WANT_NONEMPTY)) {
+    if (raw_line.starts_with('#')) {
+      continue;
+    }
+    if (raw_line.starts_with("XKBLAYOUT=")) {
+      layout = std::string(
+          base::TrimString(raw_line.substr(10), "\"'", base::TRIM_ALL));
+    } else if (raw_line.starts_with("XKBVARIANT=")) {
+      variant = std::string(
+          base::TrimString(raw_line.substr(11), "\"'", base::TRIM_ALL));
+    }
+  }
+  if (size_t comma = layout.find(','); comma != std::string::npos) {
+    layout.resize(comma);
+  }
+  layout = std::string(base::TrimWhitespaceASCII(layout, base::TRIM_ALL));
+  if (size_t comma = variant.find(','); comma != std::string::npos) {
+    variant.resize(comma);
+  }
+  variant = std::string(base::TrimWhitespaceASCII(variant, base::TRIM_ALL));
+  if (layout.empty()) {
+    return "us";
+  }
+  if (!variant.empty()) {
+    return layout + "(" + variant + ")";
+  }
+  return layout;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1967,6 +2018,26 @@ int main(int argc, char** argv) {
   ash::input_method::InputMethodManager::Initialize(
       new AmeliaInputMethodManager(
           ui::OzonePlatform::GetInstance()->GetInputController()));
+  if (ui::OzonePlatform::GetInstance()->GetInputController()) {
+    std::string initial_layout = ReadInitialKeyboardLayout();
+    ash::input_method::InputMethodManager::Get()
+        ->GetImeKeyboard()
+        ->SetCurrentKeyboardLayoutByName(
+            initial_layout,
+            base::BindOnce(
+                [](std::string tried_layout, bool success) {
+                  if (!success && tried_layout != "us") {
+                    if (auto* imm =
+                            ash::input_method::InputMethodManager::Get()) {
+                      if (auto* kb = imm->GetImeKeyboard()) {
+                        kb->SetCurrentKeyboardLayoutByName("us",
+                                                           base::DoNothing());
+                      }
+                    }
+                  }
+                },
+                initial_layout));
+  }
 
   scoped_refptr<dbus::Bus> system_bus;
   if (!use_fake_dbus && !floss::features::IsFlossEnabled() &&
@@ -2128,7 +2199,12 @@ int main(int argc, char** argv) {
                                            gfx::Size());
                     return;
                   }
-                  StartAmeliaCaptureRequest(manager, std::move(shared));
+                  base::SingleThreadTaskRunner::GetCurrentDefault()
+                      ->PostDelayedTask(
+                          FROM_HERE,
+                          base::BindOnce(&StartAmeliaCaptureRequest, manager,
+                                         std::move(shared)),
+                          base::Milliseconds(60));
                 },
                 manager, shared),
             kind);
@@ -2153,6 +2229,21 @@ int main(int argc, char** argv) {
   if (system_bus && !use_fake_dbus) {
     polkit_agent->Start(system_bus);
   }
+  scoped_refptr<dbus::Bus> session_bus;
+  if (!use_fake_dbus) {
+    const char* session_bus_addr = std::getenv("DBUS_SESSION_BUS_ADDRESS");
+    if (session_bus_addr && *session_bus_addr) {
+      dbus::Bus::Options session_bus_options;
+      session_bus_options.bus_type = dbus::Bus::SESSION;
+      session_bus_options.connection_type = dbus::Bus::PRIVATE;
+      session_bus_options.dbus_task_runner = io_thread.task_runner();
+      session_bus_options.disconnected_callback = base::DoNothing();
+      session_bus =
+          base::MakeRefCounted<dbus::Bus>(std::move(session_bus_options));
+    }
+  }
+  auto portal_bridge = std::make_unique<ash::amelia::AmeliaPortalBridge>();
+  session_lock_ui->SetPortalBridge(portal_bridge.get());
   auto session_lock = std::make_unique<ash::amelia::AmeliaSessionLock>(
       session_lock_ui.get(), logind_client.get(),
       login_client->authenticator());
@@ -2175,8 +2266,17 @@ int main(int argc, char** argv) {
       },
       base::Unretained(shelf_controller.get())));
   wallpaper_manager->Initialize(shell->wallpaper_controller(), account_id,
-                                user_data_dir);
+                                ash::amelia::GetAmeliaConfigDir());
   theme_sync->Initialize();
+  theme_sync->SetAppearanceChangedCallback(base::BindRepeating(
+      &ash::amelia::AmeliaPortalBridge::NotifyAppearanceChanged,
+      base::Unretained(portal_bridge.get())));
+  if (session_bus && !use_fake_dbus) {
+    portal_bridge->Start(
+        session_bus,
+        static_cast<viz::mojom::FrameSinkManager*>(context_factory.get()),
+        theme_sync.get(), wallpaper_manager.get());
+  }
   network_config->Start();
   ash::amelia::ApplyLauncherLogoFromSettings();
 
@@ -2349,7 +2449,10 @@ int main(int argc, char** argv) {
   sig_watcher.reset();
   CancelAmeliaCaptureConsentDialog();
   session_lock_ui->SetShellIpc(nullptr);
+  session_lock_ui->SetPortalBridge(nullptr);
   session_lock_ui->SetCaptureTransport(nullptr);
+  portal_bridge->Stop();
+  theme_sync->SetAppearanceChangedCallback(base::NullCallback());
   capture_transport.Stop();
   shell_ipc.Stop();
   g_signal_pipe_write_fd = -1;
@@ -2364,6 +2467,11 @@ int main(int argc, char** argv) {
   session_lock.reset();
   polkit_agent->Stop();
   polkit_agent.reset();
+  portal_bridge.reset();
+  if (session_bus) {
+    session_bus->ShutdownOnDBusThreadAndBlock();
+    session_bus.reset();
+  }
   logind_client.reset();
   session_lock_ui.reset();
   if (ash::LockScreen::HasInstance()) {

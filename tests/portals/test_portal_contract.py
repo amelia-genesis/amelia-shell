@@ -595,6 +595,7 @@ class PortalContractTest(unittest.TestCase):
         results = self.assert_response(state, 0, 1)
         uri = str(results["uri"])
         self.assertTrue(uri.startswith("file://"), uri)
+        self.assertTrue(uri.endswith(".png"), uri)
         path = pathlib.Path(urllib.parse.unquote(uri[len("file://") :]))
         self.assertTrue(path.is_file(), path)
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
@@ -640,6 +641,258 @@ class PortalContractTest(unittest.TestCase):
         self.assertTrue(self.bus.name_has_owner(BUS_NAME))
         peer = self.bus.get_object(BUS_NAME, PORTAL_PATH, introspect=False)
         self.dbus.Interface(peer, "org.freedesktop.DBus.Peer").Ping(timeout=2)
+
+    def start_extra_bus(self, name="sysbus"):
+        bus_path = self.base / name
+        config_path = self.base / f"{name}.conf"
+        config_path.write_text(
+            "<!DOCTYPE busconfig PUBLIC "
+            '"-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN" '
+            '"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">\n'
+            "<busconfig>\n"
+            "  <type>session</type>\n"
+            f"  <listen>unix:path={bus_path}</listen>\n"
+            "  <auth>EXTERNAL</auth>\n"
+            '  <policy context="default">\n'
+            '    <allow send_destination="*" eavesdrop="true"/>\n'
+            '    <allow eavesdrop="true"/>\n'
+            '    <allow own="*"/>\n'
+            "  </policy>\n"
+            "</busconfig>\n"
+        )
+        bus_log = open(self.base / f"{name}.log", "wb")
+        try:
+            proc = subprocess.Popen(
+                [self.dbus_daemon, "--config-file", str(config_path), "--nofork"],
+                stdout=subprocess.DEVNULL,
+                stderr=bus_log,
+                start_new_session=True,
+            )
+        finally:
+            bus_log.close()
+        self.addCleanup(self.terminate, proc)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                self.fail(f"extra dbus-daemon {name} exited early")
+            if bus_path.exists():
+                break
+            time.sleep(0.02)
+        if not bus_path.exists():
+            self.fail(f"extra dbus-daemon {name} did not create socket")
+        return f"unix:path={bus_path}"
+
+    def start_mock_bridge(self, auto_reply=True):
+        dbus = self.dbus
+        import dbus.service
+        conn = self.open_connection()
+        state = {"cancelled": [], "wallpaper_calls": [], "pick_calls": [], "obj": None, "name": None}
+        state["name"] = dbus.service.BusName("org.amelia.Shell.PortalBridge", conn)
+
+        class MockBridge(dbus.service.Object):
+            def __init__(self):
+                super().__init__(conn, "/org/amelia/Shell/PortalBridge")
+                self.color_scheme = dbus.UInt32(1)
+                self.accent = (0.2, 0.4, 0.8)
+                self.contrast = dbus.UInt32(1)
+
+            @dbus.service.method("org.amelia.Shell.PortalBridge", in_signature="", out_signature="udddu")
+            def GetAppearance(self):
+                return (
+                    self.color_scheme,
+                    dbus.Double(self.accent[0]),
+                    dbus.Double(self.accent[1]),
+                    dbus.Double(self.accent[2]),
+                    self.contrast,
+                )
+
+            @dbus.service.method("org.amelia.Shell.PortalBridge", in_signature="ss", out_signature="uddd")
+            def PickColor(self, handle, app_id):
+                state["pick_calls"].append((str(handle), str(app_id)))
+                if auto_reply:
+                    return (dbus.UInt32(0), dbus.Double(0.25), dbus.Double(0.5), dbus.Double(0.75))
+                time.sleep(1.5)
+                return (dbus.UInt32(1), dbus.Double(0.0), dbus.Double(0.0), dbus.Double(0.0))
+
+            @dbus.service.method("org.amelia.Shell.PortalBridge", in_signature="ssssb", out_signature="u")
+            def SetWallpaper(self, handle, app_id, uri, set_on, show_preview):
+                state["wallpaper_calls"].append((str(handle), str(app_id), str(uri), str(set_on), bool(show_preview)))
+                if auto_reply:
+                    return dbus.UInt32(0)
+                time.sleep(1.5)
+                return dbus.UInt32(1)
+
+            @dbus.service.method("org.amelia.Shell.PortalBridge", in_signature="s", out_signature="")
+            def CancelRequest(self, handle):
+                state["cancelled"].append(str(handle))
+
+            @dbus.service.signal("org.amelia.Shell.PortalBridge", signature="udddu")
+            def AppearanceChanged(self, scheme, r, g, b, contrast):
+                pass
+
+        state["obj"] = MockBridge()
+        self.addCleanup(lambda: state.update({"obj": None, "name": None}))
+        self.wait_until(lambda: conn.name_has_owner("org.amelia.Shell.PortalBridge"), 3, "mock bridge failed to register")
+        return state
+
+    def test_settings_properties_and_live_signal(self):
+        self.start_harness(5000)
+        bridge = self.start_mock_bridge()
+        self.wait_until(
+            lambda: int(
+                self.dbus.Interface(
+                    self.bus.get_object(BUS_NAME, PORTAL_PATH, introspect=False),
+                    "org.freedesktop.impl.portal.Settings",
+                ).Read("org.freedesktop.appearance", "color-scheme", timeout=2)
+            )
+            == 1,
+            4,
+            "settings did not sync initial color-scheme from bridge",
+        )
+        props = self.dbus.Interface(
+            self.bus.get_object(BUS_NAME, PORTAL_PATH, introspect=False),
+            "org.freedesktop.DBus.Properties",
+        )
+        self.assertEqual(int(props.Get("org.freedesktop.impl.portal.Settings", "version", timeout=2)), 2)
+        settings = self.dbus.Interface(
+            self.bus.get_object(BUS_NAME, PORTAL_PATH, introspect=False),
+            "org.freedesktop.impl.portal.Settings",
+        )
+        accent = settings.ReadOne("org.freedesktop.appearance", "accent-color", timeout=2)
+        self.assertEqual(len(accent), 3)
+        self.assertAlmostEqual(float(accent[0]), 0.2, places=3)
+        all_vals = settings.ReadAll(["org.freedesktop.*"], timeout=2)
+        self.assertIn("org.freedesktop.appearance", all_vals)
+        self.assertEqual(int(all_vals["org.freedesktop.appearance"]["contrast"]), 1)
+        with self.assertRaises(self.dbus.exceptions.DBusException) as ctx:
+            settings.Read("org.freedesktop.appearance", "missing-key", timeout=2)
+        self.assertEqual(ctx.exception.get_dbus_name(), "org.freedesktop.portal.Error.NotFound")
+        changed = []
+        self.bus.add_signal_receiver(
+            lambda ns, key, val: changed.append((str(ns), str(key), int(val))),
+            signal_name="SettingChanged",
+            dbus_interface="org.freedesktop.impl.portal.Settings",
+            path=PORTAL_PATH,
+        )
+        self.dbus.Interface(
+            self.bus.get_object(BUS_NAME, PORTAL_PATH, introspect=False),
+            "org.freedesktop.DBus.Peer",
+        ).Ping(timeout=2)
+        bridge["obj"].AppearanceChanged(
+            self.dbus.UInt32(2), self.dbus.Double(0.2), self.dbus.Double(0.4), self.dbus.Double(0.8), self.dbus.UInt32(1)
+        )
+        self.wait_until(lambda: len(changed) == 1, 3, "SettingChanged was not emitted")
+        self.assertEqual(changed[0], ("org.freedesktop.appearance", "color-scheme", 2))
+
+    def test_pick_color_and_wallpaper_contracts(self):
+        self.start_harness(5000)
+        bridge = self.start_mock_bridge(auto_reply=True)
+        proxy = self.bus.get_object(BUS_NAME, PORTAL_PATH, introspect=False)
+        shot = self.dbus.Interface(proxy, SCREENSHOT_INTERFACE)
+        res, results = shot.PickColor(
+            self.dbus.ObjectPath("/org/freedesktop/portal/desktop/request/test/pick_1"),
+            "org.example.App",
+            "",
+            self.dbus.Dictionary({}, signature="sv"),
+            timeout=5,
+        )
+        self.assertEqual(int(res), 0)
+        color = results["color"]
+        self.assertEqual(len(color), 3)
+        self.assertEqual(tuple(round(float(c), 2) for c in color), (0.25, 0.5, 0.75))
+        wallpaper = self.dbus.Interface(proxy, "org.freedesktop.impl.portal.Wallpaper")
+        wp_res = wallpaper.SetWallpaperURI(
+            self.dbus.ObjectPath("/org/freedesktop/portal/desktop/request/test/wp_1"),
+            "org.example.App",
+            "",
+            "file:///tmp/test.png",
+            self.dbus.Dictionary({"set-on": "lockscreen", "show-preview": True}, signature="sv"),
+            timeout=5,
+        )
+        self.assertEqual(int(wp_res), 0)
+        self.assertEqual(bridge["wallpaper_calls"][0][3], "lockscreen")
+
+    def test_inhibit_refcount_multiplex_and_caps(self):
+        import select
+        import dbus.service
+        sys_addr = self.start_extra_bus("sysbus")
+        sys_conn = self.dbus.bus.BusConnection(sys_addr, mainloop=self.dbus.mainloop.glib.DBusGMainLoop())
+        self.addCleanup(self.close_connection, sys_conn)
+        inhibit_fds = []
+        bus_name = dbus.service.BusName("org.freedesktop.login1", sys_conn)
+
+        class MockLogind(dbus.service.Object):
+            @dbus.service.method("org.freedesktop.login1.Manager", in_signature="ssss", out_signature="h")
+            def Inhibit(self, what, who, why, mode):
+                r, w = os.pipe()
+                os.set_blocking(r, False)
+                inhibit_fds.append((str(what), r))
+                try:
+                    return self.dbus_fd(w)
+                finally:
+                    os.close(w)
+
+            def dbus_fd(self, fd):
+                return dbus.types.UnixFd(fd)
+
+        mock_logind = MockLogind(sys_conn, "/org/freedesktop/login1")
+        self._mock_logind = (bus_name, mock_logind)
+        self.addCleanup(lambda: setattr(self, "_mock_logind", None))
+        self.addCleanup(lambda: [os.close(r) for _, r in inhibit_fds])
+        self.wait_until(lambda: sys_conn.name_has_owner("org.freedesktop.login1"), 3, "mock logind did not register")
+
+        old_sys = os.environ.get("AMELIA_PORTAL_SYSTEM_BUS_ADDRESS")
+        os.environ["AMELIA_PORTAL_SYSTEM_BUS_ADDRESS"] = sys_addr
+        try:
+            self.start_harness(5000)
+        finally:
+            if old_sys is None:
+                os.environ.pop("AMELIA_PORTAL_SYSTEM_BUS_ADDRESS", None)
+            else:
+                os.environ["AMELIA_PORTAL_SYSTEM_BUS_ADDRESS"] = old_sys
+
+        proxy = self.bus.get_object(BUS_NAME, PORTAL_PATH, introspect=False)
+        inhibit = self.dbus.Interface(proxy, "org.freedesktop.impl.portal.Inhibit")
+        h1 = "/org/freedesktop/portal/desktop/request/test/inh_1"
+        h2 = "/org/freedesktop/portal/desktop/request/test/inh_2"
+        inhibit.Inhibit(self.dbus.ObjectPath(h1), "app.one", "", self.dbus.UInt32(4), self.dbus.Dictionary({"reason": "video"}, signature="sv"), timeout=5)
+        self.wait_until(lambda: len(inhibit_fds) == 1, 4, "portal did not acquire logind fd")
+        self.assertEqual(inhibit_fds[0][0], "sleep")
+        inhibit.Inhibit(self.dbus.ObjectPath(h2), "app.two", "", self.dbus.UInt32(4), self.dbus.Dictionary({"reason": "game"}, signature="sv"), timeout=5)
+        self.settle(0.2)
+        self.assertEqual(len(inhibit_fds), 1)
+
+        rfd = inhibit_fds[0][1]
+        c1 = self.close_request(self.bus, h1)
+        self.wait_until(lambda: c1["done"], 3, "first Close did not finish")
+        self.settle(0.2)
+        readable, _, _ = select.select([rfd], [], [], 0.0)
+        self.assertEqual(readable, [])
+
+        c2 = self.close_request(self.bus, h2)
+        self.wait_until(lambda: c2["done"], 3, "second Close did not finish")
+        self.wait_until(lambda: bool(select.select([rfd], [], [], 0.0)[0]) and os.read(rfd, 1) == b"", 3, "logind fd was not closed after refcount reached 0")
+
+        for i in range(16):
+            inhibit.Inhibit(
+                self.dbus.ObjectPath(f"/org/freedesktop/portal/desktop/request/test/cap_{i}"),
+                "cap.app",
+                "",
+                self.dbus.UInt32(8),
+                self.dbus.Dictionary({}, signature="sv"),
+                timeout=5,
+            )
+        with self.assertRaises(self.dbus.exceptions.DBusException) as ctx:
+            inhibit.Inhibit(
+                self.dbus.ObjectPath("/org/freedesktop/portal/desktop/request/test/cap_overflow"),
+                "cap.app",
+                "",
+                self.dbus.UInt32(8),
+                self.dbus.Dictionary({}, signature="sv"),
+                timeout=5,
+            )
+        self.assertEqual(ctx.exception.get_dbus_name(), "org.freedesktop.DBus.Error.LimitsExceeded")
+
 
 
 if __name__ == "__main__":

@@ -86,12 +86,12 @@ void LogLine(const char* text, const std::string& detail) {
 
 int RequestTimeoutMs() {
   const char* value = std::getenv("AMELIA_PORTAL_REQUEST_TIMEOUT_MS");
-  if (value == nullptr || value[0] == '\0') return 5000;
+  if (value == nullptr || value[0] == '\0') return 60000;
   char* end = nullptr;
   long parsed = std::strtol(value, &end, 10);
-  if (end == value || *end != '\0') return 5000;
+  if (end == value || *end != '\0') return 60000;
   if (parsed < 50) parsed = 50;
-  if (parsed > 60000) parsed = 60000;
+  if (parsed > 120000) parsed = 120000;
   return static_cast<int>(parsed);
 }
 
@@ -1125,9 +1125,6 @@ struct ScreencastManagerImpl {
          std::strcmp(dbus_message_get_member(message) ? dbus_message_get_member(message) : "",
                      "CreateSession") == 0)) {
       return HandleScreenCastMethod(conn, message);
-    }
-    if (iface == "org.freedesktop.DBus.Properties") {
-      return HandlePropertiesMessage(conn, message, "", false);
     }
     return false;
   }

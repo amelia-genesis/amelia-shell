@@ -239,7 +239,7 @@ void DrmCursor::MoveCursor(const gfx::Vector2dF& delta) {
   gfx::Vector2dF transformed_delta = delta;
   ui::CursorController::GetInstance()->ApplyCursorConfigForWindow(
       window_, &transformed_delta);
-  VLOG(1) << __func__ << ": location=" << location_.ToString()
+  VLOG(4) << __func__ << ": location=" << location_.ToString()
           << " delta=" << transformed_delta.ToString();
   SetCursorLocationLocked(location_ + transformed_delta);
   SendCursorMoveLocked();
