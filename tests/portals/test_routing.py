@@ -299,12 +299,8 @@ class PortalRoutingTest(unittest.TestCase):
         shutil.copy2(PORTAL_DIR / "ash.portal", self.portals_dir / "ash.portal")
         (self.portals_dir / "gtk.portal").write_text(GTK_PORTAL_DESCRIPTOR)
         config = PORTAL_DIR / "ash-portals.conf"
-        shutil.copy2(config, self.portals_dir / "ash-portals.conf")
         data_config_dir = self.data_dir / "xdg-desktop-portal"
         shutil.copy2(config, data_config_dir / "ash-portals.conf")
-        config_dir = self.config_home / "xdg-desktop-portal"
-        config_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(config, config_dir / "ash-portals.conf")
 
     def start_frontend(self):
         self.install_portal_config()
@@ -676,9 +672,37 @@ class PortalRoutingTest(unittest.TestCase):
             self.assertIn("error", create_state, create_state)
         self.assertEqual(self.gtk_calls[0]["title"], "Open")
 
+    def start_mock_portal_bridge(self):
+        conn = self.new_connection()
+        state = {"pick_calls": [], "wallpaper_calls": [], "cancelled": []}
+        bus_name = self.dbus.service.BusName("org.amelia.Shell.PortalBridge", conn)
+
+        class MockBridge(self.dbus.service.Object):
+            @self.dbus.service.method("org.amelia.Shell.PortalBridge", in_signature="", out_signature="udddu")
+            def GetAppearance(self):
+                return (self.dbus.UInt32(1), self.dbus.Double(0.2), self.dbus.Double(0.4), self.dbus.Double(0.8), self.dbus.UInt32(1))
+
+            @self.dbus.service.method("org.amelia.Shell.PortalBridge", in_signature="ss", out_signature="uddd")
+            def PickColor(self, handle, app_id):
+                state["pick_calls"].append((str(handle), str(app_id)))
+                return (self.dbus.UInt32(0), self.dbus.Double(0.1), self.dbus.Double(0.5), self.dbus.Double(0.9))
+
+            @self.dbus.service.method("org.amelia.Shell.PortalBridge", in_signature="ssssb", out_signature="u")
+            def SetWallpaper(self, handle, app_id, uri, set_on, show_preview):
+                state["wallpaper_calls"].append((str(handle), str(app_id), str(uri), str(set_on), bool(show_preview)))
+                return self.dbus.UInt32(0)
+
+            @self.dbus.service.method("org.amelia.Shell.PortalBridge", in_signature="s", out_signature="")
+            def CancelRequest(self, handle):
+                state["cancelled"].append(str(handle))
+
+        state["name"] = bus_name
+        state["obj"] = MockBridge(conn, "/org/amelia/Shell/PortalBridge")
+        self.addCleanup(lambda: state.update({"obj": None, "name": None}))
+        self.wait_until(lambda: conn.name_has_owner("org.amelia.Shell.PortalBridge"), 3, "mock bridge failed to register")
+        return state
+
     def test_settings_chains_ash_and_gtk(self):
-        self.start_capture_peer()
-        self.start_pipewire()
         self.start_ash_backend()
         self.start_fake_gtk_backend()
         connection = self.start_frontend()
@@ -690,10 +714,65 @@ class PortalRoutingTest(unittest.TestCase):
             "org.freedesktop.appearance", "color-scheme", timeout=5
         )
         self.assertIn(int(scheme), (0, 1, 2))
+        all_vals = settings.ReadAll(["org.freedesktop.*"], timeout=5)
+        self.assertIn("org.freedesktop.appearance", all_vals)
         font_name = settings.Read(
             "org.gnome.desktop.interface", "font-name", timeout=5
         )
         self.assertEqual(str(font_name), "Roboto 10")
+
+    def test_wave1_portals_route_through_frontend(self):
+        bridge = self.start_mock_portal_bridge()
+        self.start_ash_backend()
+        self.start_fake_gtk_backend()
+        connection = self.start_frontend()
+        proxy = connection.get_object(PORTAL_SERVICE, PORTAL_PATH, introspect=False)
+
+        pick_responses = self.subscribe_responses(connection)
+        shot = self.dbus.Interface(proxy, "org.freedesktop.portal.Screenshot")
+        shot.PickColor(
+            "",
+            self.dbus.Dictionary({"handle_token": "pick_route"}, signature="sv"),
+            timeout=5,
+        )
+        self.wait_until(
+            lambda: any(k.endswith("/pick_route") for k in pick_responses),
+            5,
+            "PickColor response missing from frontend",
+        )
+        pick_key = next(k for k in pick_responses if k.endswith("/pick_route"))
+        pick_code, pick_results = pick_responses[pick_key]
+        self.assertEqual(int(pick_code), 0)
+        self.assertEqual(len(pick_results["color"]), 3)
+        self.assertTrue(bridge["pick_calls"])
+
+        wp_file = self.home_dir / "wall.png"
+        wp_file.write_bytes(b"\x89PNG\r\n\x1a\n")
+        wp = self.dbus.Interface(proxy, "org.freedesktop.portal.Wallpaper")
+        wp.SetWallpaperURI(
+            "",
+            f"file://{wp_file}",
+            self.dbus.Dictionary({"handle_token": "wp_route"}, signature="sv"),
+            timeout=5,
+        )
+        self.wait_until(
+            lambda: any(k.endswith("/wp_route") for k in pick_responses),
+            5,
+            "SetWallpaperURI response missing from frontend",
+        )
+        wp_key = next(k for k in pick_responses if k.endswith("/wp_route"))
+        wp_code, _ = pick_responses[wp_key]
+        self.assertEqual(int(wp_code), 0)
+        self.assertTrue(bridge["wallpaper_calls"])
+
+        inh = self.dbus.Interface(proxy, "org.freedesktop.portal.Inhibit")
+        inh.Inhibit(
+            "",
+            self.dbus.UInt32(8),
+            self.dbus.Dictionary({"handle_token": "inh_route", "reason": "test"}, signature="sv"),
+            timeout=5,
+        )
+        self.assertIn("org.freedesktop.portal.Inhibit", str(proxy.Introspect(dbus_interface="org.freedesktop.DBus.Introspectable", timeout=5)))
 
 
 if __name__ == "__main__":

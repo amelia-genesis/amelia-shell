@@ -3,6 +3,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -54,7 +55,6 @@ class PortalDaemon {
   static const char kInterfaceScreenCast[];
   static const char kInterfaceInhibit[];
   static const char kInterfaceWallpaper[];
-  static const char kInterfaceGlobalShortcuts[];
   static const char kAppearanceNamespace[];
   static const char kPortalBridgeService[];
   static const char kPortalBridgePath[];
@@ -67,14 +67,15 @@ class PortalDaemon {
   static constexpr dbus_uint32_t kResponseCancelled = 1;
   static constexpr dbus_uint32_t kResponseFailure = 2;
 
-  static constexpr dbus_uint32_t kScreenshotSuccess = kResponseSuccess;
-  static constexpr dbus_uint32_t kScreenshotCancelled = kResponseCancelled;
-  static constexpr dbus_uint32_t kScreenshotFailure = kResponseFailure;
-
   void Initialize();
   void SetConnection(DBusConnection* connection);
   void SetSystemConnection(DBusConnection* system_connection);
+  void SetSystemConnectionWillCloseCallback(
+      std::function<void(DBusConnection*)> callback);
   DBusConnection* system_connection() const { return system_connection_; }
+  uint64_t system_connection_generation() const {
+    return system_connection_generation_;
+  }
   void EnsureSystemConnection();
 
   bool HandleSettingsMethod(DBusConnection* connection, DBusMessage* message);
@@ -170,6 +171,7 @@ class PortalDaemon {
                        dbus_uint32_t contrast,
                        bool emit_signals);
   void QueryBridgeAppearance();
+  void QueryBridgeOwner();
   void SendBridgeCancel(const std::string& handle);
 
   void FinishScreenshotRequest(DBusConnection* connection,
@@ -185,7 +187,8 @@ class PortalDaemon {
                                 std::string* uri);
   bool PersistScreenshotImage(const std::vector<uint8_t>& image,
                               std::string* uri);
-  void PruneOldScreenshots(const std::string& directory);
+  void PruneOldScreenshots(const std::string& directory,
+                           const std::string& keep_path);
 
   void FinishBridgeRequest(const std::string& handle,
                            dbus_uint32_t response,
@@ -203,6 +206,7 @@ class PortalDaemon {
   void CancelPendingTag(PendingCallTag* tag);
 
   static void OnGetAppearanceReply(DBusPendingCall* pending, void* user_data);
+  static void OnGetBridgeOwnerReply(DBusPendingCall* pending, void* user_data);
   static void OnBridgeRequestReply(DBusPendingCall* pending, void* user_data);
   static void OnLogindInhibitReply(DBusPendingCall* pending, void* user_data);
   static std::string CaptureSocketPath();
@@ -212,6 +216,9 @@ class PortalDaemon {
   DBusConnection* system_connection_ = nullptr;
   bool system_connection_owned_ = false;
   bool system_connect_attempted_ = false;
+  uint64_t system_connection_generation_ = 0;
+  std::function<void(DBusConnection*)> system_conn_will_close_;
+  std::string portal_bridge_owner_;
 
   std::map<std::string, std::unique_ptr<ScreenshotRequest>> screenshot_requests_;
   std::map<std::string, std::unique_ptr<BridgeRequest>> bridge_requests_;
@@ -219,6 +226,8 @@ class PortalDaemon {
   std::map<std::string, LogindLock> logind_locks_;
   DBusPendingCall* appearance_pending_ = nullptr;
   PendingCallTag* appearance_tag_ = nullptr;
+  DBusPendingCall* bridge_owner_pending_ = nullptr;
+  PendingCallTag* bridge_owner_tag_ = nullptr;
 
   dbus_uint32_t color_scheme_ = 2;
   double accent_r_ = 0.10;

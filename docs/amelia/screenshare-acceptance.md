@@ -23,17 +23,20 @@ bus under `org.freedesktop.impl.portal.desktop.ash`:
   request handle on the screenshot path and `Request.Close` cancels that
   pending screenshot.
 
-Introspection advertises only dispatched interfaces and methods:
-`org.freedesktop.DBus.Introspectable`, `Screenshot.Screenshot` when the
-capture endpoint is configured, `ScreenCast` (`CreateSession`,
-`SelectSources`, `Start` and its properties), `Session`, and `Request`.
-`Settings`, `Inhibit`, `Wallpaper`, `GlobalShortcuts`, and
-`Screenshot.PickColor` are not advertised and return `UnknownMethod`.
+Introspection advertises the dispatched interfaces and methods:
+`org.freedesktop.DBus.Peer`, `org.freedesktop.DBus.Introspectable`,
+`org.freedesktop.DBus.Properties` (`Get`, `GetAll`, `Set`), `Settings` (`Read`,
+`ReadOne`, `ReadAll`, `SettingChanged`), `Screenshot` (`Screenshot`,
+`PickColor`), `Wallpaper` (`SetWallpaperURI`), `Inhibit` (`Inhibit`),
+`ScreenCast` (`CreateSession`, `SelectSources`, `Start` and its properties),
+`Session`, and `Request`. `GlobalShortcuts` is not advertised and returns
+`UnknownMethod`.
 
 Sessions move through `Created`, `SourcesSelected`, `Started`, and `Closed`.
-`SelectSources` accepts only monitor sources (`types` bit 0) and hidden cursor
-mode (`cursor_mode` 1); other selections, including embedded cursor mode
-(`cursor_mode` 2), return response 2. `Start` does not complete until the shell
+`SelectSources` accepts client bitmasks containing monitor sources (`types` bit
+0 set) and hidden cursor mode (`cursor_mode` bit 0 set), matching real portal
+clients that pass combined bitmasks such as `3`; requests without bit 0 set
+return response 2. `Start` does not complete until the shell
 capture source delivers an explicitly consented frame. The reply contains the
 standard `streams` array of `(u a{sv})` entries with a real PipeWire node id,
 `position`, `size`, `source_type` 1, `mapping_id`, and `pipewire-serial`; the
@@ -66,12 +69,12 @@ calls fail after the first without leaking descriptors.
 
 ## Routing and advertisement
 
-`ash.portal` advertises only `org.freedesktop.impl.portal.ScreenCast`.
-`ash-portals.conf` keeps `default=gtk`, routes FileChooser and AppChooser to GTK,
-and explicitly routes `org.freedesktop.impl.portal.ScreenCast` to Ash. Settings,
-GlobalShortcuts, Inhibit, Wallpaper, PickColor, AppChooser on Ash, and per-window
-sharing remain unadvertised or unavailable. Screenshot stays unadvertised in
-`ash.portal` and its capability remains unavailable.
+`ash.portal` advertises `ScreenCast`, `Settings`, `Screenshot`, `Wallpaper`,
+and `Inhibit`. `ash-portals.conf` keeps `default=gtk`, routes `FileChooser` and
+`AppChooser` to GTK, chains `Settings=ash;gtk`, and explicitly routes
+`ScreenCast`, `Screenshot`, `Wallpaper`, and `Inhibit` to Ash.
+`GlobalShortcuts`, `AppChooser` on Ash, and per-window sharing remain
+unadvertised or unavailable.
 
 Before enabling the ScreenCast advertisement, the installed frontend
 xdg-desktop-portal 1.22.1+ds-1 was audited for restricted PipeWire remote

@@ -875,11 +875,23 @@ SkBitmap DecodeImageViaGdkPixbuf(const base::FilePath& path,
                                  int max_dimension) {
 #if defined(AMELIA_USE_GDK_PIXBUF)
   GError* error = nullptr;
-  GdkPixbuf* pixbuf =
-      exact_size > 0
-          ? gdk_pixbuf_new_from_file_at_scale(path.value().c_str(), exact_size,
-                                              exact_size, TRUE, &error)
-          : gdk_pixbuf_new_from_file(path.value().c_str(), &error);
+  GdkPixbuf* pixbuf = nullptr;
+  if (exact_size > 0) {
+    pixbuf = gdk_pixbuf_new_from_file_at_scale(path.value().c_str(), exact_size,
+                                               exact_size, TRUE, &error);
+  } else if (max_dimension > 0) {
+    int info_w = 0;
+    int info_h = 0;
+    if (gdk_pixbuf_get_file_info(path.value().c_str(), &info_w, &info_h) &&
+        (info_w > max_dimension || info_h > max_dimension)) {
+      pixbuf = gdk_pixbuf_new_from_file_at_scale(
+          path.value().c_str(), max_dimension, max_dimension, TRUE, &error);
+    } else {
+      pixbuf = gdk_pixbuf_new_from_file(path.value().c_str(), &error);
+    }
+  } else {
+    pixbuf = gdk_pixbuf_new_from_file(path.value().c_str(), &error);
+  }
   if (error) {
     g_error_free(error);
   }
@@ -915,7 +927,10 @@ SkBitmap DecodeImageViaGdkPixbuf(const base::FilePath& path,
       SkImageInfo src_info =
           SkImageInfo::Make(w, h, kRGBA_8888_SkColorType, kUnpremul_SkAlphaType);
       SkPixmap src_pixmap(src_info, pixels, rowstride);
-      bmp.allocN32Pixels(w, h);
+      if (!bmp.tryAllocN32Pixels(w, h)) {
+        g_object_unref(pixbuf);
+        return SkBitmap();
+      }
       if (src_pixmap.readPixels(bmp.pixmap())) {
         bmp.setImmutable();
       } else {

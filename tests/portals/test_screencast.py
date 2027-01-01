@@ -288,7 +288,13 @@ def build_portal_daemon():
         make = require_tool("make")
         try:
             result = subprocess.run(
-                [make, "-C", str(source), "-j2"],
+                [
+                    make,
+                    "-C",
+                    str(source),
+                    "-j2",
+                    "CXXFLAGS=-std=c++17 -O2 -Wall -Wextra -DAMELIA_PORTAL_TESTING",
+                ],
                 capture_output=True,
                 text=True,
                 timeout=180,

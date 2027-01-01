@@ -84,6 +84,7 @@ bool AmeliaShellIpc::Start(CommandCallback callback) {
   callback_ = std::move(callback);
   auto env = base::Environment::Create();
   session_token_ = env->GetVar("AMELIA_SESSION_TOKEN").value_or("");
+  env->UnSetVar("AMELIA_SESSION_TOKEN");
   listen_fd_ = std::move(fd);
   watcher_ = base::FileDescriptorWatcher::WatchReadable(
       listen_fd_.get(),

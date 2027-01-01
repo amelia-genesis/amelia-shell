@@ -168,14 +168,24 @@ class InstallLayoutTest(unittest.TestCase):
             "../lib/amelia-shell/amelia-shell",
         )
         self.assertTrue((self.destdir / "etc/pam.d/amelia-shell").is_file())
-        self.assertIn(
-            "Interfaces=org.freedesktop.impl.portal.ScreenCast;",
-            (staged / "share/xdg-desktop-portal/portals/ash.portal").read_text(),
-        )
+        ash_portal = (staged / "share/xdg-desktop-portal/portals/ash.portal").read_text()
+        for iface in (
+            "org.freedesktop.impl.portal.ScreenCast",
+            "org.freedesktop.impl.portal.Settings",
+            "org.freedesktop.impl.portal.Screenshot",
+            "org.freedesktop.impl.portal.Wallpaper",
+            "org.freedesktop.impl.portal.Inhibit",
+        ):
+            self.assertIn(iface, ash_portal)
         routes = (staged / "share/xdg-desktop-portal/ash-portals.conf").read_text()
         self.assertIn("default=gtk", routes)
         self.assertIn("org.freedesktop.impl.portal.FileChooser=gtk", routes)
+        self.assertIn("org.freedesktop.impl.portal.AppChooser=gtk", routes)
         self.assertIn("org.freedesktop.impl.portal.ScreenCast=ash", routes)
+        self.assertIn("org.freedesktop.impl.portal.Settings=ash;gtk", routes)
+        self.assertIn("org.freedesktop.impl.portal.Screenshot=ash", routes)
+        self.assertIn("org.freedesktop.impl.portal.Wallpaper=ash", routes)
+        self.assertIn("org.freedesktop.impl.portal.Inhibit=ash", routes)
         self.assertIn(
             "ExecStart=/usr/libexec/xdg-desktop-portal-ash",
             (staged / "lib/systemd/user/xdg-desktop-portal-ash.service").read_text(),

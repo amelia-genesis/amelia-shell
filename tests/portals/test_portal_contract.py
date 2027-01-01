@@ -18,6 +18,8 @@ PORTAL_SOURCES = (
     "portal.h",
     "daemon.cpp",
     "daemon.h",
+    "screencast_session.cpp",
+    "screencast_session.h",
     "xdg-desktop-portal-ash.cpp",
 )
 BUS_NAME = "org.freedesktop.impl.portal.desktop.ash"
@@ -60,7 +62,13 @@ def build_portal_daemon():
             raise PrerequisiteError("make is unavailable")
         try:
             result = subprocess.run(
-                [make, "-C", str(source), "-j2"],
+                [
+                    make,
+                    "-C",
+                    str(source),
+                    "-j2",
+                    "CXXFLAGS=-std=c++17 -O2 -Wall -Wextra -DAMELIA_PORTAL_TESTING",
+                ],
                 capture_output=True,
                 text=True,
                 timeout=180,
@@ -220,7 +228,7 @@ class PortalContractTest(unittest.TestCase):
         self.peer = None
         self.bus = None
 
-    def start_harness(self, timeout_ms):
+    def start_harness(self, timeout_ms, extra_env=None, include_session_dir=True):
         bus_path = self.base / "bus"
         config_path = self.base / "bus.conf"
         config_path.write_text(
@@ -268,10 +276,15 @@ class PortalContractTest(unittest.TestCase):
         env = os.environ.copy()
         env.pop("AMELIA_PORTAL_CAPTURE_SOCKET", None)
         env["DBUS_SESSION_BUS_ADDRESS"] = address
-        env["AMELIA_SESSION_DIR"] = str(self.session_dir)
+        if include_session_dir:
+            env["AMELIA_SESSION_DIR"] = str(self.session_dir)
+        else:
+            env.pop("AMELIA_SESSION_DIR", None)
         env["XDG_RUNTIME_DIR"] = str(self.runtime_dir)
         env["HOME"] = str(self.home_dir)
         env[TIMEOUT_ENV] = str(timeout_ms)
+        if extra_env:
+            env.update(extra_env)
         log = open(self.portal_log_path, "wb")
         try:
             self.portal = subprocess.Popen(
@@ -841,15 +854,9 @@ class PortalContractTest(unittest.TestCase):
         self.addCleanup(lambda: [os.close(r) for _, r in inhibit_fds])
         self.wait_until(lambda: sys_conn.name_has_owner("org.freedesktop.login1"), 3, "mock logind did not register")
 
-        old_sys = os.environ.get("AMELIA_PORTAL_SYSTEM_BUS_ADDRESS")
-        os.environ["AMELIA_PORTAL_SYSTEM_BUS_ADDRESS"] = sys_addr
-        try:
-            self.start_harness(5000)
-        finally:
-            if old_sys is None:
-                os.environ.pop("AMELIA_PORTAL_SYSTEM_BUS_ADDRESS", None)
-            else:
-                os.environ["AMELIA_PORTAL_SYSTEM_BUS_ADDRESS"] = old_sys
+        self.start_harness(
+            5000, extra_env={"AMELIA_PORTAL_SYSTEM_BUS_ADDRESS": sys_addr}
+        )
 
         proxy = self.bus.get_object(BUS_NAME, PORTAL_PATH, introspect=False)
         inhibit = self.dbus.Interface(proxy, "org.freedesktop.impl.portal.Inhibit")
@@ -892,6 +899,147 @@ class PortalContractTest(unittest.TestCase):
                 timeout=5,
             )
         self.assertEqual(ctx.exception.get_dbus_name(), "org.freedesktop.DBus.Error.LimitsExceeded")
+
+        inhibit.Inhibit(
+            self.dbus.ObjectPath("/org/freedesktop/portal/desktop/request/test/user_switch"),
+            "switch.app",
+            "",
+            self.dbus.UInt32(2),
+            self.dbus.Dictionary({}, signature="sv"),
+            timeout=5,
+        )
+        for bad_flag in (0, 0x80000001):
+            with self.assertRaises(self.dbus.exceptions.DBusException) as ctx:
+                inhibit.Inhibit(
+                    self.dbus.ObjectPath(f"/org/freedesktop/portal/desktop/request/test/bad_{bad_flag}"),
+                    "bad.app",
+                    "",
+                    self.dbus.UInt32(bad_flag),
+                    self.dbus.Dictionary({}, signature="sv"),
+                    timeout=5,
+                )
+            self.assertEqual(ctx.exception.get_dbus_name(), "org.freedesktop.DBus.Error.InvalidArgs")
+
+        other = self.new_connection()
+        self.addCleanup(self.close_connection, other)
+        inh_other = self.dbus.Interface(
+            other.get_object(BUS_NAME, PORTAL_PATH, introspect=False),
+            "org.freedesktop.impl.portal.Inhibit",
+        )
+        h_disc = "/org/freedesktop/portal/desktop/request/test/disc_1"
+        inh_other.Inhibit(
+            self.dbus.ObjectPath(h_disc),
+            "disc.app",
+            "",
+            self.dbus.UInt32(1),
+            self.dbus.Dictionary({}, signature="sv"),
+            timeout=5,
+        )
+        self.wait_until(lambda: any(w == "shutdown" for w, _ in inhibit_fds), 4, "shutdown lock missing")
+        with self.assertRaises(self.dbus.exceptions.DBusException) as ctx:
+            self.dbus.Interface(
+                self.bus.get_object(BUS_NAME, h_disc, introspect=False),
+                REQUEST_INTERFACE,
+            ).Close(timeout=2)
+        self.assertEqual(ctx.exception.get_dbus_name(), "org.freedesktop.DBus.Error.AccessDenied")
+        self.close_connection(other)
+        shutdown_rfd = next(r for w, r in inhibit_fds if w == "shutdown")
+        self.wait_until(
+            lambda: bool(select.select([shutdown_rfd], [], [], 0.0)[0]) and os.read(shutdown_rfd, 1) == b"",
+            3,
+            "shutdown logind fd was not closed on caller disconnect",
+        )
+
+    def test_settings_glob_and_properties_set(self):
+        self.start_harness(5000)
+        bridge = self.start_mock_bridge()
+        proxy = self.bus.get_object(BUS_NAME, PORTAL_PATH, introspect=False)
+        settings = self.dbus.Interface(proxy, "org.freedesktop.impl.portal.Settings")
+        bad_glob = settings.ReadAll(["org.freedesktop.app*"], timeout=2)
+        self.assertNotIn("org.freedesktop.appearance", bad_glob)
+        props = self.dbus.Interface(proxy, "org.freedesktop.DBus.Properties")
+        with self.assertRaises(self.dbus.exceptions.DBusException) as ctx:
+            props.Set("org.freedesktop.impl.portal.Settings", "version", self.dbus.UInt32(9), timeout=2)
+        self.assertEqual(ctx.exception.get_dbus_name(), "org.freedesktop.DBus.Error.PropertyReadOnly")
+        changes = []
+        self.bus.add_signal_receiver(
+            lambda ns, key, val: changes.append((str(ns), str(key))),
+            signal_name="SettingChanged",
+            dbus_interface="org.freedesktop.impl.portal.Settings",
+            path=PORTAL_PATH,
+        )
+        self.dbus.Interface(proxy, "org.freedesktop.DBus.Peer").Ping(timeout=2)
+        bridge["obj"].AppearanceChanged(
+            self.dbus.UInt32(1), self.dbus.Double(0.9), self.dbus.Double(0.4), self.dbus.Double(0.8), self.dbus.UInt32(0)
+        )
+        self.wait_until(lambda: len(changes) == 2, 3, "accent-color and contrast SettingChanged missing")
+        self.assertEqual(
+            {c for c in changes},
+            {("org.freedesktop.appearance", "accent-color"), ("org.freedesktop.appearance", "contrast")},
+        )
+
+    def test_bridge_cancel_access_denied_and_missing_bridge(self):
+        self.start_harness(5000)
+        proxy = self.bus.get_object(BUS_NAME, PORTAL_PATH, introspect=False)
+        shot = self.dbus.Interface(proxy, SCREENSHOT_INTERFACE)
+        res, _ = shot.PickColor(
+            self.dbus.ObjectPath("/org/freedesktop/portal/desktop/request/test/pick_missing"),
+            "org.example.App",
+            "",
+            self.dbus.Dictionary({}, signature="sv"),
+            timeout=5,
+        )
+        self.assertEqual(int(res), 2)
+
+        bridge = self.start_mock_bridge(auto_reply=False)
+        h_pick = "/org/freedesktop/portal/desktop/request/test/pick_cancel"
+        result = {}
+        error = {}
+
+        def on_reply(code, payload):
+            result["code"] = int(code)
+
+        def on_error(err):
+            error["name"] = err.get_dbus_name()
+
+        shot.PickColor(
+            self.dbus.ObjectPath(h_pick),
+            "org.example.App",
+            "",
+            self.dbus.Dictionary({}, signature="sv"),
+            reply_handler=on_reply,
+            error_handler=on_error,
+            timeout=5,
+        )
+        self.wait_until(lambda: len(bridge["pick_calls"]) == 1, 3, "mock bridge did not receive PickColor")
+        other = self.new_connection()
+        self.addCleanup(self.close_connection, other)
+        with self.assertRaises(self.dbus.exceptions.DBusException) as ctx:
+            self.dbus.Interface(
+                other.get_object(BUS_NAME, h_pick, introspect=False),
+                REQUEST_INTERFACE,
+            ).Close(timeout=2)
+        self.assertEqual(ctx.exception.get_dbus_name(), "org.freedesktop.DBus.Error.AccessDenied")
+        closer = self.close_request(self.bus, h_pick)
+        self.wait_until(lambda: closer["done"] and "code" in result, 3, "PickColor did not cancel cleanly")
+        self.assertEqual(result["code"], 1)
+        self.assertIn(h_pick, bridge["cancelled"])
+
+    def test_screenshot_without_session_dir_returns_failure_code(self):
+        self.start_harness(5000, include_session_dir=False)
+        shot = self.dbus.Interface(
+            self.bus.get_object(BUS_NAME, PORTAL_PATH, introspect=False),
+            SCREENSHOT_INTERFACE,
+        )
+        res, results = shot.Screenshot(
+            self.dbus.ObjectPath("/org/freedesktop/portal/desktop/request/test/shot_nodir"),
+            "org.example.App",
+            "",
+            self.dbus.Dictionary({}, signature="sv"),
+            timeout=5,
+        )
+        self.assertEqual(int(res), 2)
+        self.assertEqual(dict(results), {})
 
 
 

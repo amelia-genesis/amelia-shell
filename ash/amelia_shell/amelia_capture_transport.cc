@@ -165,7 +165,7 @@ void AmeliaCaptureTransport::SetLocked(bool locked) {
   }
   ++lock_generation_;
   for (auto& [fd, client] : clients_) {
-    if (client->awaiting_capture) {
+    if (client->awaiting_capture || client->stream_consent_granted) {
       send(fd, "ERR locked\n", 11, MSG_NOSIGNAL | MSG_DONTWAIT);
     }
   }
@@ -204,7 +204,8 @@ void AmeliaCaptureTransport::CloseClient(int fd) {
 
 void AmeliaCaptureTransport::OnReadable() {
   for (size_t accepted = 0; accepted < kMaxClients; ++accepted) {
-    base::ScopedFD fd(accept4(listen_fd_.get(), nullptr, nullptr, SOCK_CLOEXEC));
+    base::ScopedFD fd(
+        accept4(listen_fd_.get(), nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK));
     if (!fd.is_valid()) {
       return;
     }
@@ -235,10 +236,10 @@ void AmeliaCaptureTransport::OnClientTimeout(int fd) {
   if (found->second->awaiting_capture) {
     cancel = std::move(found->second->cancel_callback);
   }
+  RespondError(fd, "ERR timeout\n");
   if (cancel) {
     std::move(cancel).Run();
   }
-  RespondError(fd, "ERR timeout\n");
 }
 
 void AmeliaCaptureTransport::OnClientReadable(int fd) {
@@ -300,6 +301,10 @@ void AmeliaCaptureTransport::HandleCaptureRequest(int fd) {
     return;
   }
   client.awaiting_capture = true;
+  client.timeout.Start(
+      FROM_HERE, base::Milliseconds(CaptureTimeoutMs()),
+      base::BindOnce(&AmeliaCaptureTransport::OnClientTimeout,
+                     weak_factory_.GetWeakPtr(), fd));
   uint64_t generation = ++next_capture_generation_;
   client.capture_generation = generation;
   client.lock_generation_at_start = lock_generation_;
@@ -379,7 +384,7 @@ void AmeliaCaptureTransport::OnCaptureResult(int fd,
   cmsg->cmsg_type = SCM_RIGHTS;
   cmsg->cmsg_len = CMSG_LEN(sizeof(int));
   std::memcpy(CMSG_DATA(cmsg), &image_fd, sizeof(int));
-  ssize_t sent = sendmsg(fd, &message, MSG_NOSIGNAL);
+  ssize_t sent = sendmsg(fd, &message, MSG_NOSIGNAL | MSG_DONTWAIT);
   if (sent != static_cast<ssize_t>(header.size())) {
     RespondError(fd, "ERR failed\n");
     return;

@@ -1467,10 +1467,14 @@ uint64_t ShowAmeliaCaptureConsentDialog(
 
 void StartAmeliaCaptureRequest(
     viz::mojom::FrameSinkManager* manager,
-    std::shared_ptr<ash::amelia::AmeliaCaptureTransport::ImageCallback>
-        shared) {
+    std::shared_ptr<ash::amelia::AmeliaCaptureTransport::ImageCallback> shared,
+    std::shared_ptr<std::atomic<bool>> cancelled = nullptr) {
   using CaptureResult = ash::amelia::AmeliaCaptureTransport::CaptureResult;
-  if (!manager) {
+  if (cancelled && cancelled->load(std::memory_order_acquire)) {
+    std::move(*shared).Run(CaptureResult::kCancelled, {}, gfx::Size());
+    return;
+  }
+  if (!manager || !ash::Shell::HasInstance()) {
     std::move(*shared).Run(CaptureResult::kFailed, {}, gfx::Size());
     return;
   }
@@ -1540,6 +1544,10 @@ class AmeliaSessionLockUi final : public ash::amelia::AmeliaSessionLock::LockUi 
     portal_bridge_ = bridge;
   }
 
+  void SetPolkitAgent(ash::amelia::AmeliaPolkitAgent* agent) {
+    polkit_agent_ = agent;
+  }
+
   void SetSessionLocked(bool locked) override {
     session_client_->SetSessionState(
         locked ? session_manager::SessionState::LOCKED
@@ -1553,6 +1561,9 @@ class AmeliaSessionLockUi final : public ash::amelia::AmeliaSessionLock::LockUi 
     }
     if (portal_bridge_) {
       portal_bridge_->SetLocked(locked);
+    }
+    if (polkit_agent_) {
+      polkit_agent_->SetLocked(locked);
     }
     if (shell_ipc_) {
       shell_ipc_->SetLocked(locked);
@@ -1576,6 +1587,7 @@ class AmeliaSessionLockUi final : public ash::amelia::AmeliaSessionLock::LockUi 
   raw_ptr<AmeliaSessionControllerClient> session_client_;
   raw_ptr<ash::amelia::AmeliaCaptureTransport> capture_transport_ = nullptr;
   raw_ptr<ash::amelia::AmeliaPortalBridge> portal_bridge_ = nullptr;
+  raw_ptr<ash::amelia::AmeliaPolkitAgent> polkit_agent_ = nullptr;
   raw_ptr<ash::amelia::AmeliaShellIpc> shell_ipc_ = nullptr;
 };
 
@@ -1845,14 +1857,51 @@ void HandleTerminationSignal(int sig) {
   }
 }
 
+std::string StripUnquotedCommentAndQuotes(std::string_view value) {
+  char quote = 0;
+  std::string out;
+  out.reserve(value.size());
+  for (size_t i = 0; i < value.size(); ++i) {
+    char c = value[i];
+    if (quote == 0) {
+      if (c == '#') {
+        break;
+      }
+      if (c == '"' || c == '\'') {
+        quote = c;
+        continue;
+      }
+    } else if (c == quote) {
+      quote = 0;
+      continue;
+    }
+    out.push_back(c);
+  }
+  return std::string(base::TrimWhitespaceASCII(out, base::TRIM_ALL));
+}
+
+bool IsValidXkbToken(std::string_view token) {
+  if (token.empty()) {
+    return false;
+  }
+  for (char c : token) {
+    const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                    (c >= '0' && c <= '9') || c == '_' || c == '-';
+    if (!ok) {
+      return false;
+    }
+  }
+  return true;
+}
+
 std::string ReadInitialKeyboardLayout() {
   std::string contents;
   if (!base::ReadFileToString(base::FilePath("/etc/default/keyboard"),
                               &contents)) {
     return "us";
   }
-  std::string layout;
-  std::string variant;
+  std::string layout_raw;
+  std::string variant_raw;
   for (std::string_view raw_line :
        base::SplitStringPiece(contents, "\n", base::TRIM_WHITESPACE,
                               base::SPLIT_WANT_NONEMPTY)) {
@@ -1860,28 +1909,26 @@ std::string ReadInitialKeyboardLayout() {
       continue;
     }
     if (raw_line.starts_with("XKBLAYOUT=")) {
-      layout = std::string(
-          base::TrimString(raw_line.substr(10), "\"'", base::TRIM_ALL));
+      layout_raw = StripUnquotedCommentAndQuotes(raw_line.substr(10));
     } else if (raw_line.starts_with("XKBVARIANT=")) {
-      variant = std::string(
-          base::TrimString(raw_line.substr(11), "\"'", base::TRIM_ALL));
+      variant_raw = StripUnquotedCommentAndQuotes(raw_line.substr(11));
     }
   }
-  if (size_t comma = layout.find(','); comma != std::string::npos) {
-    layout.resize(comma);
+  std::vector<std::string_view> layouts = base::SplitStringPiece(
+      layout_raw, ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_ALL);
+  std::vector<std::string_view> variants = base::SplitStringPiece(
+      variant_raw, ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_ALL);
+  for (size_t i = 0; i < layouts.size(); ++i) {
+    if (!IsValidXkbToken(layouts[i])) {
+      continue;
+    }
+    std::string chosen(layouts[i]);
+    if (i < variants.size() && IsValidXkbToken(variants[i])) {
+      return chosen + "(" + std::string(variants[i]) + ")";
+    }
+    return chosen;
   }
-  layout = std::string(base::TrimWhitespaceASCII(layout, base::TRIM_ALL));
-  if (size_t comma = variant.find(','); comma != std::string::npos) {
-    variant.resize(comma);
-  }
-  variant = std::string(base::TrimWhitespaceASCII(variant, base::TRIM_ALL));
-  if (layout.empty()) {
-    return "us";
-  }
-  if (!variant.empty()) {
-    return layout + "(" + variant + ")";
-  }
-  return layout;
+  return "us";
 }
 
 }  // namespace
@@ -2185,16 +2232,18 @@ int main(int argc, char** argv) {
           StartAmeliaCaptureRequest(manager, std::move(shared));
           return ash::amelia::AmeliaCaptureTransport::CancelCallback();
         }
+        auto cancelled = std::make_shared<std::atomic<bool>>(false);
         uint64_t serial = ShowAmeliaCaptureConsentDialog(
             base::BindOnce(
                 [](viz::mojom::FrameSinkManager* manager,
                    std::shared_ptr<
                        ash::amelia::AmeliaCaptureTransport::ImageCallback>
                        shared,
+                   std::shared_ptr<std::atomic<bool>> cancelled,
                    bool allowed) {
                   using CaptureResult =
                       ash::amelia::AmeliaCaptureTransport::CaptureResult;
-                  if (!allowed) {
+                  if (!allowed || cancelled->load(std::memory_order_acquire)) {
                     std::move(*shared).Run(CaptureResult::kCancelled, {},
                                            gfx::Size());
                     return;
@@ -2203,18 +2252,19 @@ int main(int argc, char** argv) {
                       ->PostDelayedTask(
                           FROM_HERE,
                           base::BindOnce(&StartAmeliaCaptureRequest, manager,
-                                         std::move(shared)),
+                                         std::move(shared), cancelled),
                           base::Milliseconds(60));
                 },
-                manager, shared),
+                manager, shared, cancelled),
             kind);
         return base::BindOnce(
-            [](uint64_t serial) {
+            [](uint64_t serial, std::shared_ptr<std::atomic<bool>> cancelled) {
+              cancelled->store(true, std::memory_order_release);
               if (serial != 0 && serial == g_capture_consent_serial) {
                 CancelAmeliaCaptureConsentDialog();
               }
             },
-            serial);
+            serial, cancelled);
       },
       static_cast<viz::mojom::FrameSinkManager*>(context_factory.get()));
   ash::amelia::AmeliaCaptureTransport capture_transport(capture_source);
@@ -2226,7 +2276,8 @@ int main(int argc, char** argv) {
     logind_client = std::make_unique<AmeliaLogindClient>(system_bus);
   }
   auto polkit_agent = std::make_unique<ash::amelia::AmeliaPolkitAgent>();
-  if (system_bus && !use_fake_dbus) {
+  session_lock_ui->SetPolkitAgent(polkit_agent.get());
+  if (host_session && system_bus && !use_fake_dbus) {
     polkit_agent->Start(system_bus);
   }
   scoped_refptr<dbus::Bus> session_bus;
@@ -2327,6 +2378,7 @@ int main(int argc, char** argv) {
       },
       pers_callbacks));
 
+  int exit_code = 0;
   ash::amelia::AmeliaShellIpc shell_ipc;
   if (!shell_ipc.Start(base::BindRepeating(
       [](ash::amelia::PersonalizationCallbacks cb,
@@ -2348,107 +2400,115 @@ int main(int argc, char** argv) {
       },
       pers_callbacks))) {
     LOG(ERROR) << "Cannot start session control socket.";
-    return 1;
-  }
-  session_lock_ui->SetShellIpc(&shell_ipc);
-  const char* session_dir = std::getenv("AMELIA_SESSION_DIR");
-  if (session_dir && *session_dir &&
-      !capture_transport.Start(base::FilePath(session_dir))) {
-    LOG(ERROR) << "Cannot start capture transport.";
+    exit_code = 1;
   }
 
-  if (aura::Window* root = ash::Shell::GetPrimaryRootWindow()) {
-    root->Show();
-    if (aura::WindowTreeHost* host = root->GetHost()) {
-      host->Show();
-    }
-  }
-  if (auto* cursor_manager = shell->cursor_manager()) {
-    cursor_manager->SetCursor(ui::mojom::CursorType::kPointer);
-    cursor_manager->ShowCursor();
-  }
-
-  // Pick a non-conflicting Wayland socket when running nested under another
-  // Wayland compositor (such as WSLg or labwc).
-  if (!cmd->HasSwitch("wayland-server-socket")) {
-    const char* xdg_dir = std::getenv("XDG_RUNTIME_DIR");
-    if (xdg_dir &&
-        base::PathExists(base::FilePath(xdg_dir).Append("wayland-0"))) {
-      cmd->AppendSwitchASCII("wayland-server-socket", "amelia-0");
-    }
-  }
-
-  auto wm_helper = std::make_unique<exo::WMHelper>();
-  auto exo_display = std::make_unique<exo::Display>(
-      std::make_unique<AmeliaDataExchangeDelegate>());
-  auto wayland_server = exo::wayland::Server::Create(
-      exo_display.get(), std::make_unique<AmeliaSecurityDelegate>());
-  if (wayland_server) {
-    wayland_server->StartWithDefaultPath(base::BindOnce(
-        [](ash::amelia::AmeliaShellIpc* ipc, bool success) {
-          ipc->SetInitialized(success);
-          if (success) {
-            LOG(INFO) << "Exo Wayland server listening.";
-          } else {
-            LOG(WARNING) << "Exo Wayland server failed to start.";
-          }
-        },
-        &shell_ipc));
-  }
-
-  auto input_method_bridge = ash::amelia::AmeliaInputMethodBridge::CreateDefault(
-      exo_display ? exo_display->seat() : nullptr);
-  ash::amelia::AmeliaInputMethodBridge::SetActiveInstance(
-      input_method_bridge.get());
-  exo::wayland::SetInputMethodEngineObserver(
-      base::BindRepeating([](bool connected) {
-        if (ash::amelia::AmeliaInputMethodBridge* bridge =
-                ash::amelia::AmeliaInputMethodBridge::GetActiveInstance()) {
-          bridge->SetEngineConnected(connected);
-        }
-      }),
-      base::BindRepeating([](bool has_preedit) {
-        if (ash::amelia::AmeliaInputMethodBridge* bridge =
-                ash::amelia::AmeliaInputMethodBridge::GetActiveInstance()) {
-          bridge->OnPreeditChanged(has_preedit);
-        }
-      }));
-  input_method_bridge->Start();
-
+  std::unique_ptr<exo::WMHelper> wm_helper;
+  std::unique_ptr<exo::Display> exo_display;
+  std::unique_ptr<exo::wayland::Server> wayland_server;
+  std::unique_ptr<ash::amelia::AmeliaInputMethodBridge> input_method_bridge;
   AmeliaFocusChangeObserver focus_change_observer;
-  aura::client::FocusClient* focus_client =
-      aura::client::GetFocusClient(ash::Shell::GetPrimaryRootWindow());
-  if (focus_client) {
-    focus_client->AddObserver(&focus_change_observer);
-  }
-
+  aura::client::FocusClient* focus_client = nullptr;
   int sig_pipe[2] = {-1, -1};
   std::unique_ptr<base::FileDescriptorWatcher::Controller> sig_watcher;
-  if (pipe2(sig_pipe, O_NONBLOCK | O_CLOEXEC) == 0) {
-    g_signal_pipe_write_fd = sig_pipe[1];
-    struct sigaction sa{};
-    sa.sa_handler = &HandleTerminationSignal;
-    sigemptyset(&sa.sa_mask);
-    sa.sa_flags = SA_RESTART;
-    sigaction(SIGTERM, &sa, nullptr);
-    sigaction(SIGINT, &sa, nullptr);
-    sig_watcher = base::FileDescriptorWatcher::WatchReadable(
-        sig_pipe[0],
-        base::BindRepeating(
-            [](int read_fd, base::RepeatingClosure quit) {
-              char buf[16];
-              while (read(read_fd, buf, sizeof(buf)) > 0) {
-              }
-              quit.Run();
-            },
-            sig_pipe[0], run_loop.QuitWhenIdleClosure()));
-  }
 
-  run_loop.Run();
+  if (exit_code == 0) {
+    session_lock_ui->SetShellIpc(&shell_ipc);
+    const char* session_dir = std::getenv("AMELIA_SESSION_DIR");
+    if (session_dir && *session_dir &&
+        !capture_transport.Start(base::FilePath(session_dir))) {
+      LOG(ERROR) << "Cannot start capture transport.";
+    }
+
+    if (aura::Window* root = ash::Shell::GetPrimaryRootWindow()) {
+      root->Show();
+      if (aura::WindowTreeHost* host = root->GetHost()) {
+        host->Show();
+      }
+    }
+    if (auto* cursor_manager = shell->cursor_manager()) {
+      cursor_manager->SetCursor(ui::mojom::CursorType::kPointer);
+      cursor_manager->ShowCursor();
+    }
+
+    if (!cmd->HasSwitch("wayland-server-socket")) {
+      const char* xdg_dir = std::getenv("XDG_RUNTIME_DIR");
+      if (xdg_dir &&
+          base::PathExists(base::FilePath(xdg_dir).Append("wayland-0"))) {
+        cmd->AppendSwitchASCII("wayland-server-socket", "amelia-0");
+      }
+    }
+
+    wm_helper = std::make_unique<exo::WMHelper>();
+    exo_display = std::make_unique<exo::Display>(
+        std::make_unique<AmeliaDataExchangeDelegate>());
+    wayland_server = exo::wayland::Server::Create(
+        exo_display.get(), std::make_unique<AmeliaSecurityDelegate>());
+    if (wayland_server) {
+      wayland_server->StartWithDefaultPath(base::BindOnce(
+          [](ash::amelia::AmeliaShellIpc* ipc, bool success) {
+            ipc->SetInitialized(success);
+            if (success) {
+              LOG(INFO) << "Exo Wayland server listening.";
+            } else {
+              LOG(WARNING) << "Exo Wayland server failed to start.";
+            }
+          },
+          &shell_ipc));
+    }
+
+    input_method_bridge = ash::amelia::AmeliaInputMethodBridge::CreateDefault(
+        exo_display ? exo_display->seat() : nullptr);
+    ash::amelia::AmeliaInputMethodBridge::SetActiveInstance(
+        input_method_bridge.get());
+    exo::wayland::SetInputMethodEngineObserver(
+        base::BindRepeating([](bool connected) {
+          if (ash::amelia::AmeliaInputMethodBridge* bridge =
+                  ash::amelia::AmeliaInputMethodBridge::GetActiveInstance()) {
+            bridge->SetEngineConnected(connected);
+          }
+        }),
+        base::BindRepeating([](bool has_preedit) {
+          if (ash::amelia::AmeliaInputMethodBridge* bridge =
+                  ash::amelia::AmeliaInputMethodBridge::GetActiveInstance()) {
+            bridge->OnPreeditChanged(has_preedit);
+          }
+        }));
+    input_method_bridge->Start();
+
+    focus_client =
+        aura::client::GetFocusClient(ash::Shell::GetPrimaryRootWindow());
+    if (focus_client) {
+      focus_client->AddObserver(&focus_change_observer);
+    }
+
+    if (pipe2(sig_pipe, O_NONBLOCK | O_CLOEXEC) == 0) {
+      g_signal_pipe_write_fd = sig_pipe[1];
+      struct sigaction sa{};
+      sa.sa_handler = &HandleTerminationSignal;
+      sigemptyset(&sa.sa_mask);
+      sa.sa_flags = SA_RESTART;
+      sigaction(SIGTERM, &sa, nullptr);
+      sigaction(SIGINT, &sa, nullptr);
+      sig_watcher = base::FileDescriptorWatcher::WatchReadable(
+          sig_pipe[0],
+          base::BindRepeating(
+              [](int read_fd, base::RepeatingClosure quit) {
+                char buf[16];
+                while (read(read_fd, buf, sizeof(buf)) > 0) {
+                }
+                quit.Run();
+              },
+              sig_pipe[0], run_loop.QuitWhenIdleClosure()));
+    }
+
+    run_loop.Run();
+  }
 
   sig_watcher.reset();
   CancelAmeliaCaptureConsentDialog();
   session_lock_ui->SetShellIpc(nullptr);
+  session_lock_ui->SetPolkitAgent(nullptr);
   session_lock_ui->SetPortalBridge(nullptr);
   session_lock_ui->SetCaptureTransport(nullptr);
   portal_bridge->Stop();
@@ -2483,9 +2543,11 @@ int main(int argc, char** argv) {
     focus_client->RemoveObserver(&focus_change_observer);
   }
   exo::wayland::ResetInputMethodEngineObserver();
-  input_method_bridge->Stop();
-  ash::amelia::AmeliaInputMethodBridge::SetActiveInstance(nullptr);
-  input_method_bridge.reset();
+  if (input_method_bridge) {
+    input_method_bridge->Stop();
+    ash::amelia::AmeliaInputMethodBridge::SetActiveInstance(nullptr);
+    input_method_bridge.reset();
+  }
   wayland_server.reset();
   exo_display.reset();
   wm_helper.reset();
@@ -2555,5 +2617,5 @@ int main(int argc, char** argv) {
   user_manager.reset();
   ui::OzonePlatform::GetInstance()->PostMainMessageLoopRun();
 
-  return 0;
+  return exit_code;
 }

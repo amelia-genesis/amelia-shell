@@ -26,8 +26,35 @@ constexpr size_t kMaxInhibitorsPerApp = 16;
 constexpr size_t kMaxInhibitorsTotal = 64;
 
 constexpr dbus_uint32_t kInhibitLogout = 1;
+constexpr dbus_uint32_t kInhibitUserSwitch = 2;
 constexpr dbus_uint32_t kInhibitSuspend = 4;
 constexpr dbus_uint32_t kInhibitIdle = 8;
+constexpr dbus_uint32_t kInhibitAllFlags =
+    kInhibitLogout | kInhibitUserSwitch | kInhibitSuspend | kInhibitIdle;
+
+bool TryRegisterObjectPath(DBusConnection* conn,
+                           const std::string& path,
+                           const DBusObjectPathVTable* vtable,
+                           void* user_data) {
+  DBusError err;
+  dbus_error_init(&err);
+  bool ok = dbus_connection_try_register_object_path(conn, path.c_str(), vtable,
+                                                     user_data, &err);
+  if (dbus_error_is_set(&err)) {
+    dbus_error_free(&err);
+  }
+  return ok;
+}
+
+bool VerifyPeerUid(int fd) {
+  struct ucred credentials {};
+  socklen_t credential_size = sizeof(credentials);
+  if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &credentials,
+                 &credential_size) != 0) {
+    return false;
+  }
+  return credentials.uid == geteuid();
+}
 
 bool IsValidObjectPath(const std::string& path) {
   if (path.empty() || path.size() > 255 || path[0] != '/') return false;
@@ -51,8 +78,8 @@ bool IsValidObjectPath(const std::string& path) {
 
 bool MatchesNamespacePattern(const std::string& pattern,
                              const std::string& ns) {
-  if (pattern.empty() || pattern == ns) return true;
-  if (pattern.back() == '*') {
+  if (pattern.empty() || pattern == "*" || pattern == ns) return true;
+  if (pattern.size() >= 2 && pattern.compare(pattern.size() - 2, 2, ".*") == 0) {
     std::string prefix = pattern.substr(0, pattern.size() - 1);
     return ns.compare(0, prefix.size(), prefix) == 0;
   }
@@ -206,14 +233,18 @@ bool ValidateOptionsDict(DBusMessageIter* iter,
 }
 
 std::string LogindServiceName() {
+#ifdef AMELIA_PORTAL_TESTING
   const char* env = std::getenv("AMELIA_PORTAL_LOGIND_SERVICE");
   if (env != nullptr && env[0] != '\0') return env;
+#endif
   return "org.freedesktop.login1";
 }
 
 std::string LogindObjectPath() {
+#ifdef AMELIA_PORTAL_TESTING
   const char* env = std::getenv("AMELIA_PORTAL_LOGIND_PATH");
-  if (env != nullptr && env[0] == '/') return env;
+  if (env != nullptr && IsValidObjectPath(env)) return env;
+#endif
   return "/org/freedesktop/login1";
 }
 
@@ -258,8 +289,6 @@ const char PortalDaemon::kInterfaceInhibit[] =
     "org.freedesktop.impl.portal.Inhibit";
 const char PortalDaemon::kInterfaceWallpaper[] =
     "org.freedesktop.impl.portal.Wallpaper";
-const char PortalDaemon::kInterfaceGlobalShortcuts[] =
-    "org.freedesktop.impl.portal.GlobalShortcuts";
 const char PortalDaemon::kAppearanceNamespace[] = "org.freedesktop.appearance";
 const char PortalDaemon::kPortalBridgeService[] = "org.amelia.Shell.PortalBridge";
 const char PortalDaemon::kPortalBridgePath[] = "/org/amelia/Shell/PortalBridge";
@@ -421,6 +450,7 @@ void PortalDaemon::Initialize() {}
 void PortalDaemon::SetConnection(DBusConnection* connection) {
   connection_ = connection;
   if (connection_ != nullptr) {
+    QueryBridgeOwner();
     QueryBridgeAppearance();
   }
 }
@@ -429,12 +459,21 @@ void PortalDaemon::SetSystemConnection(DBusConnection* system_connection) {
   system_connection_ = system_connection;
   system_connection_owned_ = false;
   system_connect_attempted_ = (system_connection != nullptr);
+  ++system_connection_generation_;
+}
+
+void PortalDaemon::SetSystemConnectionWillCloseCallback(
+    std::function<void(DBusConnection*)> callback) {
+  system_conn_will_close_ = std::move(callback);
 }
 
 void PortalDaemon::EnsureSystemConnection() {
   if (system_connection_ != nullptr &&
       dbus_connection_get_is_connected(system_connection_)) {
     return;
+  }
+  if (system_connection_ != nullptr && system_conn_will_close_) {
+    system_conn_will_close_(system_connection_);
   }
   if (system_connection_owned_ && system_connection_ != nullptr) {
     dbus_connection_close(system_connection_);
@@ -445,7 +484,10 @@ void PortalDaemon::EnsureSystemConnection() {
   system_connect_attempted_ = true;
   DBusError err;
   dbus_error_init(&err);
-  const char* custom_addr = std::getenv("AMELIA_PORTAL_SYSTEM_BUS_ADDRESS");
+  const char* custom_addr = nullptr;
+#ifdef AMELIA_PORTAL_TESTING
+  custom_addr = std::getenv("AMELIA_PORTAL_SYSTEM_BUS_ADDRESS");
+#endif
   if (custom_addr == nullptr || custom_addr[0] == '\0') {
     custom_addr = std::getenv("DBUS_SYSTEM_BUS_ADDRESS");
   }
@@ -467,6 +509,7 @@ void PortalDaemon::EnsureSystemConnection() {
     dbus_connection_set_exit_on_disconnect(conn, 0);
     system_connection_ = conn;
     system_connection_owned_ = true;
+    ++system_connection_generation_;
   }
 }
 
@@ -478,6 +521,16 @@ void PortalDaemon::CancelPendingTag(PendingCallTag* tag) {
 }
 
 void PortalDaemon::Shutdown() {
+  if (bridge_owner_tag_ != nullptr) {
+    CancelPendingTag(bridge_owner_tag_);
+    bridge_owner_tag_ = nullptr;
+  }
+  if (bridge_owner_pending_ != nullptr) {
+    dbus_pending_call_cancel(bridge_owner_pending_);
+    dbus_pending_call_unref(bridge_owner_pending_);
+    bridge_owner_pending_ = nullptr;
+  }
+  portal_bridge_owner_.clear();
   if (appearance_tag_ != nullptr) {
     CancelPendingTag(appearance_tag_);
     appearance_tag_ = nullptr;
@@ -501,6 +554,7 @@ void PortalDaemon::Shutdown() {
     bridge_handles.push_back(entry.first);
   }
   for (const std::string& handle : bridge_handles) {
+    SendBridgeCancel(handle);
     FinishBridgeRequest(handle, kResponseFailure, 0.0, 0.0, 0.0);
   }
 
@@ -539,10 +593,12 @@ void PortalDaemon::Shutdown() {
 }
 
 std::string PortalDaemon::CaptureSocketPath() {
+#ifdef AMELIA_PORTAL_TESTING
   const char* socket_path = std::getenv("AMELIA_PORTAL_CAPTURE_SOCKET");
   if (socket_path != nullptr && socket_path[0] == '/') {
     return socket_path;
   }
+#endif
   const char* session_dir = std::getenv("AMELIA_SESSION_DIR");
   if (session_dir == nullptr || session_dir[0] != '/') {
     return "";
@@ -551,14 +607,19 @@ std::string PortalDaemon::CaptureSocketPath() {
 }
 
 int PortalDaemon::RequestTimeoutMs() {
+#ifdef AMELIA_PORTAL_TESTING
   const char* value = std::getenv("AMELIA_PORTAL_REQUEST_TIMEOUT_MS");
-  if (value == nullptr || value[0] == '\0') return 60000;
-  char* end = nullptr;
-  long parsed = std::strtol(value, &end, 10);
-  if (end == value || *end != '\0') return 60000;
-  if (parsed < 50) parsed = 50;
-  if (parsed > 120000) parsed = 120000;
-  return static_cast<int>(parsed);
+  if (value != nullptr && value[0] != '\0') {
+    char* end = nullptr;
+    long parsed = std::strtol(value, &end, 10);
+    if (end != value && *end == '\0') {
+      if (parsed < 50) parsed = 50;
+      if (parsed > 120000) parsed = 120000;
+      return static_cast<int>(parsed);
+    }
+  }
+#endif
+  return 60000;
 }
 
 void PortalDaemon::ApplyAppearance(dbus_uint32_t color_scheme,
@@ -666,8 +727,83 @@ void PortalDaemon::OnGetAppearanceReply(DBusPendingCall* pending,
   dbus_message_unref(reply);
 }
 
+void PortalDaemon::QueryBridgeOwner() {
+  if (connection_ == nullptr || !dbus_connection_get_is_connected(connection_)) {
+    return;
+  }
+  if (bridge_owner_tag_ != nullptr) {
+    CancelPendingTag(bridge_owner_tag_);
+    bridge_owner_tag_ = nullptr;
+  }
+  if (bridge_owner_pending_ != nullptr) {
+    dbus_pending_call_cancel(bridge_owner_pending_);
+    dbus_pending_call_unref(bridge_owner_pending_);
+    bridge_owner_pending_ = nullptr;
+  }
+  DBusMessage* call = dbus_message_new_method_call(
+      "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+      "GetNameOwner");
+  if (call == nullptr) return;
+  const char* name_c = kPortalBridgeService;
+  dbus_message_append_args(call, DBUS_TYPE_STRING, &name_c, DBUS_TYPE_INVALID);
+  DBusPendingCall* pending = nullptr;
+  if (!dbus_connection_send_with_reply(connection_, call, &pending, 2000) ||
+      pending == nullptr) {
+    dbus_message_unref(call);
+    return;
+  }
+  dbus_message_unref(call);
+  auto* tag = new PendingCallTag();
+  tag->self = this;
+  bridge_owner_tag_ = tag;
+  bridge_owner_pending_ = pending;
+  dbus_pending_call_set_notify(
+      pending, &PortalDaemon::OnGetBridgeOwnerReply, tag,
+      [](void* data) { delete static_cast<PendingCallTag*>(data); });
+}
+
+void PortalDaemon::OnGetBridgeOwnerReply(DBusPendingCall* pending,
+                                         void* user_data) {
+  auto* tag = static_cast<PendingCallTag*>(user_data);
+  if (tag == nullptr || tag->cancelled || tag->self == nullptr) return;
+  PortalDaemon* self = tag->self;
+  if (self->bridge_owner_tag_ == tag) {
+    self->bridge_owner_tag_ = nullptr;
+  }
+  DBusMessage* reply = dbus_pending_call_steal_reply(pending);
+  if (self->bridge_owner_pending_ == pending) {
+    dbus_pending_call_unref(self->bridge_owner_pending_);
+    self->bridge_owner_pending_ = nullptr;
+  }
+  if (reply == nullptr) return;
+  if (dbus_message_get_type(reply) == DBUS_MESSAGE_TYPE_METHOD_RETURN) {
+    const char* owner = nullptr;
+    if (dbus_message_get_args(reply, nullptr, DBUS_TYPE_STRING, &owner,
+                              DBUS_TYPE_INVALID) &&
+        owner != nullptr && owner[0] != '\0') {
+      self->portal_bridge_owner_ = owner;
+    }
+  }
+  dbus_message_unref(reply);
+}
+
 void PortalDaemon::OnAppearanceChangedSignal(DBusMessage* message) {
   if (message == nullptr) return;
+  const char* path = dbus_message_get_path(message);
+  if (path == nullptr || std::strcmp(path, kPortalBridgePath) != 0) {
+    return;
+  }
+  const char* sender = dbus_message_get_sender(message);
+  if (sender == nullptr || sender[0] == '\0') {
+    return;
+  }
+  if (!portal_bridge_owner_.empty() && portal_bridge_owner_ != sender) {
+    return;
+  }
+  if (portal_bridge_owner_.empty() &&
+      std::strcmp(sender, kPortalBridgeService) != 0) {
+    return;
+  }
   dbus_uint32_t scheme = 2;
   double r = 0.10, g = 0.45, b = 0.91;
   dbus_uint32_t contrast = 0;
@@ -797,6 +933,12 @@ bool PortalDaemon::HandleSettingsMethod(DBusConnection* connection,
       dbus_message_iter_get_basic(&arr, &s);
       if (s != nullptr) namespaces.emplace_back(s);
       dbus_message_iter_next(&arr);
+    }
+    if (dbus_message_iter_next(&iter) &&
+        dbus_message_iter_get_arg_type(&iter) != DBUS_TYPE_INVALID) {
+      SendDBusError(connection, message, "org.freedesktop.DBus.Error.InvalidArgs",
+                    "unexpected trailing arguments");
+      return true;
     }
     auto values = SettingsReadAll(namespaces);
     DBusMessage* reply = dbus_message_new_method_return(message);
@@ -929,6 +1071,42 @@ bool PortalDaemon::HandlePropertiesMessage(DBusConnection* connection,
     }
     return true;
   }
+  if (std::strcmp(member, "Set") == 0) {
+    DBusMessageIter iter;
+    if (!dbus_message_iter_init(message, &iter) ||
+        dbus_message_iter_get_arg_type(&iter) != DBUS_TYPE_STRING) {
+      SendDBusError(connection, message, "org.freedesktop.DBus.Error.InvalidArgs",
+                    "expected interface string");
+      return true;
+    }
+    const char* target_arg = nullptr;
+    dbus_message_iter_get_basic(&iter, &target_arg);
+    std::string target = target_arg != nullptr ? target_arg : "";
+    if (!dbus_message_iter_next(&iter) ||
+        dbus_message_iter_get_arg_type(&iter) != DBUS_TYPE_STRING) {
+      SendDBusError(connection, message, "org.freedesktop.DBus.Error.InvalidArgs",
+                    "expected property string");
+      return true;
+    }
+    const char* prop_arg = nullptr;
+    dbus_message_iter_get_basic(&iter, &prop_arg);
+    std::string prop = prop_arg != nullptr ? prop_arg : "";
+    if (version_for(target) == 0) {
+      SendDBusError(connection, message,
+                    "org.freedesktop.DBus.Error.UnknownInterface",
+                    "unknown interface");
+      return true;
+    }
+    bool known = prop == "version" ||
+                 (target == kInterfaceScreenCast &&
+                  (prop == "AvailableSourceTypes" ||
+                   prop == "AvailableCursorModes"));
+    SendDBusError(connection, message,
+                  known ? "org.freedesktop.DBus.Error.PropertyReadOnly"
+                        : "org.freedesktop.DBus.Error.UnknownProperty",
+                  known ? "property is read-only" : "unknown property");
+    return true;
+  }
   return false;
 }
 
@@ -957,7 +1135,6 @@ bool PortalDaemon::HandleScreenshotMethod(DBusConnection* connection,
     return false;
   }
   std::string socket_path = CaptureSocketPath();
-  if (socket_path.empty()) return false;
 
   auto reject = [&](const char* text) {
     SendDBusError(connection, message, "org.freedesktop.DBus.Error.InvalidArgs",
@@ -995,6 +1172,10 @@ bool PortalDaemon::HandleScreenshotMethod(DBusConnection* connection,
       inhibit_requests_.count(handle) > 0) {
     return reject("invalid or duplicate request handle");
   }
+  if (socket_path.empty()) {
+    ReplyScreenshotImmediately(connection, message, handle, kResponseFailure);
+    return true;
+  }
 
   const char* sender_arg = dbus_message_get_sender(message);
   std::string sender = sender_arg != nullptr ? sender_arg : "";
@@ -1018,7 +1199,13 @@ bool PortalDaemon::HandleScreenshotMethod(DBusConnection* connection,
   int result = ::connect(capture_fd, reinterpret_cast<struct sockaddr*>(&address),
                          sizeof(address));
   if (result == 0) {
-    connecting = false;
+    if (!VerifyPeerUid(capture_fd)) {
+      connect_failed = true;
+      ::close(capture_fd);
+      capture_fd = -1;
+    } else {
+      connecting = false;
+    }
   } else if (errno == EINPROGRESS) {
     connecting = true;
   } else {
@@ -1036,8 +1223,7 @@ bool PortalDaemon::HandleScreenshotMethod(DBusConnection* connection,
   request->deadline = std::chrono::steady_clock::now() +
                       std::chrono::milliseconds(RequestTimeoutMs());
 
-  if (!dbus_connection_register_object_path(connection, handle.c_str(),
-                                            &RequestVTable(), this)) {
+  if (!TryRegisterObjectPath(connection, handle, &RequestVTable(), this)) {
     dbus_message_unref(request->call);
     if (capture_fd >= 0) ::close(capture_fd);
     ReplyScreenshotImmediately(connection, message, handle, kResponseFailure);
@@ -1088,6 +1274,10 @@ bool PortalDaemon::HandlePickColorMethod(DBusConnection* connection,
       !ValidateOptionsDict(&iter, nullptr, nullptr, nullptr)) {
     return reject("expected options dictionary");
   }
+  if (dbus_message_iter_next(&iter) &&
+      dbus_message_iter_get_arg_type(&iter) != DBUS_TYPE_INVALID) {
+    return reject("unexpected trailing arguments");
+  }
   if (!IsValidObjectPath(handle) || handle == kObjectPath ||
       screenshot_requests_.count(handle) > 0 ||
       bridge_requests_.count(handle) > 0 ||
@@ -1095,10 +1285,22 @@ bool PortalDaemon::HandlePickColorMethod(DBusConnection* connection,
     return reject("invalid or duplicate request handle");
   }
 
+  if (!TryRegisterObjectPath(connection, handle, &RequestVTable(), this)) {
+    DBusMessage* reply = BuildPickColorReply(message, kResponseFailure, 0, 0, 0);
+    if (reply != nullptr) {
+      dbus_connection_send(connection, reply, nullptr);
+      dbus_message_unref(reply);
+      dbus_connection_flush(connection);
+    }
+    LogCompletion(handle, kResponseFailure);
+    return true;
+  }
+
   DBusMessage* bridge_call = dbus_message_new_method_call(
       kPortalBridgeService, kPortalBridgePath, kPortalBridgeInterface,
       "PickColor");
   if (bridge_call == nullptr) {
+    dbus_connection_unregister_object_path(connection, handle.c_str());
     DBusMessage* reply = BuildPickColorReply(message, kResponseFailure, 0, 0, 0);
     if (reply != nullptr) {
       dbus_connection_send(connection, reply, nullptr);
@@ -1115,9 +1317,10 @@ bool PortalDaemon::HandlePickColorMethod(DBusConnection* connection,
   const int timeout_ms = RequestTimeoutMs();
   DBusPendingCall* pending = nullptr;
   if (!dbus_connection_send_with_reply(connection, bridge_call, &pending,
-                                       timeout_ms) ||
+                                       timeout_ms + 5000) ||
       pending == nullptr) {
     dbus_message_unref(bridge_call);
+    dbus_connection_unregister_object_path(connection, handle.c_str());
     DBusMessage* reply = BuildPickColorReply(message, kResponseFailure, 0, 0, 0);
     if (reply != nullptr) {
       dbus_connection_send(connection, reply, nullptr);
@@ -1138,21 +1341,6 @@ bool PortalDaemon::HandlePickColorMethod(DBusConnection* connection,
   request->sender = sender_arg != nullptr ? sender_arg : "";
   request->deadline = std::chrono::steady_clock::now() +
                       std::chrono::milliseconds(timeout_ms);
-
-  if (!dbus_connection_register_object_path(connection, handle.c_str(),
-                                            &RequestVTable(), this)) {
-    dbus_pending_call_cancel(pending);
-    dbus_pending_call_unref(pending);
-    dbus_message_unref(request->call);
-    DBusMessage* reply = BuildPickColorReply(message, kResponseFailure, 0, 0, 0);
-    if (reply != nullptr) {
-      dbus_connection_send(connection, reply, nullptr);
-      dbus_message_unref(reply);
-      dbus_connection_flush(connection);
-    }
-    LogCompletion(handle, kResponseFailure);
-    return true;
-  }
   request->path_registered = true;
   auto* tag = new PendingCallTag();
   tag->self = this;
@@ -1210,6 +1398,10 @@ bool PortalDaemon::HandleWallpaperMethod(DBusConnection* connection,
       !ValidateOptionsDict(&iter, &set_on, &show_preview, nullptr)) {
     return reject("expected options dictionary");
   }
+  if (dbus_message_iter_next(&iter) &&
+      dbus_message_iter_get_arg_type(&iter) != DBUS_TYPE_INVALID) {
+    return reject("unexpected trailing arguments");
+  }
   if (!IsValidObjectPath(handle) || handle == kObjectPath ||
       screenshot_requests_.count(handle) > 0 ||
       bridge_requests_.count(handle) > 0 ||
@@ -1240,11 +1432,23 @@ bool PortalDaemon::HandleWallpaperMethod(DBusConnection* connection,
                            DBUS_TYPE_STRING, &s_c, DBUS_TYPE_BOOLEAN,
                            &preview_b, DBUS_TYPE_INVALID);
   const int timeout_ms = RequestTimeoutMs();
+  if (!TryRegisterObjectPath(connection, handle, &RequestVTable(), this)) {
+    dbus_message_unref(bridge_call);
+    DBusMessage* reply = BuildWallpaperReply(message, kResponseFailure);
+    if (reply != nullptr) {
+      dbus_connection_send(connection, reply, nullptr);
+      dbus_message_unref(reply);
+      dbus_connection_flush(connection);
+    }
+    LogCompletion(handle, kResponseFailure);
+    return true;
+  }
   DBusPendingCall* pending = nullptr;
   if (!dbus_connection_send_with_reply(connection, bridge_call, &pending,
-                                       timeout_ms) ||
+                                       timeout_ms + 5000) ||
       pending == nullptr) {
     dbus_message_unref(bridge_call);
+    dbus_connection_unregister_object_path(connection, handle.c_str());
     DBusMessage* reply = BuildWallpaperReply(message, kResponseFailure);
     if (reply != nullptr) {
       dbus_connection_send(connection, reply, nullptr);
@@ -1265,21 +1469,6 @@ bool PortalDaemon::HandleWallpaperMethod(DBusConnection* connection,
   request->sender = sender_arg != nullptr ? sender_arg : "";
   request->deadline = std::chrono::steady_clock::now() +
                       std::chrono::milliseconds(timeout_ms);
-
-  if (!dbus_connection_register_object_path(connection, handle.c_str(),
-                                            &RequestVTable(), this)) {
-    dbus_pending_call_cancel(pending);
-    dbus_pending_call_unref(pending);
-    dbus_message_unref(request->call);
-    DBusMessage* reply = BuildWallpaperReply(message, kResponseFailure);
-    if (reply != nullptr) {
-      dbus_connection_send(connection, reply, nullptr);
-      dbus_message_unref(reply);
-      dbus_connection_flush(connection);
-    }
-    LogCompletion(handle, kResponseFailure);
-    return true;
-  }
   request->path_registered = true;
   auto* tag = new PendingCallTag();
   tag->self = this;
@@ -1324,9 +1513,17 @@ void PortalDaemon::OnBridgeRequestReply(DBusPendingCall* pending,
         }
       }
     }
+  std::string handle = tag->key;
+  bool send_cancel = (reply == nullptr) ||
+                     (dbus_message_get_type(reply) !=
+                      DBUS_MESSAGE_TYPE_METHOD_RETURN);
+  if (reply != nullptr) {
     dbus_message_unref(reply);
   }
-  self->FinishBridgeRequest(tag->key, response, r, g, b);
+  if (send_cancel) {
+    self->SendBridgeCancel(handle);
+  }
+  self->FinishBridgeRequest(handle, response, r, g, b);
 }
 
 void PortalDaemon::SendBridgeCancel(const std::string& handle) {
@@ -1433,6 +1630,11 @@ bool PortalDaemon::HandleInhibitMethod(DBusConnection* connection,
     return reject("org.freedesktop.DBus.Error.InvalidArgs",
                   "expected options dictionary");
   }
+  if (dbus_message_iter_next(&iter) &&
+      dbus_message_iter_get_arg_type(&iter) != DBUS_TYPE_INVALID) {
+    return reject("org.freedesktop.DBus.Error.InvalidArgs",
+                  "unexpected trailing arguments");
+  }
   if (!IsValidObjectPath(handle) || handle == kObjectPath ||
       screenshot_requests_.count(handle) > 0 ||
       bridge_requests_.count(handle) > 0 ||
@@ -1440,18 +1642,23 @@ bool PortalDaemon::HandleInhibitMethod(DBusConnection* connection,
     return reject("org.freedesktop.DBus.Error.InvalidArgs",
                   "invalid or duplicate request handle");
   }
-  if (flags == 0 ||
-      (flags & (kInhibitLogout | kInhibitSuspend | kInhibitIdle)) == 0) {
+  if (flags == 0 || (flags & ~kInhibitAllFlags) != 0) {
     return reject("org.freedesktop.DBus.Error.InvalidArgs",
-                  "inhibit flags must include a supported bit");
+                  "inhibit flags must be a valid non-zero mask");
   }
   if (inhibit_requests_.size() >= kMaxInhibitorsTotal) {
     return reject("org.freedesktop.DBus.Error.LimitsExceeded",
                   "maximum active inhibitors reached");
   }
+  const char* sender_arg = dbus_message_get_sender(message);
+  std::string sender = sender_arg != nullptr ? sender_arg : "";
+  const std::string quota_key = app_id.empty() ? sender : app_id;
   size_t app_count = 0;
   for (const auto& entry : inhibit_requests_) {
-    if (entry.second->app_id == app_id) ++app_count;
+    const std::string& entry_key =
+        entry.second->app_id.empty() ? entry.second->sender
+                                     : entry.second->app_id;
+    if (entry_key == quota_key) ++app_count;
   }
   if (app_count >= kMaxInhibitorsPerApp) {
     return reject("org.freedesktop.DBus.Error.LimitsExceeded",
@@ -1460,13 +1667,11 @@ bool PortalDaemon::HandleInhibitMethod(DBusConnection* connection,
 
   auto req = std::make_unique<InhibitRequest>();
   req->handle = handle;
-  const char* sender_arg = dbus_message_get_sender(message);
-  req->sender = sender_arg != nullptr ? sender_arg : "";
+  req->sender = sender;
   req->app_id = app_id;
   req->reason = reason;
   req->flags = flags;
-  if (!dbus_connection_register_object_path(connection, handle.c_str(),
-                                            &RequestVTable(), this)) {
+  if (!TryRegisterObjectPath(connection, handle, &RequestVTable(), this)) {
     return reject("org.freedesktop.DBus.Error.Failed",
                   "cannot register request object path");
   }
@@ -1509,7 +1714,7 @@ void PortalDaemon::RequestLogindLock(const std::string& what,
   const char* what_c = what.c_str();
   const char* who_c = app_id.empty() ? "amelia-portal" : app_id.c_str();
   const char* why_c = reason.empty() ? "Application inhibit" : reason.c_str();
-  const char* mode_c = "block";
+  const char* mode_c = (what == "idle") ? "block" : "delay";
   dbus_message_append_args(call, DBUS_TYPE_STRING, &what_c, DBUS_TYPE_STRING,
                            &who_c, DBUS_TYPE_STRING, &why_c, DBUS_TYPE_STRING,
                            &mode_c, DBUS_TYPE_INVALID);
@@ -1521,6 +1726,7 @@ void PortalDaemon::RequestLogindLock(const std::string& what,
     return;
   }
   dbus_message_unref(call);
+  dbus_connection_flush(system_connection_);
   lock.pending = pending;
   auto* tag = new PendingCallTag();
   tag->self = this;
@@ -1665,8 +1871,19 @@ DBusHandlerResult PortalDaemon::HandleRequestMessage(DBusConnection* connection,
 void PortalDaemon::OnNameOwnerChanged(const std::string& name,
                                       const std::string& new_owner) {
   if (name.empty()) return;
-  if (name == kPortalBridgeService && !new_owner.empty()) {
-    QueryBridgeAppearance();
+  if (name == kPortalBridgeService) {
+    portal_bridge_owner_ = new_owner;
+    if (!new_owner.empty()) {
+      QueryBridgeAppearance();
+      return;
+    }
+    std::vector<std::string> lost_bridge;
+    for (const auto& entry : bridge_requests_) {
+      lost_bridge.push_back(entry.first);
+    }
+    for (const std::string& handle : lost_bridge) {
+      FinishBridgeRequest(handle, kResponseFailure, 0.0, 0.0, 0.0);
+    }
     return;
   }
   if (!new_owner.empty()) return;
@@ -1782,6 +1999,10 @@ bool PortalDaemon::ProcessScreenshotRequest(ScreenshotRequest* request,
       *response = kResponseFailure;
       return true;
     }
+    if (!VerifyPeerUid(request->capture_fd)) {
+      *response = kResponseFailure;
+      return true;
+    }
     request->connecting = false;
   }
   if (!request->request_sent) {
@@ -1833,10 +2054,7 @@ bool PortalDaemon::ProcessScreenshotRequest(ScreenshotRequest* request,
     *response = kResponseFailure;
     return true;
   }
-  if (received == 0 || (header_message.msg_flags & MSG_CTRUNC) != 0) {
-    *response = kResponseFailure;
-    return true;
-  }
+  bool truncated = (header_message.msg_flags & MSG_CTRUNC) != 0;
   for (struct cmsghdr* cmsg = CMSG_FIRSTHDR(&header_message); cmsg != nullptr;
        cmsg = CMSG_NXTHDR(&header_message, cmsg)) {
     if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS) {
@@ -1848,12 +2066,16 @@ bool PortalDaemon::ProcessScreenshotRequest(ScreenshotRequest* request,
     int* descriptors = reinterpret_cast<int*>(CMSG_DATA(cmsg));
     for (size_t i = 0; i < count; ++i) {
       if (descriptors[i] < 0) continue;
-      if (request->image_fd < 0) {
+      if (received > 0 && !truncated && request->image_fd < 0) {
         request->image_fd = descriptors[i];
       } else {
         ::close(descriptors[i]);
       }
     }
+  }
+  if (received == 0 || truncated) {
+    *response = kResponseFailure;
+    return true;
   }
   request->header_buffer.append(buffer, static_cast<size_t>(received));
   size_t newline = request->header_buffer.find('\n');
@@ -1905,6 +2127,7 @@ bool PortalDaemon::ProcessScreenshotRequest(ScreenshotRequest* request,
   }
   struct stat image_stat{};
   if (::fstat(request->image_fd, &image_stat) != 0 ||
+      !S_ISREG(image_stat.st_mode) ||
       image_stat.st_size != static_cast<off_t>(length)) {
     *response = kResponseFailure;
     return true;
@@ -1912,8 +2135,9 @@ bool PortalDaemon::ProcessScreenshotRequest(ScreenshotRequest* request,
   std::vector<uint8_t> image(static_cast<size_t>(length));
   size_t offset = 0;
   while (offset < image.size()) {
-    ssize_t count = ::read(request->image_fd, image.data() + offset,
-                           image.size() - offset);
+    ssize_t count = ::pread(request->image_fd, image.data() + offset,
+                            image.size() - offset,
+                            static_cast<off_t>(offset));
     if (count < 0) {
       if (errno == EINTR) continue;
       *response = kResponseFailure;
@@ -1939,7 +2163,8 @@ bool PortalDaemon::ProcessScreenshotRequest(ScreenshotRequest* request,
   return true;
 }
 
-void PortalDaemon::PruneOldScreenshots(const std::string& directory) {
+void PortalDaemon::PruneOldScreenshots(const std::string& directory,
+                                       const std::string& keep_path) {
   DIR* dir = ::opendir(directory.c_str());
   if (dir == nullptr) return;
   struct Entry {
@@ -1958,18 +2183,21 @@ void PortalDaemon::PruneOldScreenshots(const std::string& directory) {
       continue;
     }
     std::string full = directory + "/" + name;
+    if (full == keep_path) continue;
     struct stat st{};
     if (::lstat(full.c_str(), &st) == 0 && S_ISREG(st.st_mode)) {
       files.push_back({std::move(full), st.st_mtim.tv_sec, st.st_mtim.tv_nsec});
     }
   }
   ::closedir(dir);
-  if (files.size() <= kMaxRetainedScreenshots) return;
+  const size_t max_other =
+      kMaxRetainedScreenshots > 0 ? kMaxRetainedScreenshots - 1 : 0;
+  if (files.size() <= max_other) return;
   std::sort(files.begin(), files.end(), [](const Entry& a, const Entry& b) {
     if (a.sec != b.sec) return a.sec < b.sec;
     return a.nsec < b.nsec;
   });
-  size_t remove_count = files.size() - kMaxRetainedScreenshots;
+  size_t remove_count = files.size() - max_other;
   for (size_t i = 0; i < remove_count; ++i) {
     ::unlink(files[i].path.c_str());
   }
@@ -1978,20 +2206,52 @@ void PortalDaemon::PruneOldScreenshots(const std::string& directory) {
 bool PortalDaemon::PersistScreenshotImage(const std::vector<uint8_t>& image,
                                           std::string* uri) {
   if (image.empty() || uri == nullptr) return false;
-  const char* runtime_dir = std::getenv("XDG_RUNTIME_DIR");
-  if (runtime_dir == nullptr || runtime_dir[0] != '/') return false;
-  struct stat directory_stat{};
-  if (::stat(runtime_dir, &directory_stat) != 0 ||
-      !S_ISDIR(directory_stat.st_mode) ||
-      directory_stat.st_uid != geteuid() ||
-      (directory_stat.st_mode & 0077) != 0) {
-    return false;
+  std::string directory;
+  const char* session_dir = std::getenv("AMELIA_SESSION_DIR");
+  if (session_dir != nullptr && session_dir[0] == '/') {
+    int base_fd =
+        ::open(session_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (base_fd >= 0) {
+      struct stat base_stat{};
+      if (::fstat(base_fd, &base_stat) == 0 && S_ISDIR(base_stat.st_mode) &&
+          base_stat.st_uid == geteuid() && (base_stat.st_mode & 0077) == 0) {
+        std::string sub = std::string(session_dir) + "/screenshots";
+        if (::mkdir(sub.c_str(), 0700) == 0 || errno == EEXIST) {
+          int sub_fd =
+              ::open(sub.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+          if (sub_fd >= 0) {
+            struct stat sub_stat{};
+            if (::fstat(sub_fd, &sub_stat) == 0 && S_ISDIR(sub_stat.st_mode) &&
+                sub_stat.st_uid == geteuid() &&
+                (sub_stat.st_mode & 0077) == 0) {
+              directory = sub;
+            }
+            ::close(sub_fd);
+          }
+        }
+      }
+      ::close(base_fd);
+    }
   }
-  std::string directory = runtime_dir;
+  if (directory.empty()) {
+    const char* runtime_dir = std::getenv("XDG_RUNTIME_DIR");
+    if (runtime_dir == nullptr || runtime_dir[0] != '/') return false;
+    int dir_fd =
+        ::open(runtime_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dir_fd < 0) return false;
+    struct stat directory_stat{};
+    bool ok = ::fstat(dir_fd, &directory_stat) == 0 &&
+              S_ISDIR(directory_stat.st_mode) &&
+              directory_stat.st_uid == geteuid() &&
+              (directory_stat.st_mode & 0077) == 0;
+    ::close(dir_fd);
+    if (!ok) return false;
+    directory = runtime_dir;
+  }
   std::string pattern = directory + "/amelia-screenshot-XXXXXX.png";
   std::vector<char> path(pattern.begin(), pattern.end());
   path.push_back('\0');
-  int fd = ::mkstemps(path.data(), 4);
+  int fd = ::mkostemps(path.data(), 4, O_CLOEXEC);
   if (fd < 0) return false;
   if (::fchmod(fd, 0600) != 0) {
     ::close(fd);
@@ -2018,8 +2278,9 @@ bool PortalDaemon::PersistScreenshotImage(const std::vector<uint8_t>& image,
     ::unlink(path.data());
     return false;
   }
-  PruneOldScreenshots(directory);
-  *uri = "file://" + PercentEncodePath(std::string(path.data()));
+  std::string final_path(path.data());
+  PruneOldScreenshots(directory, final_path);
+  *uri = "file://" + PercentEncodePath(final_path);
   return true;
 }
 
@@ -2081,6 +2342,11 @@ std::string PortalDaemon::GenerateIntrospectionXML() const {
   xml += "    <method name=\"GetAll\">\n";
   xml += "      <arg name=\"interface_name\" type=\"s\" direction=\"in\"/>\n";
   xml += "      <arg name=\"properties\" type=\"a{sv}\" direction=\"out\"/>\n";
+  xml += "    </method>\n";
+  xml += "    <method name=\"Set\">\n";
+  xml += "      <arg name=\"interface_name\" type=\"s\" direction=\"in\"/>\n";
+  xml += "      <arg name=\"property_name\" type=\"s\" direction=\"in\"/>\n";
+  xml += "      <arg name=\"value\" type=\"v\" direction=\"in\"/>\n";
   xml += "    </method>\n";
   xml += "  </interface>\n";
   const std::string impl_name = "org.freedesktop.impl.portal.";

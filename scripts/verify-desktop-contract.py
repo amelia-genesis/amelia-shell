@@ -42,8 +42,10 @@ config = configparser.ConfigParser()
 config.read(config_path)
 source = source_path.read_text()
 advertised = set(filter(None, portal.split("Interfaces=", 1)[1].splitlines()[0].rstrip(";").split(";")))
-if re.search(r'<interface name=\\"org\.freedesktop\.impl\.portal\.', source):
-    raise SystemExit(fail("unaudited portal interface remains in introspection"))
+if not re.search(r'const char PortalDaemon::kInterfaceScreenCast\[\]', source):
+    raise SystemExit(fail("ScreenCast interface definition missing"))
+if "kInterfaceGlobalShortcuts" in source:
+    raise SystemExit(fail("unaudited GlobalShortcuts interface remains in portal source"))
 audited_interfaces = {
     "org.freedesktop.impl.portal.ScreenCast",
     "org.freedesktop.impl.portal.Settings",
@@ -103,8 +105,8 @@ for entry in entries:
     if entry["id"] in {"portal.screencast", "portal.settings", "portal.screenshot", "portal.wallpaper", "portal.inhibit"}:
         if entry["state"] not in {"unverified", "supported"}:
             raise SystemExit(fail(f"{entry['id']} must be unverified or supported"))
-        if not entry.get("provider"):
-            raise SystemExit(fail(f"{entry['id']} provider is missing"))
+        if entry.get("provider") != "xdg-desktop-portal-ash":
+            raise SystemExit(fail(f"{entry['id']} provider must be xdg-desktop-portal-ash"))
         evidence = entry.get("evidence") or []
         if not evidence or any(not (root / path).exists() for path in evidence):
             raise SystemExit(fail(f"{entry['id']} lacks existing routing evidence"))

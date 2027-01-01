@@ -69,6 +69,20 @@ bool RunCommandTrimmed(const std::vector<std::string>& argv, std::string* out) {
   return true;
 }
 
+bool RunInteractiveCommandTrimmed(const std::vector<std::string>& argv,
+                                  std::string* out) {
+  CommandResult result = RunInteractiveCommandBlocking(
+      argv, base::Seconds(kInteractiveCommandDeadlineSeconds), false);
+  if (result.timed_out || result.exit_code != 0) {
+    return false;
+  }
+  if (out) {
+    *out =
+        std::string(base::TrimWhitespaceASCII(result.output, base::TRIM_ALL));
+  }
+  return true;
+}
+
 bool RunGsettingsCommand(const std::vector<std::string>& args,
                          std::string* out = nullptr) {
   std::vector<std::string> argv = {"env", "GSETTINGS_BACKEND=keyfile",
@@ -1316,7 +1330,8 @@ bool AmeliaSettingsClient::SetHostname(const std::string& hostname) const {
     return false;
   }
   std::string out;
-  return RunCommandTrimmed({"hostnamectl", "set-hostname", hostname}, &out);
+  return RunInteractiveCommandTrimmed({"hostnamectl", "set-hostname", hostname},
+                                      &out);
 }
 
 bool AmeliaSettingsClient::SetFirewallEnabled(
@@ -1325,21 +1340,22 @@ bool AmeliaSettingsClient::SetFirewallEnabled(
   std::string out;
   if (engine == "ufw") {
     if (enabled) {
-      return RunCommandTrimmed({"pkexec", "ufw", "--force", "enable"}, &out);
+      return RunInteractiveCommandTrimmed({"pkexec", "ufw", "--force", "enable"},
+                                          &out);
     }
-    return RunCommandTrimmed({"pkexec", "ufw", "disable"}, &out);
+    return RunInteractiveCommandTrimmed({"pkexec", "ufw", "disable"}, &out);
   }
   if (engine == "firewalld") {
-    return RunCommandTrimmed({"pkexec", "systemctl",
-                              enabled ? "enable" : "disable", "--now",
-                              "firewalld"},
-                             &out);
+    return RunInteractiveCommandTrimmed({"pkexec", "systemctl",
+                                         enabled ? "enable" : "disable", "--now",
+                                         "firewalld"},
+                                        &out);
   }
   if (engine == "nftables") {
-    return RunCommandTrimmed({"pkexec", "systemctl",
-                              enabled ? "enable" : "disable", "--now",
-                              "nftables"},
-                             &out);
+    return RunInteractiveCommandTrimmed({"pkexec", "systemctl",
+                                         enabled ? "enable" : "disable", "--now",
+                                         "nftables"},
+                                        &out);
   }
   return false;
 }
@@ -1413,7 +1429,7 @@ bool AmeliaSettingsClient::ClearThumbnailCache() const {
 
 bool AmeliaSettingsClient::SetNtpEnabled(bool enabled) const {
   std::string out;
-  return RunCommandTrimmed(
+  return RunInteractiveCommandTrimmed(
       {"timedatectl", "set-ntp", enabled ? "true" : "false"}, &out);
 }
 
@@ -1422,7 +1438,8 @@ bool AmeliaSettingsClient::SetTimezone(const std::string& timezone) const {
     return false;
   }
   std::string out;
-  return RunCommandTrimmed({"timedatectl", "set-timezone", timezone}, &out);
+  return RunInteractiveCommandTrimmed({"timedatectl", "set-timezone", timezone},
+                                      &out);
 }
 
 bool AmeliaSettingsClient::SetLocale(const std::string& locale) const {
@@ -1430,7 +1447,8 @@ bool AmeliaSettingsClient::SetLocale(const std::string& locale) const {
     return false;
   }
   std::string out;
-  return RunCommandTrimmed({"localectl", "set-locale", "LANG=" + locale}, &out);
+  return RunInteractiveCommandTrimmed({"localectl", "set-locale", "LANG=" + locale},
+                                      &out);
 }
 
 bool AmeliaSettingsClient::SetKeyboardLayout(const std::string& layout) const {
@@ -1438,7 +1456,8 @@ bool AmeliaSettingsClient::SetKeyboardLayout(const std::string& layout) const {
     return false;
   }
   std::string out;
-  return RunCommandTrimmed({"localectl", "set-x11-keymap", layout}, &out);
+  return RunInteractiveCommandTrimmed({"localectl", "set-x11-keymap", layout},
+                                      &out);
 }
 
 bool AmeliaSettingsClient::SetStartupAppEnabled(const std::string& filename,

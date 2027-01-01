@@ -85,22 +85,53 @@ void LogLine(const char* text, const std::string& detail) {
 }
 
 int RequestTimeoutMs() {
+#ifdef AMELIA_PORTAL_TESTING
   const char* value = std::getenv("AMELIA_PORTAL_REQUEST_TIMEOUT_MS");
-  if (value == nullptr || value[0] == '\0') return 60000;
-  char* end = nullptr;
-  long parsed = std::strtol(value, &end, 10);
-  if (end == value || *end != '\0') return 60000;
-  if (parsed < 50) parsed = 50;
-  if (parsed > 120000) parsed = 120000;
-  return static_cast<int>(parsed);
+  if (value != nullptr && value[0] != '\0') {
+    char* end = nullptr;
+    long parsed = std::strtol(value, &end, 10);
+    if (end != value && *end == '\0') {
+      if (parsed < 50) parsed = 50;
+      if (parsed > 120000) parsed = 120000;
+      return static_cast<int>(parsed);
+    }
+  }
+#endif
+  return 60000;
 }
 
 std::string CaptureSocketPath() {
+#ifdef AMELIA_PORTAL_TESTING
   const char* socket_path = std::getenv("AMELIA_PORTAL_CAPTURE_SOCKET");
   if (socket_path != nullptr && socket_path[0] == '/') return socket_path;
+#endif
   const char* session_dir = std::getenv("AMELIA_SESSION_DIR");
   if (session_dir == nullptr || session_dir[0] != '/') return "";
   return std::string(session_dir) + "/capture.sock";
+}
+
+bool TryRegisterObjectPath(DBusConnection* conn,
+                           const std::string& path,
+                           const DBusObjectPathVTable* vtable,
+                           void* user_data) {
+  DBusError err;
+  dbus_error_init(&err);
+  bool ok = dbus_connection_try_register_object_path(conn, path.c_str(), vtable,
+                                                     user_data, &err);
+  if (dbus_error_is_set(&err)) {
+    dbus_error_free(&err);
+  }
+  return ok;
+}
+
+bool VerifyPeerUid(int fd) {
+  struct ucred credentials {};
+  socklen_t credential_size = sizeof(credentials);
+  if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &credentials,
+                 &credential_size) != 0) {
+    return false;
+  }
+  return credentials.uid == geteuid();
 }
 
 DBusMessage* NewResponseReply(DBusMessage* call, dbus_uint32_t response) {
@@ -405,10 +436,13 @@ struct PipeWireProducer {
       }
     }
     if (!update_buffers || state->stream == nullptr || width == 0 ||
-        height == 0) {
+        height == 0 || width > kMaxDimension || height > kMaxDimension) {
       return;
     }
     size_t size = static_cast<size_t>(width) * height * 4;
+    if (size == 0 || size > kMaxFrameBytes) {
+      return;
+    }
     uint8_t buffer[1024];
     spa_pod_builder builder = SPA_POD_BUILDER_INIT(buffer, sizeof(buffer));
     const spa_pod* params[1];
@@ -464,9 +498,7 @@ struct PipeWireProducer {
       pw_stream_queue_buffer(state->stream, buffer);
       return;
     }
-    uint8_t* destination =
-        static_cast<uint8_t*>(spa_buffer->datas[0].data) +
-        spa_buffer->datas[0].chunk->offset;
+    uint8_t* destination = static_cast<uint8_t*>(spa_buffer->datas[0].data);
     for (uint32_t y = 0; y < height; ++y) {
       std::memcpy(destination + static_cast<size_t>(y) * width * 4,
                   source + static_cast<size_t>(y) * width * 4,
@@ -543,8 +575,9 @@ struct PipeWireProducer {
     pw_stream_connect(state_->stream, PW_DIRECTION_OUTPUT, SPA_ID_INVALID,
                       flags, params, 1);
     pw_thread_loop_unlock(state_->loop);
-    pw_thread_loop_start(state_->loop);
-    state_->loop_started = true;
+    if (pw_thread_loop_start(state_->loop) == 0) {
+      state_->loop_started = true;
+    }
     pw_thread_loop_lock(state_->loop);
     if (state_->stream != nullptr) pw_stream_set_active(state_->stream, true);
     pw_thread_loop_unlock(state_->loop);
@@ -840,9 +873,7 @@ struct ScreencastManagerImpl {
       if (IsValidObjectPath(session_path) &&
           session_path != "/org/freedesktop/portal/desktop" &&
           sessions.find(session_path) == sessions.end() &&
-          dbus_connection_register_object_path(conn, session_path.c_str(),
-                                               &ObjectVTable(),
-                                               this)) {
+          TryRegisterObjectPath(conn, session_path, &ObjectVTable(), this)) {
         session->session_registered = true;
         sessions.emplace(session_path, session);
         response = 0;
@@ -894,14 +925,12 @@ struct ScreencastManagerImpl {
       dbus_uint32_t response = 2;
       if (session != nullptr && session->sender == sender && parsed &&
           session->state == State::kCreated && (types & 1) != 0 &&
-          (types & ~static_cast<uint32_t>(1)) == 0 && cursor_mode == 1) {
+          (cursor_mode & 1) != 0) {
         session->state = State::kSourcesSelected;
         response = 0;
       } else if (session != nullptr && session->sender == sender &&
                  parsed && session->state == State::kSourcesSelected &&
-                 (types & 1) != 0 &&
-                 (types & ~static_cast<uint32_t>(1)) == 0 &&
-                 cursor_mode == 1) {
+                 (types & 1) != 0 && (cursor_mode & 1) != 0) {
         response = 0;
       }
       (void)request_handle;
@@ -960,6 +989,7 @@ struct ScreencastManagerImpl {
           session->start_call != nullptr ||
           !IsValidObjectPath(request_handle) ||
           request_handle == "/org/freedesktop/portal/desktop" ||
+          sessions.find(request_handle) != sessions.end() ||
           requests.find(request_handle) != requests.end()) {
         return immediateFailure();
       }
@@ -979,7 +1009,13 @@ struct ScreencastManagerImpl {
       int result = ::connect(fd, reinterpret_cast<struct sockaddr*>(&address),
                              sizeof(address));
       if (result == 0) {
-        connecting = false;
+        if (!VerifyPeerUid(fd)) {
+          failed = true;
+          ::close(fd);
+          fd = -1;
+        } else {
+          connecting = false;
+        }
       } else if (errno == EINPROGRESS) {
         connecting = true;
       } else {
@@ -988,8 +1024,7 @@ struct ScreencastManagerImpl {
         fd = -1;
       }
       if (failed) return immediateFailure();
-      if (!dbus_connection_register_object_path(conn, request_handle.c_str(),
-                                                &ObjectVTable(), this)) {
+      if (!TryRegisterObjectPath(conn, request_handle, &ObjectVTable(), this)) {
         ::close(fd);
         return immediateFailure();
       }
@@ -1019,6 +1054,40 @@ struct ScreencastManagerImpl {
     std::string member = member_arg != nullptr ? member_arg : "";
     DBusMessageIter iter;
     if (!dbus_message_iter_init(message, &iter)) return false;
+    if (member == "Set") {
+      if (dbus_message_iter_get_arg_type(&iter) != DBUS_TYPE_STRING) {
+        SendDBusError(conn, message, "org.freedesktop.DBus.Error.InvalidArgs",
+                      "expected interface string");
+        return true;
+      }
+      std::string iface = StringArg(&iter);
+      if (!dbus_message_iter_next(&iter) ||
+          dbus_message_iter_get_arg_type(&iter) != DBUS_TYPE_STRING) {
+        SendDBusError(conn, message, "org.freedesktop.DBus.Error.InvalidArgs",
+                      "expected property string");
+        return true;
+      }
+      std::string property = StringArg(&iter);
+      std::string expected = session_properties
+                                 ? "org.freedesktop.impl.portal.Session"
+                                 : "org.freedesktop.impl.portal.ScreenCast";
+      if (iface != expected) {
+        SendDBusError(conn, message,
+                      "org.freedesktop.DBus.Error.UnknownInterface",
+                      "unknown interface");
+        return true;
+      }
+      bool known = (session_properties && property == "version") ||
+                   (!session_properties &&
+                    (property == "version" ||
+                     property == "AvailableSourceTypes" ||
+                     property == "AvailableCursorModes"));
+      SendDBusError(conn, message,
+                    known ? "org.freedesktop.DBus.Error.PropertyReadOnly"
+                          : "org.freedesktop.DBus.Error.UnknownProperty",
+                    known ? "property is read-only" : "unknown property");
+      return true;
+    }
     if (member == "Get") {
       if (dbus_message_iter_get_arg_type(&iter) != DBUS_TYPE_STRING) return false;
       std::string iface = StringArg(&iter);
@@ -1091,8 +1160,10 @@ struct ScreencastManagerImpl {
         AppendDictUint(&dict, "AvailableSourceTypes", 1);
         AppendDictUint(&dict, "AvailableCursorModes", 1);
         AppendDictUint(&dict, "version", 6);
-      } else if (iface != "org.freedesktop.impl.portal.Session" &&
-                 iface != "org.freedesktop.impl.portal.ScreenCast") {
+      } else if ((session_properties &&
+                  iface != "org.freedesktop.impl.portal.Session") ||
+                 (!session_properties &&
+                  iface != "org.freedesktop.impl.portal.ScreenCast")) {
         dbus_message_iter_close_container(&out, &dict);
         dbus_message_unref(reply);
         SendDBusError(conn, message, "org.freedesktop.DBus.Error.UnknownInterface",
@@ -1188,7 +1259,7 @@ struct ScreencastManagerImpl {
       }
       if (iface == "org.freedesktop.impl.portal.Request" && member == "Close") {
         SendEmptyMethodReturn(conn, message);
-        CloseSession(request_session->path, 1, false);
+        CloseSession(request_session->path, 1, true);
         return DBUS_HANDLER_RESULT_HANDLED;
       }
       SendDBusError(conn, message, "org.freedesktop.DBus.Error.UnknownMethod",
@@ -1226,12 +1297,14 @@ struct ScreencastManagerImpl {
 
   bool ReadFrameFromFd(int fd, size_t length, std::vector<uint8_t>* payload) {
     struct stat info {};
-    if (::fstat(fd, &info) != 0) return false;
+    if (::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)) return false;
     if (info.st_size < static_cast<off_t>(length)) return false;
     payload->assign(length, 0);
     size_t offset = 0;
     while (offset < length) {
-      ssize_t count = ::read(fd, payload->data() + offset, length - offset);
+      ssize_t count =
+          ::pread(fd, payload->data() + offset, length - offset,
+                  static_cast<off_t>(offset));
       if (count < 0) {
         if (errno == EINTR) continue;
         return false;
@@ -1353,11 +1426,7 @@ struct ScreencastManagerImpl {
         FailSession(session, 2);
         return false;
       }
-      struct ucred credentials {};
-      socklen_t credential_size = sizeof(credentials);
-      if (getsockopt(session->capture_fd, SOL_SOCKET, SO_PEERCRED, &credentials,
-                     &credential_size) == 0 &&
-          credentials.uid != geteuid()) {
+      if (!VerifyPeerUid(session->capture_fd)) {
         FailSession(session, 2);
         return false;
       }
@@ -1531,6 +1600,10 @@ void ScreencastManager::OnNameOwnerChanged(const std::string& name,
 
 void ScreencastManager::Tick(DBusConnection* connection) {
   if (impl_) impl_->Tick(connection);
+}
+
+bool ScreencastManager::HasActiveSessions() const {
+  return impl_ && !impl_->sessions.empty();
 }
 
 void ScreencastManager::Shutdown() {

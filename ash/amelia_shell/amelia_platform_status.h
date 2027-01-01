@@ -36,11 +36,16 @@ struct CommandResult {
 using CommandCallback = base::OnceCallback<void(CommandResult)>;
 
 constexpr int kBoundedCommandDeadlineSeconds = 5;
+constexpr int kInteractiveCommandDeadlineSeconds = 120;
 base::TimeDelta GetBoundedCommandDeadline();
 
 CommandResult RunBoundedCommandBlocking(const std::vector<std::string>& argv,
                                         base::TimeDelta deadline,
                                         bool include_stderr = true);
+CommandResult RunInteractiveCommandBlocking(
+    const std::vector<std::string>& argv,
+    base::TimeDelta deadline,
+    bool include_stderr = true);
 void RunBoundedCommand(const std::vector<std::string>& argv,
                        CommandCallback callback);
 void RunBoundedCommand(const std::vector<std::string>& argv,

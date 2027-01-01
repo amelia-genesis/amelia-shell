@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <cstring>
@@ -23,6 +24,15 @@ struct WatchList {
   std::vector<DBusWatch*> watches;
 };
 
+struct TimeoutEntry {
+  DBusTimeout* timeout = nullptr;
+  std::chrono::steady_clock::time_point deadline;
+};
+
+struct TimeoutList {
+  std::vector<TimeoutEntry> timeouts;
+};
+
 struct DaemonRuntime {
   PortalDaemon* daemon = nullptr;
 #if __has_include("screencast_session.h")
@@ -30,19 +40,25 @@ struct DaemonRuntime {
 #endif
   WatchList session_watches;
   WatchList system_watches;
+  TimeoutList session_timeouts;
+  TimeoutList system_timeouts;
   DBusConnection* attached_system_conn = nullptr;
+  uint64_t attached_system_gen = 0;
 };
 
 volatile sig_atomic_t g_running = 1;
-int g_signal_pipe_write_fd = -1;
+volatile sig_atomic_t g_signal_pipe_write_fd = -1;
 
 void HandleSignal(int) {
+  int saved_errno = errno;
   g_running = 0;
-  if (g_signal_pipe_write_fd >= 0) {
+  int fd = static_cast<int>(g_signal_pipe_write_fd);
+  if (fd >= 0) {
     char b = 1;
-    ssize_t ignored = ::write(g_signal_pipe_write_fd, &b, 1);
+    ssize_t ignored = ::write(fd, &b, 1);
     (void)ignored;
   }
+  errno = saved_errno;
 }
 
 dbus_bool_t AddWatch(DBusWatch* watch, void* data) {
@@ -64,25 +80,93 @@ void RemoveWatch(DBusWatch* watch, void* data) {
 
 void ToggleWatch(DBusWatch*, void*) {}
 
-void AttachWatches(DBusConnection* conn, WatchList* list) {
-  if (conn == nullptr || list == nullptr) return;
-  dbus_connection_set_watch_functions(conn, &AddWatch, &RemoveWatch,
-                                      &ToggleWatch, list, nullptr);
+dbus_bool_t AddTimeout(DBusTimeout* timeout, void* data) {
+  auto* list = static_cast<TimeoutList*>(data);
+  if (list != nullptr && timeout != nullptr) {
+    TimeoutEntry entry;
+    entry.timeout = timeout;
+    entry.deadline = std::chrono::steady_clock::now() +
+                     std::chrono::milliseconds(dbus_timeout_get_interval(timeout));
+    list->timeouts.push_back(entry);
+  }
+  return TRUE;
 }
 
-void DetachWatches(DBusConnection* conn) {
+void RemoveTimeout(DBusTimeout* timeout, void* data) {
+  auto* list = static_cast<TimeoutList*>(data);
+  if (list == nullptr || timeout == nullptr) return;
+  auto it = std::find_if(
+      list->timeouts.begin(), list->timeouts.end(),
+      [timeout](const TimeoutEntry& e) { return e.timeout == timeout; });
+  if (it != list->timeouts.end()) {
+    list->timeouts.erase(it);
+  }
+}
+
+void ToggleTimeout(DBusTimeout* timeout, void* data) {
+  auto* list = static_cast<TimeoutList*>(data);
+  if (list == nullptr || timeout == nullptr) return;
+  for (auto& entry : list->timeouts) {
+    if (entry.timeout == timeout) {
+      entry.deadline =
+          std::chrono::steady_clock::now() +
+          std::chrono::milliseconds(dbus_timeout_get_interval(timeout));
+      break;
+    }
+  }
+}
+
+void AttachIO(DBusConnection* conn, WatchList* watches, TimeoutList* timeouts) {
   if (conn == nullptr) return;
-  dbus_connection_set_watch_functions(conn, nullptr, nullptr, nullptr, nullptr,
-                                      nullptr);
+  if (watches != nullptr) {
+    dbus_connection_set_watch_functions(conn, &AddWatch, &RemoveWatch,
+                                        &ToggleWatch, watches, nullptr);
+  }
+  if (timeouts != nullptr) {
+    dbus_connection_set_timeout_functions(conn, &AddTimeout, &RemoveTimeout,
+                                          &ToggleTimeout, timeouts, nullptr);
+  }
+}
+
+void DetachIO(DBusConnection* conn, WatchList* watches, TimeoutList* timeouts) {
+  if (conn != nullptr) {
+    dbus_connection_set_watch_functions(conn, nullptr, nullptr, nullptr,
+                                        nullptr, nullptr);
+    dbus_connection_set_timeout_functions(conn, nullptr, nullptr, nullptr,
+                                          nullptr, nullptr);
+  }
+  if (watches != nullptr) watches->watches.clear();
+  if (timeouts != nullptr) timeouts->timeouts.clear();
+}
+
+void SyncSystemIO(DaemonRuntime* runtime) {
+  DBusConnection* sys_conn = runtime->daemon->system_connection();
+  uint64_t gen = runtime->daemon->system_connection_generation();
+  if (sys_conn != runtime->attached_system_conn ||
+      gen != runtime->attached_system_gen) {
+    if (runtime->attached_system_conn != nullptr) {
+      DetachIO(runtime->attached_system_conn, &runtime->system_watches,
+               &runtime->system_timeouts);
+    }
+    runtime->attached_system_conn = sys_conn;
+    runtime->attached_system_gen = gen;
+    if (sys_conn != nullptr) {
+      AttachIO(sys_conn, &runtime->system_watches, &runtime->system_timeouts);
+    }
+  }
 }
 
 void HandleReadyWatches(const WatchList& list,
                         const std::vector<struct pollfd>& pfds,
                         const std::vector<std::pair<size_t, DBusWatch*>>& map) {
-  (void)list;
   for (const auto& entry : map) {
     short revents = pfds[entry.first].revents;
     if (revents == 0) continue;
+    if (std::find(list.watches.begin(), list.watches.end(), entry.second) ==
+        list.watches.end()) {
+      continue;
+    }
+    if (!dbus_watch_get_enabled(entry.second)) continue;
     unsigned int flags = 0;
     if (revents & POLLIN) flags |= DBUS_WATCH_READABLE;
     if (revents & POLLOUT) flags |= DBUS_WATCH_WRITABLE;
@@ -92,6 +176,47 @@ void HandleReadyWatches(const WatchList& list,
       dbus_watch_handle(entry.second, flags);
     }
   }
+}
+
+void DispatchExpiredTimeouts(TimeoutList* list) {
+  if (list == nullptr || list->timeouts.empty()) return;
+  auto now = std::chrono::steady_clock::now();
+  std::vector<DBusTimeout*> expired;
+  for (const auto& entry : list->timeouts) {
+    if (dbus_timeout_get_enabled(entry.timeout) && now >= entry.deadline) {
+      expired.push_back(entry.timeout);
+    }
+  }
+  for (DBusTimeout* timeout : expired) {
+    auto it = std::find_if(
+        list->timeouts.begin(), list->timeouts.end(),
+        [timeout](const TimeoutEntry& e) { return e.timeout == timeout; });
+    if (it == list->timeouts.end() || !dbus_timeout_get_enabled(timeout)) {
+      continue;
+    }
+    it->deadline = std::chrono::steady_clock::now() +
+                   std::chrono::milliseconds(dbus_timeout_get_interval(timeout));
+    dbus_timeout_handle(timeout);
+  }
+}
+
+int NextTimeoutMs(const TimeoutList& list) {
+  if (list.timeouts.empty()) return -1;
+  auto now = std::chrono::steady_clock::now();
+  bool found = false;
+  int best = 0;
+  for (const auto& entry : list.timeouts) {
+    if (!dbus_timeout_get_enabled(entry.timeout)) continue;
+    auto diff = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    entry.deadline - now)
+                    .count();
+    int ms = diff <= 0 ? 0 : static_cast<int>(std::min<long long>(diff, 60000));
+    if (!found || ms < best) {
+      best = ms;
+      found = true;
+    }
+  }
+  return found ? best : -1;
 }
 
 void SendReply(DBusConnection* conn, DBusMessage* reply) {
@@ -115,6 +240,10 @@ void ReplyError(DBusConnection* conn, DBusMessage* msg) {
 DBusHandlerResult OnMessage(DBusConnection* conn,
                             DBusMessage* msg,
                             void* user_data) {
+  if (msg == nullptr ||
+      dbus_message_get_type(msg) != DBUS_MESSAGE_TYPE_METHOD_CALL) {
+    return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+  }
   DaemonRuntime* runtime = static_cast<DaemonRuntime*>(user_data);
   PortalDaemon* daemon = runtime->daemon;
   const std::string iface =
@@ -222,6 +351,12 @@ void DrainConnection(DBusConnection* conn) {
   dbus_connection_flush(conn);
 }
 
+int MinTimeout(int a, int b) {
+  if (a < 0) return b;
+  if (b < 0) return a;
+  return std::min(a, b);
+}
+
 }
 
 int RunDaemon(PortalDaemon* daemon) {
@@ -271,34 +406,17 @@ int RunDaemon(PortalDaemon* daemon) {
     return 1;
   }
 
-  AttachWatches(conn, &runtime.session_watches);
-  daemon->SetConnection(conn);
-#if __has_include("screencast_session.h")
-  screencast.SetConnection(conn);
-#endif
-
-  DBusError name_err;
-  dbus_error_init(&name_err);
-  dbus_bus_request_name(conn, PortalDaemon::kBusName,
-                        DBUS_NAME_FLAG_DO_NOT_QUEUE, &name_err);
-  if (dbus_error_is_set(&name_err)) {
-    std::fprintf(stderr, "xdg-desktop-portal-ash: warning: %s\n",
-                 name_err.message != nullptr
-                     ? name_err.message
-                     : "could not become the owner of the name");
-    dbus_error_free(&name_err);
-  }
-
-  std::fprintf(stderr, "xdg-desktop-portal-ash: serving %s on %s\n",
-               PortalDaemon::kBusName, PortalDaemon::kObjectPath);
-  std::fflush(stderr);
-
   const char* kNameOwnerMatch =
       "type='signal',sender='org.freedesktop.DBus',"
       "interface='org.freedesktop.DBus',member='NameOwnerChanged'";
   const char* kAppearanceMatch =
-      "type='signal',interface='org.amelia.Shell.PortalBridge',"
+      "type='signal',sender='org.amelia.Shell.PortalBridge',"
+      "path='/org/amelia/Shell/PortalBridge',"
+      "interface='org.amelia.Shell.PortalBridge',"
       "member='AppearanceChanged'";
+
+  AttachIO(conn, &runtime.session_watches, &runtime.session_timeouts);
+  dbus_connection_add_filter(conn, &OnSignalFilter, &runtime, nullptr);
   DBusError match_err;
   dbus_error_init(&match_err);
   dbus_bus_add_match(conn, kNameOwnerMatch, &match_err);
@@ -310,32 +428,77 @@ int RunDaemon(PortalDaemon* daemon) {
   if (dbus_error_is_set(&match_err)) {
     dbus_error_free(&match_err);
   }
-  dbus_connection_add_filter(conn, &OnSignalFilter, &runtime, nullptr);
+
+  daemon->SetSystemConnectionWillCloseCallback([&runtime](DBusConnection* c) {
+    if (c != nullptr && c == runtime.attached_system_conn) {
+      DetachIO(c, &runtime.system_watches, &runtime.system_timeouts);
+      runtime.attached_system_conn = nullptr;
+    }
+  });
+  daemon->SetConnection(conn);
+#if __has_include("screencast_session.h")
+  screencast.SetConnection(conn);
+#endif
+
+  DBusError name_err;
+  dbus_error_init(&name_err);
+  int name_rc = dbus_bus_request_name(conn, PortalDaemon::kBusName,
+                                      DBUS_NAME_FLAG_DO_NOT_QUEUE, &name_err);
+  if (dbus_error_is_set(&name_err) ||
+      name_rc != DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER) {
+    std::fprintf(stderr, "xdg-desktop-portal-ash: could not acquire %s: %s\n",
+                 PortalDaemon::kBusName,
+                 dbus_error_is_set(&name_err) && name_err.message != nullptr
+                     ? name_err.message
+                     : "name already owned");
+    if (dbus_error_is_set(&name_err)) {
+      dbus_error_free(&name_err);
+    }
+    dbus_connection_remove_filter(conn, &OnSignalFilter, &runtime);
+#if __has_include("screencast_session.h")
+    screencast.Shutdown();
+#endif
+    daemon->Shutdown();
+    DetachIO(conn, &runtime.session_watches, &runtime.session_timeouts);
+    if (dbus_connection_get_is_connected(conn)) {
+      dbus_bus_remove_match(conn, kAppearanceMatch, nullptr);
+      dbus_bus_remove_match(conn, kNameOwnerMatch, nullptr);
+    }
+    dbus_connection_close(conn);
+    dbus_connection_unref(conn);
+    dbus_error_free(&err);
+    if (sig_pipe[0] >= 0) ::close(sig_pipe[0]);
+    if (sig_pipe[1] >= 0) ::close(sig_pipe[1]);
+    g_signal_pipe_write_fd = -1;
+    return 1;
+  }
+
+  std::fprintf(stderr, "xdg-desktop-portal-ash: serving %s on %s\n",
+               PortalDaemon::kBusName, PortalDaemon::kObjectPath);
+  std::fflush(stderr);
 
   g_running = 1;
   std::signal(SIGTERM, HandleSignal);
   std::signal(SIGINT, HandleSignal);
 
-  while (g_running) {
-    DBusConnection* sys_conn = daemon->system_connection();
-    if (sys_conn != runtime.attached_system_conn) {
-      if (runtime.attached_system_conn != nullptr) {
-        DetachWatches(runtime.attached_system_conn);
-        runtime.system_watches.watches.clear();
-      }
-      runtime.attached_system_conn = sys_conn;
-      if (sys_conn != nullptr) {
-        AttachWatches(sys_conn, &runtime.system_watches);
-      }
-    }
+  while (g_running && dbus_connection_get_is_connected(conn)) {
+    SyncSystemIO(&runtime);
 
     daemon->Tick(conn);
 #if __has_include("screencast_session.h")
     screencast.Tick(conn);
 #endif
     DrainConnection(conn);
+    SyncSystemIO(&runtime);
     if (runtime.attached_system_conn != nullptr) {
       DrainConnection(runtime.attached_system_conn);
+    }
+    DispatchExpiredTimeouts(&runtime.session_timeouts);
+    DispatchExpiredTimeouts(&runtime.system_timeouts);
+    SyncSystemIO(&runtime);
+
+    if (!dbus_connection_get_is_connected(conn)) {
+      break;
     }
 
     if (dbus_connection_get_dispatch_status(conn) ==
@@ -376,11 +539,15 @@ int RunDaemon(PortalDaemon* daemon) {
     push_watches(runtime.system_watches, &system_map);
 
     int timeout_ms = daemon->NextDeadlineMs();
+    timeout_ms = MinTimeout(timeout_ms, NextTimeoutMs(runtime.session_timeouts));
+    timeout_ms = MinTimeout(timeout_ms, NextTimeoutMs(runtime.system_timeouts));
     if (daemon->HasActiveCaptureWork()) {
-      timeout_ms = timeout_ms < 0 ? 15 : std::min(timeout_ms, 15);
+      timeout_ms = MinTimeout(timeout_ms, 15);
     }
 #if __has_include("screencast_session.h")
-    timeout_ms = timeout_ms < 0 ? 20 : std::min(timeout_ms, 20);
+    if (screencast.HasActiveSessions()) {
+      timeout_ms = MinTimeout(timeout_ms, 20);
+    }
 #endif
     if (pfds.empty() && timeout_ms < 0) {
       timeout_ms = 250;
@@ -395,10 +562,14 @@ int RunDaemon(PortalDaemon* daemon) {
         }
       }
       HandleReadyWatches(runtime.session_watches, pfds, session_map);
+      SyncSystemIO(&runtime);
       HandleReadyWatches(runtime.system_watches, pfds, system_map);
     }
 
+    DispatchExpiredTimeouts(&runtime.session_timeouts);
+    DispatchExpiredTimeouts(&runtime.system_timeouts);
     DrainConnection(conn);
+    SyncSystemIO(&runtime);
     if (runtime.attached_system_conn != nullptr) {
       DrainConnection(runtime.attached_system_conn);
     }
@@ -408,21 +579,24 @@ int RunDaemon(PortalDaemon* daemon) {
 #endif
   }
 
+  std::signal(SIGTERM, SIG_DFL);
+  std::signal(SIGINT, SIG_DFL);
   dbus_connection_remove_filter(conn, &OnSignalFilter, &runtime);
 #if __has_include("screencast_session.h")
   screencast.Shutdown();
 #endif
   if (runtime.attached_system_conn != nullptr) {
-    DetachWatches(runtime.attached_system_conn);
+    DetachIO(runtime.attached_system_conn, &runtime.system_watches,
+             &runtime.system_timeouts);
     runtime.attached_system_conn = nullptr;
-    runtime.system_watches.watches.clear();
   }
   daemon->Shutdown();
-  DetachWatches(conn);
-  runtime.session_watches.watches.clear();
-  dbus_bus_remove_match(conn, kAppearanceMatch, nullptr);
-  dbus_bus_remove_match(conn, kNameOwnerMatch, nullptr);
-  dbus_bus_release_name(conn, PortalDaemon::kBusName, nullptr);
+  DetachIO(conn, &runtime.session_watches, &runtime.session_timeouts);
+  if (dbus_connection_get_is_connected(conn)) {
+    dbus_bus_remove_match(conn, kAppearanceMatch, nullptr);
+    dbus_bus_remove_match(conn, kNameOwnerMatch, nullptr);
+    dbus_bus_release_name(conn, PortalDaemon::kBusName, nullptr);
+  }
   dbus_connection_close(conn);
   dbus_connection_unref(conn);
   dbus_error_free(&err);

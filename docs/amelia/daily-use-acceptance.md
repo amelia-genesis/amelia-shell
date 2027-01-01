@@ -69,6 +69,15 @@ as explicitly unverified development artifacts.
    - `screencast`: portal monitor screen sharing delivers changing frames from
      the shell capture source. Absent or failed capture evidence prevents a
      `portal.screencast` support claim.
+   - `settings-portal`: `org.freedesktop.impl.portal.Settings` serves
+     `org.freedesktop.appearance` (`color-scheme`, `accent-color`, `contrast`)
+     and emits `SettingChanged` live on theme and accessibility changes.
+   - `wallpaper-portal`: `org.freedesktop.impl.portal.Wallpaper.SetWallpaperURI`
+     validates local image URIs, shows consent preview, and updates both desktop
+     and lock screen atomically.
+   - `inhibit-portal`: `org.freedesktop.impl.portal.Inhibit.Inhibit` acquires and
+     releases multiplexed `systemd-logind` locks and cleans up on `Request.Close`
+     or caller disconnect.
    - `screen-lock`: lock and unlock, including incorrect password, backend
      failure, session switching, and nested non-interference described in
      `docs/amelia/lock-power-acceptance.md`.
@@ -130,6 +139,9 @@ report after the run.
     {"id": "wifi", "result": "pass", "evidence": "wifi.log"},
     {"id": "screenshot", "result": "pass", "evidence": "screenshot.log"},
     {"id": "screencast", "result": "pass", "evidence": "screencast.log"},
+    {"id": "settings-portal", "result": "pass", "evidence": "settings-portal.log"},
+    {"id": "wallpaper-portal", "result": "pass", "evidence": "wallpaper-portal.log"},
+    {"id": "inhibit-portal", "result": "pass", "evidence": "inhibit-portal.log"},
     {"id": "screen-lock", "result": "pass", "evidence": "screen-lock.log"},
     {"id": "suspend-resume", "result": "pass", "evidence": "suspend-resume.log"},
     {"id": "logout", "result": "pass", "evidence": "logout.log"},
@@ -156,8 +168,8 @@ report after the run.
 
 Required scenario ids: `native-wayland`, `xwayland`, `vietnamese-input`,
 `clipboard`, `shelf-launch`, `dbus-activation`, `notifications`, `audio`,
-`wifi`, `screenshot`, `screencast`, `screen-lock`, `suspend-resume`, `logout`,
-and `rendering`. Every scenario must carry a non-empty evidence log and a
+`wifi`, `screenshot`, `screencast`, `settings-portal`, `wallpaper-portal`,
+`inhibit-portal`, `screen-lock`, `suspend-resume`, `logout`, and `rendering`. Every scenario must carry a non-empty evidence log and a
 `pass` result. Missing Vietnamese input, suspend/resume, or screencast evidence
 prevents the corresponding support claim; a failed or missing scenario backing
 any claim is rejected.

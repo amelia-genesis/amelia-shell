@@ -23,6 +23,7 @@ class ScreencastManager {
   DBusHandlerResult HandleObjectMessage(DBusConnection* connection, DBusMessage* message);
   void OnNameOwnerChanged(const std::string& name, const std::string& new_owner);
   void Tick(DBusConnection* connection);
+  bool HasActiveSessions() const;
   void Shutdown();
 
  private:

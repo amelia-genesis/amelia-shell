@@ -48,6 +48,7 @@ class AmeliaPolkitAgent final : public views::WidgetObserver {
 
   void Start(scoped_refptr<dbus::Bus> system_bus);
   void Stop();
+  void SetLocked(bool locked);
 
   void OnWidgetDestroying(views::Widget* widget) override;
 
@@ -70,6 +71,8 @@ class AmeliaPolkitAgent final : public views::WidgetObserver {
   void RegisterWithAuthority();
   void UnregisterWithAuthority();
   void OnRegisterResponse(dbus::Response* response);
+  void OnLogindSessionResolved(dbus::Response* response);
+  void OnLogindSessionIdLoaded(dbus::Response* response);
   void OnBeginAuthentication(dbus::MethodCall* method_call,
                              dbus::ExportedObject::ResponseSender sender);
   void OnCancelAuthentication(dbus::MethodCall* method_call,
@@ -101,7 +104,10 @@ class AmeliaPolkitAgent final : public views::WidgetObserver {
   int exported_methods_count_ = 0;
   bool registered_ = false;
   bool stopping_ = false;
+  bool locked_ = false;
   bool closing_dialog_ = false;
+  bool resolving_session_ = false;
+  std::string resolved_session_id_;
 
   std::deque<std::unique_ptr<PendingRequest>> queue_;
   std::unique_ptr<PendingRequest> active_request_;

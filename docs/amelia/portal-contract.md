@@ -31,18 +31,18 @@ path that is neither the main portal path nor a handle already in flight;
 otherwise the call fails with `org.freedesktop.DBus.Error.InvalidArgs`. Malformed
 argument types are also rejected with `InvalidArgs`.
 
-`Screenshot` is only dispatched when a capture endpoint is configured through
-`AMELIA_PORTAL_CAPTURE_SOCKET` (absolute socket path) or `AMELIA_SESSION_DIR`
-(`<dir>/capture.sock`). Without either variable the daemon returns
-`org.freedesktop.DBus.Error.UnknownMethod`, preserving the existing contract
-when no capture session is running. `third_party/xdg-desktop-portal-ash/ash.portal`
-advertises only `org.freedesktop.impl.portal.ScreenCast` and deliberately omits
-Screenshot and the other backend interfaces, so Screenshot stays unadvertised;
-`docs/amelia/capabilities.json` marks `portal.screenshot` unavailable, and no
-advertisement change is made here. See `docs/amelia/screenshare-acceptance.md`
-for the screencast contract. Advertisement should
-only be enabled after the private-bus and real screenshot integration checks
-have passed; see the evidence section below.
+`third_party/xdg-desktop-portal-ash/ash.portal` advertises the five audited
+Ash backend interfaces: `org.freedesktop.impl.portal.ScreenCast`,
+`org.freedesktop.impl.portal.Settings`, `org.freedesktop.impl.portal.Screenshot`,
+`org.freedesktop.impl.portal.Wallpaper`, and
+`org.freedesktop.impl.portal.Inhibit`. `ash-portals.conf` chains
+`Settings=ash;gtk` and routes `ScreenCast`, `Screenshot`, `Wallpaper`, and
+`Inhibit` to `ash`, while keeping `default=gtk`, `FileChooser=gtk`, and
+`AppChooser=gtk`. When no capture endpoint is configured via
+`AMELIA_SESSION_DIR` (or `AMELIA_PORTAL_CAPTURE_SOCKET` in test builds
+compiled with `-DAMELIA_PORTAL_TESTING`), `Screenshot` validates arguments and
+replies with portal failure code `2` instead of `UnknownMethod`. See
+`docs/amelia/screenshare-acceptance.md` for the screencast contract.
 
 No backend interface XML from the pinned xdg-desktop-portal package is
 installed on this host (`/usr/share/dbus-1/interfaces` contains no
@@ -64,11 +64,12 @@ code `0`, `1` or `2`:
 
 On any non-success response `results` is empty. On success `results` contains
 exactly one entry, `uri` (`s`), a percent-encoded `file://` URI for a file
-named `amelia-screenshot-XXXXXX` with mode `0600`. The file is created in
-`XDG_RUNTIME_DIR` when that directory exists, is owned by the portal's
-effective UID, and has no group or other permission bits; otherwise it is
-created in `/tmp`. The portal never accepts a caller-supplied output path and
-never writes to one.
+named `amelia-screenshot-XXXXXX.png` with mode `0600`. The file is created in
+`$AMELIA_SESSION_DIR/screenshots` when `AMELIA_SESSION_DIR` is a private
+directory owned by the portal's effective UID, or in `XDG_RUNTIME_DIR`
+validated with `O_NOFOLLOW` and `0700` ownership/mode checks. There is no `/tmp`
+fallback. The portal never accepts a caller-supplied output path and never
+writes to one.
 
 Every completion logs exactly one line to stderr:
 
@@ -83,15 +84,17 @@ xdg-desktop-portal-ash: request <handle> completed response=<0|1|2>
   immediately with code `2`.
 - The portal sends `capture\n` to the shell once the socket is writable.
 - While pending, the request is bounded by a deadline that starts when the
-  `Screenshot` call is handled, configured by `AMELIA_PORTAL_REQUEST_TIMEOUT_MS`
-  (default 5000 ms, clamped to 50..60000 ms). Expiry resolves with code `2`.
-- The shell capture transport applies the same `AMELIA_PORTAL_REQUEST_TIMEOUT_MS`
-  value (same default and clamp) to each accepted connection and sends
+  `Screenshot` call is handled, defaulting to `60000 ms` (in test builds
+  compiled with `-DAMELIA_PORTAL_TESTING`, `AMELIA_PORTAL_REQUEST_TIMEOUT_MS`
+  overrides the timeout clamped to `50..120000 ms`). Expiry resolves with code
+  `2`.
+- The shell capture transport uses the same `60000 ms` default and
+  `50..120000 ms` clamp for `AMELIA_PORTAL_REQUEST_TIMEOUT_MS` and sends
   `ERR timeout\n` when it expires. Set the variable identically for both the
-  portal and shell processes so their deadlines agree; consent time counts
-  toward the shared deadline. A slow consent answer within the configured
-  deadline succeeds, and when the portal deadline expires first the portal
-  closes the capture connection, which closes the pending consent dialog.
+  portal and shell processes in test runs so their deadlines agree; consent
+  time counts toward the shared deadline. A slow consent answer within the
+  configured deadline succeeds, and when the portal deadline expires first the
+  portal closes the capture connection, which closes the pending consent dialog.
 - `Request.Close` is accepted only from the same unique bus name that called
   `Screenshot`. A call from any other sender receives
   `org.freedesktop.DBus.Error.AccessDenied` and leaves the request and its

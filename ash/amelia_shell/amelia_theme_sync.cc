@@ -431,6 +431,9 @@ void AmeliaThemeSync::Initialize() {
 }
 
 void AmeliaThemeSync::Shutdown() {
+  weak_factory_.InvalidateWeakPtrs();
+  sync_scheduled_ = false;
+  appearance_changed_callback_.Reset();
   Observe(nullptr);
   if (palette_controller_) {
     palette_controller_->RemoveObserver(this);
@@ -805,7 +808,9 @@ void AmeliaThemeSync::SyncNow() {
 
   std::vector<std::vector<std::string>> gsettings_cmds = {
       {"gsettings", "set", "org.gnome.desktop.interface", "color-scheme",
-       is_dark ? "prefer-dark" : "default"},
+       is_dark ? "prefer-dark" : "prefer-light"},
+      {"gsettings", "set", "org.gnome.desktop.a11y.interface", "high-contrast",
+       high_contrast ? "true" : "false"},
       {"gsettings", "set", "org.gnome.desktop.interface", "gtk-theme",
        "Amelia-MD3"},
       {"gsettings", "set", "org.gnome.desktop.interface", "icon-theme",

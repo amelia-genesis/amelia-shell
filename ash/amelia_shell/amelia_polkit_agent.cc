@@ -100,12 +100,14 @@ uint64_t ReadProcessStartTime() {
   return start_time;
 }
 
-void WritePolkitSubject(dbus::MessageWriter* writer) {
+void WritePolkitSubject(dbus::MessageWriter* writer,
+                        const std::string& resolved_session_id) {
   dbus::MessageWriter subject_writer(nullptr);
   writer->OpenStruct(&subject_writer);
 
   const char* session_id_env = std::getenv("XDG_SESSION_ID");
-  std::string session_id = session_id_env ? session_id_env : "";
+  std::string session_id =
+      (session_id_env && *session_id_env) ? session_id_env : resolved_session_id;
   if (!session_id.empty()) {
     subject_writer.AppendString("unix-session");
     dbus::MessageWriter details_writer(nullptr);
@@ -493,6 +495,8 @@ void AmeliaPolkitAgent::Start(scoped_refptr<dbus::Bus> system_bus) {
     return;
   }
   stopping_ = false;
+  resolving_session_ = false;
+  resolved_session_id_.clear();
   system_bus_ = std::move(system_bus);
   exported_methods_count_ = 0;
 
@@ -563,6 +567,23 @@ void AmeliaPolkitAgent::Stop() {
   system_bus_.reset();
 }
 
+void AmeliaPolkitAgent::SetLocked(bool locked) {
+  locked_ = locked;
+  if (!locked_) {
+    return;
+  }
+  while (!queue_.empty()) {
+    auto req = std::move(queue_.front());
+    queue_.pop_front();
+    if (req->sender && req->cancel_reply) {
+      std::move(req->sender).Run(std::move(req->cancel_reply));
+    }
+  }
+  if (active_request_) {
+    CancelActiveRequest("Authentication cancelled while screen is locked.");
+  }
+}
+
 void AmeliaPolkitAgent::OnMethodExported(const std::string& interface_name,
                                          const std::string& method_name,
                                          bool success) {
@@ -613,9 +634,25 @@ void AmeliaPolkitAgent::RegisterWithAuthority() {
   if (stopping_ || !authority_proxy_) {
     return;
   }
+  const char* session_id_env = std::getenv("XDG_SESSION_ID");
+  if ((!session_id_env || !*session_id_env) && resolved_session_id_.empty() &&
+      !resolving_session_ && system_bus_) {
+    resolving_session_ = true;
+    dbus::ObjectProxy* login_manager = system_bus_->GetObjectProxy(
+        "org.freedesktop.login1", dbus::ObjectPath("/org/freedesktop/login1"));
+    dbus::MethodCall get_session_call("org.freedesktop.login1.Manager",
+                                      "GetSessionByPID");
+    dbus::MessageWriter get_writer(&get_session_call);
+    get_writer.AppendUint32(static_cast<uint32_t>(getpid()));
+    login_manager->CallMethod(
+        &get_session_call, dbus::ObjectProxy::TIMEOUT_USE_DEFAULT,
+        base::BindOnce(&AmeliaPolkitAgent::OnLogindSessionResolved,
+                       weak_factory_.GetWeakPtr()));
+    return;
+  }
   dbus::MethodCall call(kAuthorityInterface, "RegisterAuthenticationAgent");
   dbus::MessageWriter writer(&call);
-  WritePolkitSubject(&writer);
+  WritePolkitSubject(&writer, resolved_session_id_);
   writer.AppendString(ResolveLocale());
   writer.AppendString(kAgentObjectPath);
   authority_proxy_->CallMethod(
@@ -624,13 +661,53 @@ void AmeliaPolkitAgent::RegisterWithAuthority() {
                      weak_factory_.GetWeakPtr()));
 }
 
+void AmeliaPolkitAgent::OnLogindSessionResolved(dbus::Response* response) {
+  if (stopping_) {
+    return;
+  }
+  if (!response || !system_bus_) {
+    RegisterWithAuthority();
+    return;
+  }
+  dbus::MessageReader reader(response);
+  dbus::ObjectPath session_path;
+  if (!reader.PopObjectPath(&session_path) || !session_path.IsValid()) {
+    RegisterWithAuthority();
+    return;
+  }
+  dbus::ObjectProxy* session_proxy =
+      system_bus_->GetObjectProxy("org.freedesktop.login1", session_path);
+  dbus::MethodCall id_call("org.freedesktop.DBus.Properties", "Get");
+  dbus::MessageWriter writer(&id_call);
+  writer.AppendString("org.freedesktop.login1.Session");
+  writer.AppendString("Id");
+  session_proxy->CallMethod(
+      &id_call, dbus::ObjectProxy::TIMEOUT_USE_DEFAULT,
+      base::BindOnce(&AmeliaPolkitAgent::OnLogindSessionIdLoaded,
+                     weak_factory_.GetWeakPtr()));
+}
+
+void AmeliaPolkitAgent::OnLogindSessionIdLoaded(dbus::Response* response) {
+  if (stopping_) {
+    return;
+  }
+  if (response) {
+    dbus::MessageReader reader(response);
+    std::string id;
+    if (reader.PopVariantOfString(&id) && !id.empty()) {
+      resolved_session_id_ = std::move(id);
+    }
+  }
+  RegisterWithAuthority();
+}
+
 void AmeliaPolkitAgent::UnregisterWithAuthority() {
   if (!authority_proxy_) {
     return;
   }
   dbus::MethodCall call(kAuthorityInterface, "UnregisterAuthenticationAgent");
   dbus::MessageWriter writer(&call);
-  WritePolkitSubject(&writer);
+  WritePolkitSubject(&writer, resolved_session_id_);
   writer.AppendString(kAgentObjectPath);
   authority_proxy_->CallMethod(&call, dbus::ObjectProxy::TIMEOUT_USE_DEFAULT,
                                base::DoNothing());
@@ -661,7 +738,7 @@ void AmeliaPolkitAgent::OnBeginAuthentication(
   req->fail_reply = dbus::ErrorResponse::FromMethodCall(
       method_call, kErrorFailed, "Authentication failed.");
 
-  if (stopping_) {
+  if (stopping_ || locked_) {
     std::move(req->sender).Run(std::move(req->cancel_reply));
     return;
   }

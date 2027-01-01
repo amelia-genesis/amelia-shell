@@ -185,8 +185,8 @@ child = subprocess.Popen([sys.argv[1], "--amelia-supervised", *sys.argv[2:]],
 while child.poll() is None and not stopping:
     time.sleep(0.02)
 result = child.returncode if child.returncode is not None else 143
-deadline = time.monotonic() + 4
-escalation = time.monotonic() + 1
+deadline = time.monotonic() + 5
+escalation = time.monotonic() + 3
 while time.monotonic() < deadline:
     parents = {}
     for entry in pathlib.Path("/proc").iterdir():
@@ -272,6 +272,7 @@ if [[ "$AMELIA_DBUS_STARTED" == "0" ]]; then
     if [[ "$IS_NESTED" == "1" ]]; then
       REEXEC_FLAGS+=(--amelia-nested)
     fi
+    export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-Ash}"
     exec dbus-run-session -- "$0" "${REEXEC_FLAGS[@]}" "$@"
   fi
   echo "amelia-session: dbus-run-session is required for session isolation." >&2
@@ -331,12 +332,12 @@ fi
 
 if [[ -n "${AMELIA_PORTAL_BIN:-}" ]]; then
   PORTAL_ASH_BIN="$AMELIA_PORTAL_BIN"
+elif [[ -x "$SHELL_DIR/helpers/xdg-desktop-portal-ash" ]]; then
+  PORTAL_ASH_BIN="$SHELL_DIR/helpers/xdg-desktop-portal-ash"
 elif [[ -x /usr/libexec/xdg-desktop-portal-ash ]]; then
   PORTAL_ASH_BIN="/usr/libexec/xdg-desktop-portal-ash"
 elif [[ -x /usr/lib/xdg-desktop-portal-ash ]]; then
   PORTAL_ASH_BIN="/usr/lib/xdg-desktop-portal-ash"
-elif [[ -x "$SHELL_DIR/helpers/xdg-desktop-portal-ash" ]]; then
-  PORTAL_ASH_BIN="$SHELL_DIR/helpers/xdg-desktop-portal-ash"
 else
   PORTAL_ASH_BIN="/usr/libexec/xdg-desktop-portal-ash"
 fi
@@ -544,8 +545,15 @@ helper_alive() {
   kill -0 "$1" 2>/dev/null
 }
 
+session_bus_reachable() {
+  command -v dbus-send >/dev/null 2>&1 &&
+    [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]] &&
+    dbus-send --session --print-reply --dest=org.freedesktop.DBus \
+      /org/freedesktop/DBus org.freedesktop.DBus.Peer.Ping >/dev/null 2>&1
+}
+
 start_shell() {
-  "$SHELL_BIN" \
+  AMELIA_SESSION_TOKEN="$AMELIA_SESSION_TOKEN" "$SHELL_BIN" \
     "${SHELL_EXTRA_ARGS[@]}" \
     --ash-enable-wayland-server \
     --wayland-server-socket="$EXO_SOCKET" \
@@ -581,7 +589,7 @@ start_input_method() {
     log_session "degraded: fcitx5 is not installed; input methods fall back to client-side engines"
     return 0
   fi
-  if pgrep -x fcitx5 >/dev/null 2>&1; then
+  if [[ "$IS_NESTED" == "0" ]] && pgrep -u "$UID" -x fcitx5 >/dev/null 2>&1; then
     log_session "fcitx5 already running; reusing the existing input method"
     return 0
   fi
@@ -623,11 +631,12 @@ wait_path() {
 }
 
 notify_helpers_ready() {
-  python3 - "$AMELIA_SESSION_DIR/control.sock" "$AMELIA_SESSION_TOKEN" "$1" <<'PY'
+  printf '%s\n' "$AMELIA_SESSION_TOKEN" | python3 - "$AMELIA_SESSION_DIR/control.sock" "$1" <<'PY'
 import socket
 import sys
 
-path, token, value = sys.argv[1], sys.argv[2], sys.argv[3]
+path, value = sys.argv[1], sys.argv[2]
+token = sys.stdin.read().strip()
 try:
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
         peer.settimeout(1.0)
@@ -677,7 +686,6 @@ trap cleanup EXIT INT TERM HUP
 export AMELIA_SESSION_DIR
 [[ -n "${AMELIA_SESSION_DIR:-}" ]] || exit 2
 chmod 700 "$AMELIA_SESSION_DIR"
-export AMELIA_SESSION_TOKEN
 AMELIA_SESSION_TOKEN="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
 
 STARTUP_DEADLINE=$((SECONDS + 16))
@@ -696,6 +704,14 @@ fi
 
 export WAYLAND_DISPLAY="$CLIENT_WAYLAND"
 export DISPLAY="$CLIENT_DISPLAY"
+if session_bus_reachable && command -v dbus-update-activation-environment >/dev/null 2>&1; then
+  early_vars=(
+    AMELIA_SESSION_DIR XDG_RUNTIME_DIR DISPLAY WAYLAND_DISPLAY
+    XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP
+    XDG_DATA_DIRS XDG_CONFIG_DIRS GTK_THEME GTK_ICON_THEME GSETTINGS_BACKEND
+  )
+  dbus-update-activation-environment "${early_vars[@]}" 2>/dev/null || true
+fi
 
 if [[ "$HAS_SOMMELIER" == "1" ]]; then
   DRM_DEVICE="$(pick_drm_device)"
@@ -748,8 +764,26 @@ if [[ "${AMELIA_START_PORTALS:-1}" != "0" ]] && [[ -x "$PORTAL_ASH_BIN" ]] && [[
   [[ -f "$PORTAL_LOG" ]] && mv -f "$PORTAL_LOG" "$PORTAL_LOG.old"
   start_helper portal 0 bash -c 'exec "$1" 2>>"$2"' _ "$PORTAL_ASH_BIN" "$PORTAL_LOG"
   PORTAL_PID="$LAST_HELPER_PID"
-  sleep 0.2
-  if helper_alive "$PORTAL_PID"; then
+  portal_ready=0
+  portal_deadline=$((SECONDS + 3))
+  if session_bus_reachable; then
+    while (( SECONDS < portal_deadline )) && helper_alive "$PORTAL_PID"; do
+      if dbus-send --session --print-reply --dest=org.freedesktop.DBus \
+          /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner \
+          string:org.freedesktop.impl.portal.desktop.ash 2>/dev/null | \
+          grep -q "boolean true"; then
+        portal_ready=1
+        break
+      fi
+      sleep 0.05
+    done
+  else
+    sleep 0.2
+    if helper_alive "$PORTAL_PID"; then
+      portal_ready=1
+    fi
+  fi
+  if [[ "$portal_ready" == "1" ]]; then
     export AMELIA_PORTAL_READY=1
   else
     export AMELIA_PORTAL_READY=0

@@ -124,12 +124,14 @@ Amelia Shell inherits the `neo-lacros/aur-chromium-ash-de` Linux adaptation patc
 
 ## Desktop capability status
 
-The desktop overhaul is under validation. The Ash portal advertises ScreenCast
-for whole-monitor PipeWire sharing with explicit portal-frontend routing;
-per-window sharing remains unavailable. Manual browser screen-sharing acceptance
-has not been run. Settings, Screenshot, GlobalShortcuts, Inhibit, Wallpaper, and
-Ash AppChooser remain unadvertised and unavailable; the former Settings
-implementation does not match the portal ReadAll contract and remains disabled.
+The desktop overhaul is under validation. The Ash portal advertises `ScreenCast`
+(whole-monitor PipeWire sharing), `Settings` (chained as `ash;gtk` with live
+`org.freedesktop.appearance` bridge updates), `Screenshot` (including
+`PickColor`), `Wallpaper` (`SetWallpaperURI`), and `Inhibit` (refcounted
+`systemd-logind` locks). `GlobalShortcuts`, per-window sharing, and Ash
+`AppChooser` remain unadvertised and unavailable. Hardware daily-use and
+browser screen-sharing acceptance remain to be run before promoting Wave 1
+portals from `unverified` to `supported`.
 GTK FileChooser routing is retained and exercised by private-bus routing tests;
 AppChooser routing is retained and static-checked only, and neither has been
 verified in the real desktop runtime here.

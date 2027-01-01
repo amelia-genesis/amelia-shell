@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -19,9 +21,13 @@
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/no_destructor.h"
+#include "base/process/kill.h"
 #include "base/process/launch.h"
+#include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "components/prefs/pref_service.h"
 #include "ui/base/ime/ash/ime_keyboard.h"
@@ -306,8 +312,19 @@ void BuildLanguagesKeyboardPanel(views::View* content_box,
       false);
 
   std::vector<std::string> keymap_opts;
-  if (!snapshot.keyboard_layout.empty()) {
-    keymap_opts.push_back(snapshot.keyboard_layout);
+  std::string current_keymap = snapshot.keyboard_layout;
+  if (current_keymap.find(',') != std::string::npos) {
+    for (std::string_view part : base::SplitStringPiece(
+             current_keymap, ",", base::TRIM_WHITESPACE,
+             base::SPLIT_WANT_NONEMPTY)) {
+      current_keymap = std::string(part);
+      break;
+    }
+  }
+  if (!current_keymap.empty() &&
+      std::find(keymap_opts.begin(), keymap_opts.end(), current_keymap) ==
+          keymap_opts.end()) {
+    keymap_opts.push_back(current_keymap);
   }
   constexpr std::array<const char*, 16> kCommonKeymaps = {
       "us", "vn", "gb", "de", "fr", "es", "it", "pt",
@@ -331,10 +348,14 @@ void BuildLanguagesKeyboardPanel(views::View* content_box,
   size_t keymap_idx = 0;
   for (size_t i = 0; i < keymap_opts.size(); ++i) {
     keymap_labels.push_back(base::UTF8ToUTF16(keymap_opts[i]));
-    if (keymap_opts[i] == snapshot.keyboard_layout) {
+    if (keymap_opts[i] == current_keymap) {
       keymap_idx = i;
     }
   }
+  static base::NoDestructor<scoped_refptr<base::SequencedTaskRunner>>
+      keymap_runner(
+          base::ThreadPool::CreateSequencedTaskRunner({base::MayBlock()}));
+  static std::atomic<uint64_t> keymap_generation{0};
   AddComboboxRow(
       reg_card, u"Keyboard layout",
       u"System X11/Wayland base keymap",
@@ -346,33 +367,37 @@ void BuildLanguagesKeyboardPanel(views::View* content_box,
               return;
             }
             const std::string km = opts[idx];
-            base::ThreadPool::PostTaskAndReplyWithResult(
-                FROM_HERE, {base::MayBlock()},
-                base::BindOnce(
-                    [](std::string layout) {
-                      AmeliaSettingsClient c;
-                      return c.SetKeyboardLayout(layout);
-                    },
-                    km),
-                base::BindOnce(
-                    [](std::string layout,
-                       base::WeakPtr<SettingsHostDelegate> d, bool ok) {
-                      if (ok &&
-                          ui::OzonePlatform::GetInstance()
-                              ->GetInputController()) {
-                        if (auto* imm =
-                                ash::input_method::InputMethodManager::Get()) {
-                          if (auto* kb = imm->GetImeKeyboard()) {
-                            kb->SetCurrentKeyboardLayoutByName(
-                                layout, base::DoNothing());
+            if (ui::OzonePlatform::GetInstance()->GetInputController()) {
+              if (auto* imm = ash::input_method::InputMethodManager::Get()) {
+                if (auto* kb = imm->GetImeKeyboard()) {
+                  kb->SetCurrentKeyboardLayoutByName(km, base::DoNothing());
+                }
+              }
+            }
+            const uint64_t gen =
+                keymap_generation.fetch_add(1, std::memory_order_relaxed) + 1;
+            (*keymap_runner)
+                ->PostTaskAndReplyWithResult(
+                    FROM_HERE,
+                    base::BindOnce(
+                        [](std::string layout) {
+                          AmeliaSettingsClient c;
+                          return c.SetKeyboardLayout(layout);
+                        },
+                        km),
+                    base::BindOnce(
+                        [](uint64_t req_gen,
+                           base::WeakPtr<SettingsHostDelegate> d, bool ok) {
+                          (void)ok;
+                          if (keymap_generation.load(
+                                  std::memory_order_relaxed) != req_gen) {
+                            return;
                           }
-                        }
-                      }
-                      if (d) {
-                        d->RefreshSnapshot(false);
-                      }
-                    },
-                    km, del));
+                          if (d) {
+                            d->RefreshSnapshot(false);
+                          }
+                        },
+                        gen, del));
           },
           keymap_opts, weak_host),
       true);
@@ -388,10 +413,14 @@ void BuildLanguagesKeyboardPanel(views::View* content_box,
                                    base::BindOnce([]() {
                                      base::LaunchOptions opts;
                                      ApplySessionDisplayEnv(&opts);
-                                     base::LaunchProcess(
+                                     base::Process proc = base::LaunchProcess(
                                          std::vector<std::string>{
                                              "fcitx5-configtool"},
                                          opts);
+                                     if (proc.IsValid()) {
+                                       base::EnsureProcessGetsReaped(
+                                           std::move(proc));
+                                     }
                                    }));
       }),
       u"Configure Input Methods", ash::PillButton::Type::kSecondaryWithoutIcon));

@@ -76,18 +76,26 @@ std::string_view TrimLine(std::string_view line) {
   return line;
 }
 
-base::TimeDelta ClampDeadline(base::TimeDelta deadline) {
+base::TimeDelta ClampDeadlineToMax(base::TimeDelta deadline,
+                                    base::TimeDelta max_deadline) {
   if (deadline.InMilliseconds() <= 0) {
     return base::Milliseconds(1);
   }
-  const base::TimeDelta max_deadline = GetBoundedCommandDeadline();
   if (deadline.InMilliseconds() > max_deadline.InMilliseconds()) {
     return max_deadline;
   }
   return deadline;
 }
 
+base::TimeDelta ClampDeadline(base::TimeDelta deadline) {
+  return ClampDeadlineToMax(deadline, GetBoundedCommandDeadline());
 }
+
+}
+
+CommandResult RunCommandWithDeadline(const std::vector<std::string>& argv,
+                                     base::TimeDelta deadline,
+                                     bool include_stderr);
 
 PlatformStatus::PlatformStatus() {
   providers[kNetwork] = kFailed;
@@ -129,8 +137,24 @@ base::TimeDelta GetBoundedCommandDeadline() {
 CommandResult RunBoundedCommandBlocking(const std::vector<std::string>& argv,
                                         base::TimeDelta deadline,
                                         bool include_stderr) {
+  return RunCommandWithDeadline(argv, ClampDeadline(deadline), include_stderr);
+}
+
+CommandResult RunInteractiveCommandBlocking(
+    const std::vector<std::string>& argv,
+    base::TimeDelta deadline,
+    bool include_stderr) {
+  return RunCommandWithDeadline(
+      argv,
+      ClampDeadlineToMax(deadline,
+                         base::Seconds(kInteractiveCommandDeadlineSeconds)),
+      include_stderr);
+}
+
+CommandResult RunCommandWithDeadline(const std::vector<std::string>& argv,
+                                     base::TimeDelta deadline,
+                                     bool include_stderr) {
   CommandResult result;
-  deadline = ClampDeadline(deadline);
   if (argv.empty()) {
     result.exit_code = -1;
     return result;
