@@ -719,21 +719,31 @@ class PortalContractTest(unittest.TestCase):
                     self.contrast,
                 )
 
-            @dbus.service.method("org.amelia.Shell.PortalBridge", in_signature="ss", out_signature="uddd")
-            def PickColor(self, handle, app_id):
+            @dbus.service.method(
+                "org.amelia.Shell.PortalBridge",
+                in_signature="ss",
+                out_signature="uddd",
+                async_callbacks=("reply_cb", "error_cb"),
+            )
+            def PickColor(self, handle, app_id, reply_cb, error_cb):
                 state["pick_calls"].append((str(handle), str(app_id)))
                 if auto_reply:
-                    return (dbus.UInt32(0), dbus.Double(0.25), dbus.Double(0.5), dbus.Double(0.75))
-                time.sleep(1.5)
-                return (dbus.UInt32(1), dbus.Double(0.0), dbus.Double(0.0), dbus.Double(0.0))
+                    reply_cb(dbus.UInt32(0), dbus.Double(0.25), dbus.Double(0.5), dbus.Double(0.75))
+                else:
+                    state.setdefault("pending", []).append((str(handle), reply_cb))
 
-            @dbus.service.method("org.amelia.Shell.PortalBridge", in_signature="ssssb", out_signature="u")
-            def SetWallpaper(self, handle, app_id, uri, set_on, show_preview):
+            @dbus.service.method(
+                "org.amelia.Shell.PortalBridge",
+                in_signature="ssssb",
+                out_signature="u",
+                async_callbacks=("reply_cb", "error_cb"),
+            )
+            def SetWallpaper(self, handle, app_id, uri, set_on, show_preview, reply_cb, error_cb):
                 state["wallpaper_calls"].append((str(handle), str(app_id), str(uri), str(set_on), bool(show_preview)))
                 if auto_reply:
-                    return dbus.UInt32(0)
-                time.sleep(1.5)
-                return dbus.UInt32(1)
+                    reply_cb(dbus.UInt32(0))
+                else:
+                    state.setdefault("pending", []).append((str(handle), reply_cb))
 
             @dbus.service.method("org.amelia.Shell.PortalBridge", in_signature="s", out_signature="")
             def CancelRequest(self, handle):
@@ -955,6 +965,14 @@ class PortalContractTest(unittest.TestCase):
         bridge = self.start_mock_bridge()
         proxy = self.bus.get_object(BUS_NAME, PORTAL_PATH, introspect=False)
         settings = self.dbus.Interface(proxy, "org.freedesktop.impl.portal.Settings")
+        self.wait_until(
+            lambda: int(
+                settings.Read("org.freedesktop.appearance", "color-scheme", timeout=2)
+            )
+            == 1,
+            4,
+            "settings did not sync initial color-scheme from bridge",
+        )
         bad_glob = settings.ReadAll(["org.freedesktop.app*"], timeout=2)
         self.assertNotIn("org.freedesktop.appearance", bad_glob)
         props = self.dbus.Interface(proxy, "org.freedesktop.DBus.Properties")

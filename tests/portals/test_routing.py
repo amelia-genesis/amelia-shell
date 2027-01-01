@@ -673,26 +673,27 @@ class PortalRoutingTest(unittest.TestCase):
         self.assertEqual(self.gtk_calls[0]["title"], "Open")
 
     def start_mock_portal_bridge(self):
+        dbus = self.dbus
         conn = self.new_connection()
         state = {"pick_calls": [], "wallpaper_calls": [], "cancelled": []}
-        bus_name = self.dbus.service.BusName("org.amelia.Shell.PortalBridge", conn)
+        bus_name = dbus.service.BusName("org.amelia.Shell.PortalBridge", conn)
 
-        class MockBridge(self.dbus.service.Object):
-            @self.dbus.service.method("org.amelia.Shell.PortalBridge", in_signature="", out_signature="udddu")
+        class MockBridge(dbus.service.Object):
+            @dbus.service.method("org.amelia.Shell.PortalBridge", in_signature="", out_signature="udddu")
             def GetAppearance(self):
-                return (self.dbus.UInt32(1), self.dbus.Double(0.2), self.dbus.Double(0.4), self.dbus.Double(0.8), self.dbus.UInt32(1))
+                return (dbus.UInt32(1), dbus.Double(0.2), dbus.Double(0.4), dbus.Double(0.8), dbus.UInt32(1))
 
-            @self.dbus.service.method("org.amelia.Shell.PortalBridge", in_signature="ss", out_signature="uddd")
+            @dbus.service.method("org.amelia.Shell.PortalBridge", in_signature="ss", out_signature="uddd")
             def PickColor(self, handle, app_id):
                 state["pick_calls"].append((str(handle), str(app_id)))
-                return (self.dbus.UInt32(0), self.dbus.Double(0.1), self.dbus.Double(0.5), self.dbus.Double(0.9))
+                return (dbus.UInt32(0), dbus.Double(0.1), dbus.Double(0.5), dbus.Double(0.9))
 
-            @self.dbus.service.method("org.amelia.Shell.PortalBridge", in_signature="ssssb", out_signature="u")
+            @dbus.service.method("org.amelia.Shell.PortalBridge", in_signature="ssssb", out_signature="u")
             def SetWallpaper(self, handle, app_id, uri, set_on, show_preview):
                 state["wallpaper_calls"].append((str(handle), str(app_id), str(uri), str(set_on), bool(show_preview)))
-                return self.dbus.UInt32(0)
+                return dbus.UInt32(0)
 
-            @self.dbus.service.method("org.amelia.Shell.PortalBridge", in_signature="s", out_signature="")
+            @dbus.service.method("org.amelia.Shell.PortalBridge", in_signature="s", out_signature="")
             def CancelRequest(self, handle):
                 state["cancelled"].append(str(handle))
 
@@ -726,53 +727,56 @@ class PortalRoutingTest(unittest.TestCase):
         self.start_ash_backend()
         self.start_fake_gtk_backend()
         connection = self.start_frontend()
-        proxy = connection.get_object(PORTAL_SERVICE, PORTAL_PATH, introspect=False)
 
-        pick_responses = self.subscribe_responses(connection)
-        shot = self.dbus.Interface(proxy, "org.freedesktop.portal.Screenshot")
-        shot.PickColor(
+        pick_path = self.request_path(connection, "pick_route")
+        pick_responses = self.subscribe_response(connection, pick_path)
+        pick_state = self.call_portal(
+            connection,
+            "org.freedesktop.portal.Screenshot",
+            "PickColor",
             "",
             self.dbus.Dictionary({"handle_token": "pick_route"}, signature="sv"),
-            timeout=5,
         )
-        self.wait_until(
-            lambda: any(k.endswith("/pick_route") for k in pick_responses),
-            5,
-            "PickColor response missing from frontend",
+        pick_reply = self.await_reply(pick_state, 10, "PickColor did not reply")
+        self.assertEqual(str(pick_reply[0]), pick_path)
+        pick_code, pick_results = self.await_response(
+            pick_responses, 10, "PickColor response missing from frontend"
         )
-        pick_key = next(k for k in pick_responses if k.endswith("/pick_route"))
-        pick_code, pick_results = pick_responses[pick_key]
-        self.assertEqual(int(pick_code), 0)
+        self.assertEqual(pick_code, 0)
         self.assertEqual(len(pick_results["color"]), 3)
         self.assertTrue(bridge["pick_calls"])
 
         wp_file = self.home_dir / "wall.png"
         wp_file.write_bytes(b"\x89PNG\r\n\x1a\n")
-        wp = self.dbus.Interface(proxy, "org.freedesktop.portal.Wallpaper")
-        wp.SetWallpaperURI(
+        wp_path = self.request_path(connection, "wp_route")
+        wp_responses = self.subscribe_response(connection, wp_path)
+        wp_state = self.call_portal(
+            connection,
+            "org.freedesktop.portal.Wallpaper",
+            "SetWallpaperURI",
             "",
             f"file://{wp_file}",
             self.dbus.Dictionary({"handle_token": "wp_route"}, signature="sv"),
-            timeout=5,
         )
-        self.wait_until(
-            lambda: any(k.endswith("/wp_route") for k in pick_responses),
-            5,
-            "SetWallpaperURI response missing from frontend",
+        wp_reply = self.await_reply(wp_state, 10, "SetWallpaperURI did not reply")
+        self.assertEqual(str(wp_reply[0]), wp_path)
+        wp_code, _ = self.await_response(
+            wp_responses, 10, "SetWallpaperURI response missing from frontend"
         )
-        wp_key = next(k for k in pick_responses if k.endswith("/wp_route"))
-        wp_code, _ = pick_responses[wp_key]
-        self.assertEqual(int(wp_code), 0)
+        self.assertEqual(wp_code, 0)
         self.assertTrue(bridge["wallpaper_calls"])
 
-        inh = self.dbus.Interface(proxy, "org.freedesktop.portal.Inhibit")
-        inh.Inhibit(
+        inh_path = self.request_path(connection, "inh_route")
+        inh_state = self.call_portal(
+            connection,
+            "org.freedesktop.portal.Inhibit",
+            "Inhibit",
             "",
             self.dbus.UInt32(8),
             self.dbus.Dictionary({"handle_token": "inh_route", "reason": "test"}, signature="sv"),
-            timeout=5,
         )
-        self.assertIn("org.freedesktop.portal.Inhibit", str(proxy.Introspect(dbus_interface="org.freedesktop.DBus.Introspectable", timeout=5)))
+        inh_reply = self.await_reply(inh_state, 10, "Inhibit did not reply")
+        self.assertEqual(str(inh_reply[0]), inh_path)
 
 
 if __name__ == "__main__":

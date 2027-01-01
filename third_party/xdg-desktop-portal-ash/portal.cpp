@@ -1513,6 +1513,7 @@ void PortalDaemon::OnBridgeRequestReply(DBusPendingCall* pending,
         }
       }
     }
+  }
   std::string handle = tag->key;
   bool send_cancel = (reply == nullptr) ||
                      (dbus_message_get_type(reply) !=
