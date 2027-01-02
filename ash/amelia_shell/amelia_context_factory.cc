@@ -1019,6 +1019,10 @@ class AmeliaContextFactory::RootFrameSink final
       return false;
     }
     owner_->shared_context_state()->PessimisticallyResetGrContext();
+    if (scanout_buffers_[scanout_index_] &&
+        scanout_buffers_[scanout_index_] == presented_scanout_si_) {
+      scanout_index_ = (scanout_index_ + 1) % scanout_buffers_.size();
+    }
     scoped_refptr<gpu::ClientSharedImage>& target_si =
         scanout_buffers_[scanout_index_];
     if (!target_si) {
@@ -1138,16 +1142,25 @@ class AmeliaContextFactory::RootFrameSink final
           self->CompleteFrame(std::move(state->returned), state->frame_token);
         },
         weak_factory_.GetWeakPtr(), ack);
+    scoped_refptr<gpu::ClientSharedImage> target_ref = ack->scanout_si;
     presenter_->Present(
         base::BindPostTaskToCurrentDefault(base::BindOnce(
-            [](std::shared_ptr<PendingPresentAck> state,
+            [](base::WeakPtr<RootFrameSink> self,
+               std::shared_ptr<PendingPresentAck> state,
+               scoped_refptr<gpu::ClientSharedImage> ref,
                gfx::SwapCompletionResult result) {
-              if (!result.release_fence.is_null() && state->overlay_access) {
-                state->overlay_access->SetReleaseFence(
-                    std::move(result.release_fence));
+              if (!result.release_fence.is_null()) {
+                if (state->overlay_access) {
+                  state->overlay_access->SetReleaseFence(
+                      std::move(result.release_fence));
+                } else if (self && self->presented_scanout_si_ == ref &&
+                           self->presented_overlay_access_) {
+                  self->presented_overlay_access_->SetReleaseFence(
+                      std::move(result.release_fence));
+                }
               }
             },
-            ack)),
+            weak_factory_.GetWeakPtr(), ack, target_ref)),
         base::BindPostTaskToCurrentDefault(base::BindOnce(
             [](base::RepeatingClosure done, const gfx::PresentationFeedback&) {
               done.Run();
@@ -1618,7 +1631,8 @@ sk_sp<SkImage> AmeliaContextFactory::ResolveResourceImage(
               read_access->CreateSkImage(shared_context_state_.get());
           if (img) {
             sk_sp<SkImage> opaque_img = img;
-            if (!img->isOpaque() && skia_rep->format().is_single_plane() &&
+            if (!img->isOpaque() && read_access->promise_image_texture() &&
+                skia_rep->format().is_single_plane() &&
                 skia_rep->NumPlanesExpected() == 1u &&
                 !skia_rep->format().PrefersExternalSampler()) {
               SkColorType opaque_ct =
@@ -1654,7 +1668,9 @@ sk_sp<SkImage> AmeliaContextFactory::ResolveResourceImage(
       return img;
     }
     if (!resource.GetIsSoftware()) {
-      if (sk_sp<SkImage> img = try_readback()) {
+      sk_sp<SkImage> img = try_readback();
+      shared_context_state_->PessimisticallyResetGrContext();
+      if (img) {
         return img;
       }
     }
@@ -1920,10 +1936,12 @@ void AmeliaContextFactory::RenderPassToCanvas(
             SkImageInfo info = SkImageInfo::MakeN32Premul(
                 sub_pass->output_rect.width(), sub_pass->output_rect.height());
             sk_sp<SkSurface> offscreen;
+            bool offscreen_is_gpu = false;
             if (gpu_ctx && CanCompositeOnGpu()) {
               offscreen = SkSurfaces::RenderTarget(
                   shared_context_state_->gr_context(), skgpu::Budgeted::kYes,
                   info, 0, kTopLeft_GrSurfaceOrigin, nullptr);
+              offscreen_is_gpu = (offscreen != nullptr);
             }
             if (!offscreen) {
               offscreen = SkSurfaces::Raster(info);
@@ -1934,7 +1952,8 @@ void AmeliaContextFactory::RenderPassToCanvas(
               sub_canvas->translate(-sub_pass->output_rect.x(),
                                     -sub_pass->output_rect.y());
               RenderPassToCanvas(frame, *sub_pass, passes_by_id, resources,
-                                 sub_canvas, depth + 1, gpu_ctx);
+                                 sub_canvas, depth + 1,
+                                 offscreen_is_gpu ? gpu_ctx : nullptr);
               FulfillPassCopyRequests(
                   *sub_pass, sub_canvas,
                   sub_pass->output_rect.origin().OffsetFromOrigin());
@@ -1991,6 +2010,15 @@ void AmeliaContextFactory::RenderPassToCanvas(
                                 child_rect.width(),
                             static_cast<SkScalar>(quad->rect.height()) /
                                 child_rect.height());
+            } else {
+              const float parent_dsf = frame.device_scale_factor();
+              const float child_dsf = child_frame.device_scale_factor();
+              if (parent_dsf > 0.f && child_dsf > 0.f &&
+                  parent_dsf != child_dsf) {
+                const SkScalar ratio =
+                    static_cast<SkScalar>(parent_dsf / child_dsf);
+                canvas->scale(ratio, ratio);
+              }
             }
             canvas->translate(-child_rect.x(), -child_rect.y());
             RenderPassToCanvas(child_frame, child_root_pass, child_passes,
@@ -2000,6 +2028,7 @@ void AmeliaContextFactory::RenderPassToCanvas(
             }
           } else {
             sk_sp<SkSurface> child_surface;
+            bool child_is_gpu = false;
             if (!child_rect.IsEmpty()) {
               SkImageInfo child_info = SkImageInfo::MakeN32Premul(
                   child_rect.width(), child_rect.height());
@@ -2007,6 +2036,7 @@ void AmeliaContextFactory::RenderPassToCanvas(
                 child_surface = SkSurfaces::RenderTarget(
                     shared_context_state_->gr_context(), skgpu::Budgeted::kYes,
                     child_info, 0, kTopLeft_GrSurfaceOrigin, nullptr);
+                child_is_gpu = (child_surface != nullptr);
               }
               if (!child_surface) {
                 child_surface = SkSurfaces::Raster(child_info);
@@ -2017,7 +2047,8 @@ void AmeliaContextFactory::RenderPassToCanvas(
               child_canvas->clear(SK_ColorTRANSPARENT);
               child_canvas->translate(-child_rect.x(), -child_rect.y());
               RenderPassToCanvas(child_frame, child_root_pass, child_passes,
-                                 child_res, child_canvas, depth + 1, gpu_ctx);
+                                 child_res, child_canvas, depth + 1,
+                                 child_is_gpu ? gpu_ctx : nullptr);
               FulfillPassCopyRequests(child_root_pass, child_canvas,
                                       child_rect.origin().OffsetFromOrigin());
               canvas->clipRect(dst);
@@ -2028,6 +2059,15 @@ void AmeliaContextFactory::RenderPassToCanvas(
                                   child_rect.width(),
                               static_cast<SkScalar>(quad->rect.height()) /
                                   child_rect.height());
+              } else {
+                const float parent_dsf = frame.device_scale_factor();
+                const float child_dsf = child_frame.device_scale_factor();
+                if (parent_dsf > 0.f && child_dsf > 0.f &&
+                    parent_dsf != child_dsf) {
+                  const SkScalar ratio =
+                      static_cast<SkScalar>(parent_dsf / child_dsf);
+                  canvas->scale(ratio, ratio);
+                }
               }
               canvas->translate(-child_rect.x(), -child_rect.y());
               canvas->drawImageRect(

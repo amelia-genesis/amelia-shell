@@ -81,6 +81,7 @@ Architecture: amd64
 Depends:
  ${shlibs:Depends},
  ${misc:Depends},
+ dbus-bin,
  dbus-user-session,
  fonts-roboto,
  libffi8,
@@ -90,12 +91,12 @@ Depends:
  network-manager,
  pipewire,
  pipewire-pulse,
+ pkexec,
+ polkitd,
  librsvg2-common,
  libseat1,
  python3,
- seatd | systemd,
  systemd,
- upower,
  xdg-desktop-portal,
  xdg-desktop-portal-gtk,
  xdg-utils,
@@ -106,6 +107,7 @@ Recommends:
  amelia-store,
  appstream,
  blueman,
+ bluez,
  desktop-base,
  fcitx5,
  fcitx5-frontend-gtk3,
@@ -122,7 +124,8 @@ Recommends:
  network-manager-applet,
  packagekit,
  pavucontrol,
- ptyxis
+ ptyxis,
+ wpasupplicant
 Description: Standalone ChromiumOS Ash + Exo Wayland shell for Linux distributions outside ChromiumOS
  Extracted and decoupled from ChromiumOS Ash and Exo without the Chromium
  browser UI, Content layer, or Blink HTML/DOM renderer.

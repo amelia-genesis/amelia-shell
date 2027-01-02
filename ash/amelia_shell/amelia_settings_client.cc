@@ -1,6 +1,9 @@
 #include "ash/amelia_shell/amelia_settings_client.h"
 
+#include <arpa/inet.h>
 #include <grp.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <pwd.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -635,12 +638,12 @@ void PopulateIpDetails(const std::string& device,
                        std::string* ipv4_out,
                        std::string* gateway_out,
                        std::string* dns_out) {
-  if (device.empty()) {
+  if (device.empty() || device[0] == '-') {
     return;
   }
   std::string out;
   if (!RunNmcli({"-t", "-f", "IP4.ADDRESS,IP4.GATEWAY,IP4.DNS", "dev", "show",
-                 "--", device},
+                 device},
                 &out, 5)) {
     return;
   }
@@ -863,6 +866,31 @@ SystemSnapshot AmeliaSettingsClient::CollectSystemSnapshot(
     snap.wifi_enabled = (base::ToLowerASCII(radio) == "enabled");
   }
 
+  std::map<std::string, std::string> unmanaged_ipv4;
+  {
+    struct ifaddrs* addrs = nullptr;
+    if (getifaddrs(&addrs) == 0 && addrs) {
+      for (struct ifaddrs* ifa = addrs; ifa != nullptr; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_name || !ifa->ifa_addr ||
+            ifa->ifa_addr->sa_family != AF_INET) {
+          continue;
+        }
+        if ((ifa->ifa_flags & IFF_LOOPBACK) != 0 ||
+            (ifa->ifa_flags & (IFF_UP | IFF_RUNNING)) !=
+                (IFF_UP | IFF_RUNNING)) {
+          continue;
+        }
+        const auto* sin =
+            reinterpret_cast<const struct sockaddr_in*>(ifa->ifa_addr);
+        char buf[INET_ADDRSTRLEN] = {};
+        if (inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf)) != nullptr) {
+          unmanaged_ipv4.try_emplace(ifa->ifa_name, buf);
+        }
+      }
+      freeifaddrs(addrs);
+    }
+  }
+
   if (RunNmcli({"-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "dev", "status"},
                &out, 5)) {
     for (const std::string& line :
@@ -883,14 +911,18 @@ SystemSnapshot AmeliaSettingsClient::CollectSystemSnapshot(
           snap.wifi_device = dev;
         }
       } else if (type == "ethernet") {
-        if (state == "unmanaged") {
-          continue;
-        }
         EthernetDeviceInfo eth;
         eth.device = dev;
         eth.state = state;
         eth.connection = conn;
-        if (IsDeviceStateConnected(state)) {
+        if (state == "unmanaged") {
+          auto it = unmanaged_ipv4.find(dev);
+          if (it == unmanaged_ipv4.end()) {
+            continue;
+          }
+          eth.state = "connected (unmanaged)";
+          eth.ipv4 = it->second;
+        } else if (IsDeviceStateConnected(state)) {
           PopulateIpDetails(dev, &eth.ipv4, nullptr, nullptr);
         }
         snap.ethernet_devices.push_back(std::move(eth));
@@ -899,16 +931,28 @@ SystemSnapshot AmeliaSettingsClient::CollectSystemSnapshot(
   }
 
   std::set<std::string> saved_set;
-  if (RunNmcli({"-t", "-f", "NAME,TYPE", "con", "show"}, &out, 5)) {
+  if (RunNmcli({"-t", "-f", "UUID,NAME,TYPE", "con", "show"}, &out, 5)) {
     for (const std::string& line :
          base::SplitString(out, "\n", base::TRIM_WHITESPACE,
                            base::SPLIT_WANT_NONEMPTY)) {
       auto fields = SplitNmcliTerseLine(line);
-      if (fields.size() >= 2 && fields[1] == "802-11-wireless" &&
-          !fields[0].empty()) {
-        if (saved_set.insert(fields[0]).second) {
-          snap.saved_wifi_ssids.push_back(fields[0]);
-        }
+      if (fields.size() < 3 || fields[2] != "802-11-wireless" ||
+          fields[0].empty()) {
+        continue;
+      }
+      std::string ssid;
+      std::string ssid_out;
+      if (RunNmcli({"-t", "-g", "802-11-wireless.ssid", "con", "show", "uuid",
+                    fields[0]},
+                   &ssid_out, 5)) {
+        ssid =
+            std::string(base::TrimWhitespaceASCII(ssid_out, base::TRIM_ALL));
+      }
+      if (ssid.empty()) {
+        ssid = fields[1];
+      }
+      if (!ssid.empty() && saved_set.insert(ssid).second) {
+        snap.saved_wifi_ssids.push_back(ssid);
       }
     }
   }
@@ -918,32 +962,22 @@ SystemSnapshot AmeliaSettingsClient::CollectSystemSnapshot(
                   "wifi", "list", "--rescan", rescan_wifi ? "yes" : "no"},
                  &out, rescan_wifi ? 15 : 5)) {
       std::map<std::string, WifiNetworkInfo> by_ssid;
-      for (const std::string& line :
-           base::SplitString(out, "\n", base::TRIM_WHITESPACE,
-                             base::SPLIT_WANT_NONEMPTY)) {
-        auto fields = SplitNmcliTerseLine(line);
-        if (fields.size() < 5) {
-          continue;
-        }
-        const std::string& ssid = fields[1];
-        if (ssid.empty()) {
-          continue;
-        }
+      for (const NmcliWifiNetwork& net : ParseNmcliWifiList(out)) {
         WifiNetworkInfo info;
-        info.active = (fields[0] == "yes");
-        info.ssid = ssid;
-        base::StringToInt(fields[2], &info.signal);
-        info.signal = std::clamp(info.signal, 0, 100);
-        info.security = (fields[3].empty() || fields[3] == "--") ? "Open"
-                                                                  : fields[3];
-        info.device = fields[4];
-        info.saved = saved_set.count(ssid) > 0;
+        info.active = net.active;
+        info.ssid = net.ssid;
+        info.signal = std::clamp(net.signal, 0, 100);
+        info.security = (net.security.empty() || net.security == "--")
+                            ? "Open"
+                            : net.security;
+        info.device = net.device;
+        info.saved = info.active || saved_set.count(net.ssid) > 0;
 
-        auto it = by_ssid.find(ssid);
+        auto it = by_ssid.find(net.ssid);
         if (it == by_ssid.end() || (info.active && !it->second.active) ||
             (info.active == it->second.active &&
              info.signal > it->second.signal)) {
-          by_ssid[ssid] = std::move(info);
+          by_ssid[net.ssid] = std::move(info);
         }
       }
 

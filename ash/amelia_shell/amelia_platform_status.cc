@@ -570,7 +570,7 @@ std::vector<NmcliWifiNetwork> ParseNmcliWifiList(std::string_view output) {
     if (fields[0] != "yes" && fields[0] != "no") {
       continue;
     }
-    if (fields[1].empty()) {
+    if (fields[1].empty() || fields[1] == "--") {
       continue;
     }
     int signal = 0;
@@ -599,9 +599,10 @@ std::vector<NmcliWifiNetwork> ParseNmcliWifiList(std::string_view output) {
       if (space != std::string::npos) {
         frequency_text.resize(space);
       }
-      if (frequency_text.empty() ||
-          !base::StringToInt(frequency_text, &network.frequency) ||
-          network.frequency <= 0) {
+      if (frequency_text.empty() || frequency_text == "--") {
+        network.frequency = 0;
+      } else if (!base::StringToInt(frequency_text, &network.frequency) ||
+                 network.frequency < 0) {
         continue;
       }
       network.device = fields[6];

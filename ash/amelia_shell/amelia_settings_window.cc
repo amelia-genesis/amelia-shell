@@ -143,10 +143,11 @@ std::u16string BuildLiveSubtitle(const SectionMeta& meta,
       return base::UTF8ToUTF16(snap.active_wifi.ssid);
     }
     for (const EthernetDeviceInfo& eth : snap.ethernet_devices) {
-      if (eth.state.find("connected") != std::string::npos) {
+      if (eth.state == "connected" || eth.state.starts_with("connected ")) {
         return base::UTF8ToUTF16(
-            eth.connection.empty() ? "Ethernet (" + eth.device + ")"
-                                   : eth.connection);
+            (eth.connection.empty() || eth.connection == "--")
+                ? "Ethernet (" + eth.device + ")"
+                : eth.connection);
       }
     }
     if (snap.has_wifi_device) {

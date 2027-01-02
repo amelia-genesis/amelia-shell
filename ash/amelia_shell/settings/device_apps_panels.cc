@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <string>
 #include <utility>
 #include <vector>
@@ -22,6 +23,9 @@
 #include "base/task/thread_pool.h"
 #include "components/prefs/pref_service.h"
 #include "ui/display/display.h"
+#include "ui/display/manager/display_manager.h"
+#include "ui/display/manager/managed_display_info.h"
+#include "ui/display/manager/util/display_manager_util.h"
 #include "ui/display/screen.h"
 #include "ui/message_center/message_center.h"
 #include "ui/views/controls/progress_bar.h"
@@ -83,6 +87,53 @@ void BuildDisplaySettingsPanel(views::View* content_box,
           d.device_scale_factor() * 100.0f);
       AddInfoRow(disp_card, base::UTF8ToUTF16(title), base::UTF8ToUTF16(val),
                  !first_d);
+      if (display::DisplayManager* dm =
+              ash::Shell::HasInstance() ? ash::Shell::Get()->display_manager()
+                                        : nullptr) {
+        display::ManagedDisplayMode active_mode;
+        const bool has_mode =
+            dm->GetActiveModeForDisplayId(d.id(), &active_mode);
+        std::vector<float> zooms =
+            has_mode ? display::GetDisplayZoomFactors(active_mode)
+                     : std::vector<float>{0.8f,  0.9f, 1.0f,  1.1f,
+                                          1.25f, 1.5f, 1.75f, 2.0f};
+        if (zooms.empty()) {
+          zooms = {0.8f, 0.9f, 1.0f, 1.1f, 1.25f, 1.5f, 1.75f, 2.0f};
+        }
+        const display::ManagedDisplayInfo& info = dm->GetDisplayInfo(d.id());
+        const float cur_zoom = info.zoom_factor();
+        const float base_dsf =
+            has_mode ? active_mode.device_scale_factor() : 1.0f;
+        std::vector<std::u16string> labels;
+        labels.reserve(zooms.size());
+        size_t selected_idx = 0;
+        float best_diff = std::fabs(zooms[0] - cur_zoom);
+        for (size_t i = 0; i < zooms.size(); ++i) {
+          labels.push_back(base::UTF8ToUTF16(
+              base::StringPrintf("%.0f%%", base_dsf * zooms[i] * 100.0f)));
+          const float diff = std::fabs(zooms[i] - cur_zoom);
+          if (diff < best_diff) {
+            best_diff = diff;
+            selected_idx = i;
+          }
+        }
+        AddComboboxRow(
+            disp_card,
+            displays.size() > 1 ? base::UTF8ToUTF16(title + " scale")
+                                : u"Display scale",
+            u"Adjust desktop UI and window scaling", labels, selected_idx,
+            base::BindRepeating(
+                [](int64_t disp_id, std::vector<float> factors, size_t idx) {
+                  if (ash::Shell::HasInstance() &&
+                      ash::Shell::Get()->display_manager() &&
+                      idx < factors.size()) {
+                    ash::Shell::Get()->display_manager()->UpdateZoomFactor(
+                        disp_id, factors[idx]);
+                  }
+                },
+                d.id(), zooms),
+            true);
+      }
       first_d = false;
     }
   }

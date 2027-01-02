@@ -47,7 +47,7 @@ permissions:
 
 env:
   CCACHE_DIR: /tmp/ccache
-  CCACHE_MAXSIZE: 3.5G
+  CCACHE_MAXSIZE: 8G
   CCACHE_COMPRESS: "true"
   CCACHE_COMPRESSLEVEL: "6"
   CCACHE_NOHASHDIR: "true"
@@ -137,7 +137,7 @@ jobs:
     needs: [detect-mode, build-helpers]
     if: needs.detect-mode.outputs.mode == 'fast'
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 300
     steps:
       - name: Free runner disk space
         run: |

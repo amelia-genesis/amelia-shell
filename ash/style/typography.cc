@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "ash/shell.h"
 #include "base/check_op.h"
 #include "base/containers/fixed_flat_map.h"
 #include "base/no_destructor.h"
@@ -20,16 +21,37 @@
 #include "base/sequence_checker.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/thread_annotations.h"
+#include "ui/base/class_property.h"
 #include "ui/base/resource/resource_bundle.h"
 #include "ui/gfx/font.h"
 #include "ui/gfx/font_list.h"
 #include "ui/gfx/platform_font_skia.h"
 #include "ui/native_theme/native_theme.h"
 #include "ui/views/controls/label.h"
+#include "ui/views/view_utils.h"
+#include "ui/views/widget/widget.h"
 
 namespace ash {
 
 namespace {
+
+DEFINE_UI_CLASS_PROPERTY_KEY(int, kTypographyTokenKey, -1)
+
+void RestyleLabelsInView(const TypographyProvider* provider,
+                         views::View* view) {
+  if (!provider || !view) {
+    return;
+  }
+  if (auto* label = views::AsViewClass<views::Label>(view)) {
+    const int tok = label->GetProperty(kTypographyTokenKey);
+    if (tok >= 0 && tok <= static_cast<int>(TypographyToken::kMaxValue)) {
+      provider->StyleLabel(static_cast<TypographyToken>(tok), *label);
+    }
+  }
+  for (views::View* child : view->children()) {
+    RestyleLabelsInView(provider, child);
+  }
+}
 
 enum class FontFamily { kGoogleSans, kRoboto };
 
@@ -280,11 +302,24 @@ class TypographyProviderImpl : public TypographyProvider {
     for (auto& entry : font_list_cache_) {
       entry.reset();
     }
-    gfx::FontList::SetDefaultFontDescription(
-        ui_font_family_ + ", " + base::NumberToString(ui_font_size_) + "px");
-    gfx::PlatformFontSkia::ReloadDefaultFont();
     if (ui::ResourceBundle::HasSharedInstance()) {
       ui::ResourceBundle::GetSharedInstance().ReloadFonts();
+    }
+    const std::string desc =
+        ui_font_family_ + ", " + base::NumberToString(ui_font_size_) + "px";
+    gfx::FontList::SetDefaultFontDescription(desc);
+    gfx::PlatformFontSkia::SetDefaultFontDescription(desc);
+    gfx::PlatformFontSkia::ReloadDefaultFont();
+    if (Shell::HasInstance()) {
+      for (aura::Window* root : Shell::GetAllRootWindows()) {
+        for (views::Widget* widget : views::Widget::GetAllChildWidgets(root)) {
+          if (widget && widget->GetRootView()) {
+            RestyleLabelsInView(this, widget->GetRootView());
+            widget->GetRootView()->InvalidateLayout();
+            widget->GetRootView()->SchedulePaint();
+          }
+        }
+      }
     }
     for (auto& observer : observers_) {
       observer.OnTypographyChanged();
@@ -395,6 +430,7 @@ TypographyProvider::~TypographyProvider() = default;
 
 void TypographyProvider::StyleLabel(TypographyToken token,
                                     views::Label& label) const {
+  label.SetProperty(kTypographyTokenKey, static_cast<int>(token));
   label.SetFontList(ResolveTypographyToken(token));
   label.SetLineHeight(ResolveLineHeight(token));
 }
