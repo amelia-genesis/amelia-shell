@@ -640,7 +640,7 @@ class ScreenshotTest(unittest.TestCase):
         self.assertTrue(uri.startswith("file://"), uri)
         output = pathlib.Path(urllib.parse.unquote(uri[len("file://") :]))
         self.assertTrue(output.is_file(), f"missing screenshot file {output}")
-        self.assertEqual(output.parent, self.runtime_dir)
+        self.assertEqual(output.parent, self.session_dir / "screenshots")
         self.assertTrue(output.name.startswith("amelia-screenshot-"), output.name)
         self.assertEqual(output.stat().st_mode & 0o777, 0o600)
         size = output.stat().st_size

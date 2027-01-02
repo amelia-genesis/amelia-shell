@@ -812,26 +812,38 @@ class PortalContractTest(unittest.TestCase):
         bridge = self.start_mock_bridge(auto_reply=True)
         proxy = self.bus.get_object(BUS_NAME, PORTAL_PATH, introspect=False)
         shot = self.dbus.Interface(proxy, SCREENSHOT_INTERFACE)
-        res, results = shot.PickColor(
+        pick_state = {"done": False}
+        shot.PickColor(
             self.dbus.ObjectPath("/org/freedesktop/portal/desktop/request/test/pick_1"),
             "org.example.App",
             "",
             self.dbus.Dictionary({}, signature="sv"),
+            reply_handler=lambda *args: pick_state.update({"done": True, "args": args}),
+            error_handler=lambda err: pick_state.update({"done": True, "error": err}),
             timeout=5,
         )
+        self.wait_until(lambda: pick_state["done"], 5, "PickColor did not reply")
+        self.assertNotIn("error", pick_state, str(pick_state.get("error")))
+        res, results = pick_state["args"]
         self.assertEqual(int(res), 0)
         color = results["color"]
         self.assertEqual(len(color), 3)
         self.assertEqual(tuple(round(float(c), 2) for c in color), (0.25, 0.5, 0.75))
         wallpaper = self.dbus.Interface(proxy, "org.freedesktop.impl.portal.Wallpaper")
-        wp_res = wallpaper.SetWallpaperURI(
+        wp_state = {"done": False}
+        wallpaper.SetWallpaperURI(
             self.dbus.ObjectPath("/org/freedesktop/portal/desktop/request/test/wp_1"),
             "org.example.App",
             "",
             "file:///tmp/test.png",
             self.dbus.Dictionary({"set-on": "lockscreen", "show-preview": True}, signature="sv"),
+            reply_handler=lambda *args: wp_state.update({"done": True, "args": args}),
+            error_handler=lambda err: wp_state.update({"done": True, "error": err}),
             timeout=5,
         )
+        self.wait_until(lambda: wp_state["done"], 5, "SetWallpaperURI did not reply")
+        self.assertNotIn("error", wp_state, str(wp_state.get("error")))
+        wp_res = wp_state["args"][0]
         self.assertEqual(int(wp_res), 0)
         self.assertEqual(bridge["wallpaper_calls"][0][3], "lockscreen")
 
@@ -930,8 +942,7 @@ class PortalContractTest(unittest.TestCase):
                 )
             self.assertEqual(ctx.exception.get_dbus_name(), "org.freedesktop.DBus.Error.InvalidArgs")
 
-        other = self.new_connection()
-        self.addCleanup(self.close_connection, other)
+        other = self.open_connection()
         inh_other = self.dbus.Interface(
             other.get_object(BUS_NAME, PORTAL_PATH, introspect=False),
             "org.freedesktop.impl.portal.Inhibit",
@@ -1030,8 +1041,7 @@ class PortalContractTest(unittest.TestCase):
             timeout=5,
         )
         self.wait_until(lambda: len(bridge["pick_calls"]) == 1, 3, "mock bridge did not receive PickColor")
-        other = self.new_connection()
-        self.addCleanup(self.close_connection, other)
+        other = self.open_connection()
         with self.assertRaises(self.dbus.exceptions.DBusException) as ctx:
             self.dbus.Interface(
                 other.get_object(BUS_NAME, h_pick, introspect=False),

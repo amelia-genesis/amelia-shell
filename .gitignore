@@ -5,6 +5,7 @@ dist/
 *.pyc
 __pycache__/
 clang-crashreports/
+graphify-out/
 
 # Debian build artifacts
 debian/amelia-shell/

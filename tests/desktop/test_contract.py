@@ -246,6 +246,7 @@ with pathlib.Path(sys.argv[2]).open("w+") as log:
             ("org.freedesktop.DBus.Introspectable", "Introspect"),
             ("org.freedesktop.DBus.Properties", "Get"),
             ("org.freedesktop.DBus.Properties", "GetAll"),
+            ("org.freedesktop.DBus.Properties", "Set"),
             ("org.freedesktop.impl.portal.ScreenCast", "CreateSession"),
             ("org.freedesktop.impl.portal.ScreenCast", "SelectSources"),
             ("org.freedesktop.impl.portal.ScreenCast", "Start"),

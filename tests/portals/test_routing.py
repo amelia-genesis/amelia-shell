@@ -413,6 +413,14 @@ class PortalRoutingTest(unittest.TestCase):
 
             @dbus.service.method(
                 "org.freedesktop.impl.portal.Settings",
+                in_signature="ss",
+                out_signature="v",
+            )
+            def ReadOne(self, namespace, key):
+                return self.Read(namespace, key)
+
+            @dbus.service.method(
+                "org.freedesktop.impl.portal.Settings",
                 in_signature="as",
                 out_signature="a{sa{sv}}",
             )
@@ -707,19 +715,37 @@ class PortalRoutingTest(unittest.TestCase):
         self.start_ash_backend()
         self.start_fake_gtk_backend()
         connection = self.start_frontend()
-        settings = self.dbus.Interface(
-            connection.get_object(PORTAL_SERVICE, PORTAL_PATH, introspect=False),
+        scheme_state = self.call_portal(
+            connection,
             "org.freedesktop.portal.Settings",
+            "Read",
+            "org.freedesktop.appearance",
+            "color-scheme",
         )
-        scheme = settings.Read(
-            "org.freedesktop.appearance", "color-scheme", timeout=5
-        )
+        scheme = self.await_reply(
+            scheme_state, 5, "Settings.Read color-scheme did not reply"
+        )[0]
         self.assertIn(int(scheme), (0, 1, 2))
-        all_vals = settings.ReadAll(["org.freedesktop.*"], timeout=5)
-        self.assertIn("org.freedesktop.appearance", all_vals)
-        font_name = settings.Read(
-            "org.gnome.desktop.interface", "font-name", timeout=5
+        all_state = self.call_portal(
+            connection,
+            "org.freedesktop.portal.Settings",
+            "ReadAll",
+            self.dbus.Array(["org.freedesktop.*"], signature="s"),
         )
+        all_vals = self.await_reply(
+            all_state, 5, "Settings.ReadAll did not reply"
+        )[0]
+        self.assertIn("org.freedesktop.appearance", all_vals)
+        font_state = self.call_portal(
+            connection,
+            "org.freedesktop.portal.Settings",
+            "Read",
+            "org.gnome.desktop.interface",
+            "font-name",
+        )
+        font_name = self.await_reply(
+            font_state, 5, "Settings.Read font-name did not reply"
+        )[0]
         self.assertEqual(str(font_name), "Roboto 10")
 
     def test_wave1_portals_route_through_frontend(self):
